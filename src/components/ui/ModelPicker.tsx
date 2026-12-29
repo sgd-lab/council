@@ -638,6 +638,48 @@ export const ModelPicker = memo(function ModelPicker({
                     : 'This model does not support configurable thinking levels.'}
                 </div>
               )}
+              {/* Rich Hover Spec Sheet (#24): context window, pricing/1M, reasoning & live health dot */}
+              <div
+                data-testid="model-hover-spec-sheet"
+                className="px-2.5 py-2 border-t border-border bg-desk/25 space-y-1 text-[10.5px]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Status</span>
+                  <span className="inline-flex items-center gap-1 font-mono text-foreground">
+                    <span
+                      className={`size-1.5 rounded-full ${
+                        hoveredModel.available !== false ? 'bg-signal-done' : 'bg-signal-warn'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    {hoveredModel.available !== false ? 'Ready' : 'Check key'}
+                  </span>
+                </div>
+                {formatContextWindow(hoveredModel.inputTokenLimit) && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">Context</span>
+                    <span className="font-mono tabular-nums text-foreground">
+                      {formatContextWindow(hoveredModel.inputTokenLimit)} tokens
+                    </span>
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Tier / Rate</span>
+                  <span className="font-mono tabular-nums text-foreground capitalize">
+                    {hoveredModel.isFree
+                      ? 'Free'
+                      : hoveredModel.rateLimit?.rpmLimit
+                        ? `${hoveredModel.tier} · ${hoveredModel.rateLimit.rpmLimit} rpm`
+                        : hoveredModel.tier}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Reasoning</span>
+                  <span className="font-mono text-foreground">
+                    {hoveredReasoningState?.interactive ? 'Supported' : 'Standard'}
+                  </span>
+                </div>
+              </div>
             </div>
           )}
         </div>
