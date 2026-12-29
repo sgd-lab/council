@@ -1,16 +1,18 @@
-import { AlertTriangle, X } from 'lucide-react';
+import { useState } from 'react';
+import { AlertTriangle, Check, Copy, X } from 'lucide-react';
 import {
   mapActionableError,
   type ActionableErrorDescriptor,
   type ActionableFixKind,
 } from '../council/actionableErrors';
-import { Button } from './ui';
+import { Button, Spinner } from './ui';
 
 export interface ActionableErrorBannerProps {
   error: unknown;
   fallbackMessage?: string;
   handlers?: Partial<Record<ActionableFixKind, () => void>>;
   onDismiss?: () => void;
+  retrying?: boolean;
   className?: string;
   testId?: string;
 }
@@ -20,9 +22,11 @@ export function ActionableErrorBanner({
   fallbackMessage,
   handlers,
   onDismiss,
+  retrying = false,
   className = '',
   testId = 'actionable-error-banner',
 }: ActionableErrorBannerProps) {
+  const [copied, setCopied] = useState(false);
   if (!error) return null;
 
   const descriptor: ActionableErrorDescriptor = mapActionableError(error, fallbackMessage);
@@ -67,9 +71,12 @@ export function ActionableErrorBanner({
             type="button"
             variant="primary"
             size="xs"
+            disabled={retrying}
             onClick={primaryHandler}
             data-testid={`${testId}-primary-action`}
+            className="gap-1.5"
           >
+            {retrying && <Spinner size="xs" />}
             {descriptor.fixLabel}
           </Button>
         )}
@@ -84,6 +91,23 @@ export function ActionableErrorBanner({
             {descriptor.secondaryFixLabel}
           </Button>
         )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          onClick={() => {
+            const payload = `[${descriptor.code}] ${descriptor.title}: ${descriptor.message}`;
+            void navigator.clipboard?.writeText(payload).then(() => {
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1500);
+            });
+          }}
+          aria-label={copied ? 'Copied error details' : 'Copy error details'}
+          title={copied ? 'Copied' : 'Copy error details'}
+          className="text-muted-foreground hover:text-foreground"
+        >
+          {copied ? <Check className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+        </Button>
         {onDismiss && (
           <Button
             type="button"

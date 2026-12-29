@@ -58,7 +58,7 @@ export function DialogPopup({
         <DialogPrimitive.Popup
           data-slot="dialog-popup"
           className={cn(
-            'relative w-full max-w-lg rounded-2xl border border-hairline-strong bg-elevated text-ink shadow-[var(--shadow-popover)] p-5 outline-none transition-[transform,opacity] duration-150 data-[starting-style]:opacity-0 data-[starting-style]:scale-96 data-[ending-style]:opacity-0 data-[ending-style]:scale-96',
+            'relative w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-2xl border border-hairline-strong bg-elevated text-ink shadow-[var(--shadow-popover)] p-5 outline-none transition-[transform,opacity] duration-150 data-[starting-style]:opacity-0 data-[starting-style]:scale-96 data-[ending-style]:opacity-0 data-[ending-style]:scale-96 data-[nested-dialog-open]:scale-[0.985] data-[nested-dialog-open]:opacity-90',
             className,
           )}
           {...props}

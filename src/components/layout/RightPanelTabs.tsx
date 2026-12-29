@@ -11,6 +11,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { motion } from 'motion/react';
+import { COUNCIL_MOTION } from '../../design/motion';
 import { cn } from '../../lib/utils';
 import type { RightPanelTabId } from '../../stores/uiLayoutStore';
 import {
@@ -123,12 +125,20 @@ export const RightPanelTabs = memo(function RightPanelTabs({
               <TabsTab
                 key={item.id}
                 value={item.id}
-                title={`${item.description} (Ctrl+${item.shortcut})`}
+                title={`${item.description} (${item.shortcut})`}
                 data-testid={`right-panel-tab-${item.id}`}
-                className="px-2 py-1 text-[11.5px] rounded-md data-[active]:bg-desk data-[active]:border data-[active]:border-hairline"
+                className="relative px-2 py-1 text-[11.5px] rounded-md"
               >
-                <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>{item.label}</span>
+                {activeTab === item.id && (
+                  <motion.span
+                    layoutId="right-panel-active-tab-pill"
+                    transition={COUNCIL_MOTION.springSnappy}
+                    className="absolute inset-0 rounded-md bg-desk border border-hairline -z-0"
+                    aria-hidden="true"
+                  />
+                )}
+                <Icon className="relative z-10 size-3.5 shrink-0" aria-hidden="true" />
+                <span className="relative z-10">{item.label}</span>
                 {showDot && (
                   <span
                     className="size-1.5 rounded-full bg-accent shrink-0"

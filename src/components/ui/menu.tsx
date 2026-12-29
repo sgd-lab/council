@@ -1,5 +1,5 @@
 import { Menu as MenuPrimitive } from '@base-ui/react/menu';
-import { Check } from 'lucide-react';
+import { Check, ChevronRight } from 'lucide-react';
 import { cn } from '../../lib/utils';
 
 export const Menu = MenuPrimitive.Root;
@@ -7,7 +7,25 @@ export const MenuTrigger = MenuPrimitive.Trigger;
 export const MenuGroup = MenuPrimitive.Group;
 export const MenuGroupLabel = MenuPrimitive.GroupLabel;
 export const MenuSub = MenuPrimitive.SubmenuRoot;
-export const MenuSubTrigger = MenuPrimitive.SubmenuTrigger;
+export function MenuSubTrigger({
+  className,
+  children,
+  ...props
+}: MenuPrimitive.SubmenuTrigger.Props) {
+  return (
+    <MenuPrimitive.SubmenuTrigger
+      data-slot="menu-sub-trigger"
+      className={cn(
+        'flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] text-ink-secondary outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent data-[highlighted]:bg-recessed/85 data-[highlighted]:text-ink data-[popup-open]:bg-recessed/75 data-[popup-open]:text-ink data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
+        className,
+      )}
+      {...props}
+    >
+      <span className="flex-1 min-w-0 truncate">{children}</span>
+      <ChevronRight className="ml-auto size-3.5 text-ink-faint shrink-0" aria-hidden="true" />
+    </MenuPrimitive.SubmenuTrigger>
+  );
+}
 export const MenuRadioGroup = MenuPrimitive.RadioGroup;
 
 export function MenuPopup({
@@ -34,7 +52,7 @@ export function MenuPopup({
         <MenuPrimitive.Popup
           data-slot="menu-popup"
           className={cn(
-            'min-w-[168px] rounded-xl popover-surface border border-hairline-strong text-ink p-1 outline-none origin-[var(--transform-origin)] transition-[opacity,transform] duration-140 ease-out data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.97] data-[side=bottom]:data-[starting-style]:-translate-y-1 data-[side=top]:data-[starting-style]:translate-y-1 data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.97]',
+            'min-w-[168px] max-h-[var(--available-height)] overflow-y-auto overscroll-contain rounded-xl popover-surface border border-hairline-strong text-ink p-1 outline-none origin-[var(--transform-origin)] transition-[opacity,transform] duration-140 ease-out data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.97] data-[side=bottom]:data-[starting-style]:-translate-y-1 data-[side=top]:data-[starting-style]:translate-y-1 data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.97]',
             className,
           )}
           {...props}
@@ -49,9 +67,12 @@ export function MenuPopup({
 export function MenuItem({
   className,
   variant = 'default',
+  shortcut,
+  children,
   ...props
 }: MenuPrimitive.Item.Props & {
   variant?: 'default' | 'destructive';
+  shortcut?: string;
 }) {
   return (
     <MenuPrimitive.Item
@@ -64,7 +85,14 @@ export function MenuItem({
         className,
       )}
       {...props}
-    />
+    >
+      {children}
+      {shortcut && (
+        <kbd className="ml-auto pl-2 font-mono text-[10px] text-ink-faint tracking-[0.02em] shrink-0">
+          {shortcut}
+        </kbd>
+      )}
+    </MenuPrimitive.Item>
   );
 }
 

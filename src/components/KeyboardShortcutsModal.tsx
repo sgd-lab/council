@@ -1,9 +1,8 @@
-import React, { memo, useEffect, useRef } from 'react';
-import {
-  X,
-} from 'lucide-react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Search, X } from 'lucide-react';
 import { KeyboardGridIcon } from './icons';
 import { SHORTCUT_GROUPS } from '../design/keyboard';
+import { isMacPlatform } from '../lib/keybindings';
 
 export interface KeyboardShortcutsModalProps {
   open: boolean;
@@ -13,11 +12,40 @@ export interface KeyboardShortcutsModalProps {
 export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = memo(
   ({ open, onClose }) => {
     const dialogRef = useRef<HTMLDivElement>(null);
+    const searchInputRef = useRef<HTMLInputElement>(null);
+    const [filterQuery, setFilterQuery] = useState('');
+    const isMac = useMemo(
+      () => isMacPlatform(typeof navigator !== 'undefined' ? navigator.platform : 'Win32'),
+      [],
+    );
+
+    const formatKeycap = (raw: string) => {
+      if (!isMac) return raw.replace(/⌘/g, 'Ctrl+').replace(/⌥/g, 'Alt+').replace(/⇧/g, 'Shift+');
+      return raw.replace(/\bCtrl\+/g, '⌘').replace(/\bAlt\+/g, '⌥').replace(/\bShift\+/g, '⇧');
+    };
+
+    const filteredGroups = useMemo(() => {
+      const q = filterQuery.trim().toLowerCase();
+      if (!q) return SHORTCUT_GROUPS;
+      return SHORTCUT_GROUPS.map((group) => ({
+        ...group,
+        items: group.items.filter(
+          (item) =>
+            item.label.toLowerCase().includes(q) ||
+            (item.note && item.note.toLowerCase().includes(q)) ||
+            item.keys.some((k) => k.toLowerCase().includes(q)) ||
+            group.title.toLowerCase().includes(q),
+        ),
+      })).filter((g) => g.items.length > 0);
+    }, [filterQuery]);
 
     useEffect(() => {
-      if (!open) return;
+      if (!open) {
+        setFilterQuery('');
+        return;
+      }
       const prev = document.activeElement as HTMLElement | null;
-      dialogRef.current?.focus();
+      requestAnimationFrame(() => searchInputRef.current?.focus() ?? dialogRef.current?.focus());
 
       const handleKeyDown = (e: KeyboardEvent) => {
         if (e.key === 'Escape' && !e.defaultPrevented) {
@@ -97,9 +125,40 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = mem
             </button>
           </div>
 
+          {/* Live Shortcut Filter */}
+          <div className="px-6 py-2.5 border-b border-hairline bg-desk/40">
+            <div className="relative flex items-center">
+              <Search className="w-3.5 h-3.5 text-ink-faint absolute left-2.5 pointer-events-none" aria-hidden="true" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                placeholder="Filter shortcuts by action or key…"
+                aria-label="Filter keyboard shortcuts"
+                className="w-full h-8 pl-8 pr-7 rounded-lg bg-paper border border-hairline text-[12.5px] text-ink placeholder:text-ink-faint focus:outline-none focus:border-accent"
+              />
+              {filterQuery && (
+                <button
+                  type="button"
+                  onClick={() => setFilterQuery('')}
+                  aria-label="Clear shortcut filter"
+                  className="absolute right-2 p-0.5 rounded text-ink-faint hover:text-ink"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+
           {/* 2-Column Swiss-Editorial Grid */}
-          <div className="p-6 grid grid-cols-1 sm:grid-cols-2 gap-6 max-h-[75vh] overflow-y-auto">
-            {SHORTCUT_GROUPS.map((group) => (
+          <div className="p-6 grid grid-cols-1 sm:grid-cols-2 gap-6 max-h-[68vh] overflow-y-auto">
+            {filteredGroups.length === 0 ? (
+              <div className="sm:col-span-2 py-8 text-center text-[13px] text-ink-muted">
+                No shortcuts match "{filterQuery}".
+              </div>
+            ) : (
+              filteredGroups.map((group) => (
               <section key={group.title} className="space-y-2.5">
                 <h3 className="font-mono text-[10.5px] font-medium uppercase tracking-[0.09em] text-ink-muted pb-1 border-b border-hairline">
                   {group.title}
@@ -125,7 +184,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = mem
                               <span className="font-mono text-[10px] text-ink-faint">/</span>
                             )}
                             <kbd className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-desk border border-hairline-strong/80 border-b-2 font-mono text-[11px] font-medium text-ink tabular-nums shadow-2xs">
-                              {k}
+                              {formatKeycap(k)}
                             </kbd>
                           </React.Fragment>
                         ))}
@@ -134,7 +193,8 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = mem
                   ))}
                 </ul>
               </section>
-            ))}
+            ))
+            )}
           </div>
 
           {/* Footer */}

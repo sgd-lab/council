@@ -69,7 +69,7 @@ export function ActionTooltipContent({
         )}
       </div>
       {description && (
-        <p className="text-[10.5px] font-normal text-paper/78 leading-[1.35]">
+        <p className="text-[10.5px] font-normal text-paper/85 leading-[1.35]">
           {description}
         </p>
       )}
@@ -110,4 +110,3 @@ export function Tooltip({
   }
   return <TooltipPrimitive.Root {...props}>{children}</TooltipPrimitive.Root>;
 }
-
