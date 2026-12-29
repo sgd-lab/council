@@ -497,6 +497,18 @@ export const QuickPinModal = memo(function QuickPinModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [onClose]);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!title.trim() || !content.trim()) {
@@ -535,6 +547,9 @@ export const QuickPinModal = memo(function QuickPinModal({
       }}
     >
       <motion.form
+        role="dialog"
+        aria-modal="true"
+        aria-label="Pin to Memory"
         onSubmit={(e) => void handleSubmit(e)}
         initial={COUNCIL_MOTION.popoverSpring.initial}
         animate={COUNCIL_MOTION.popoverSpring.animate}

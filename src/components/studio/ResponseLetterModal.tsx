@@ -187,11 +187,12 @@ export const ResponseLetterModal = memo(function ResponseLetterModal({
         },
         controller.signal,
       );
+      if (controller.signal.aborted) return;
       setMarkdown(res.markdown);
       setFilename(res.filename);
       setItemCount(res.itemCount);
     } catch (err) {
-      if ((err as Error)?.name === 'AbortError') return;
+      if (controller.signal.aborted || (err as Error)?.name === 'AbortError') return;
       setErrorMessage(
         err instanceof Error ? err.message : 'Failed to generate Response Letter preview.',
       );
