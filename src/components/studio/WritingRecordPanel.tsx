@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { FingerprintLockIcon } from '../icons';
+import { triggerBlobDownload } from '../../council/downloadHelper';
 import {
   requestOpenRevisionHistory,
   type StudioFeatureComponentProps,
@@ -101,17 +102,6 @@ function formatTimestampShort(ms: number): string {
   } catch {
     return String(ms);
   }
-}
-
-function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 interface DailyBreakdownChartProps {
