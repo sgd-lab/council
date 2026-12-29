@@ -32,6 +32,7 @@ export interface WaveCheckpoint<TResult> {
   skippedCount: number;
   effectiveConcurrency: number;
   rateLimitHits: number;
+  abortedEarly?: boolean;
 }
 
 export interface WaveFallbackContext<TItem> {
@@ -490,7 +491,7 @@ export async function executeBoundedWaves<TItem, TResult>(
     const remainingPending = pendingIndices.length - cursor;
     const estimatedRemainingWaves = remainingPending > 0 ? Math.ceil(remainingPending / effectiveConcurrency) : 0;
 
-    if (params.onWaveComplete) {
+    if (params.onWaveComplete && !abortedEarly) {
       await params.onWaveComplete({
         waveIndex,
         totalWaves: waveIndex + 1 + estimatedRemainingWaves,
@@ -501,6 +502,7 @@ export async function executeBoundedWaves<TItem, TResult>(
         skippedCount,
         effectiveConcurrency,
         rateLimitHits,
+        abortedEarly,
       });
     }
 

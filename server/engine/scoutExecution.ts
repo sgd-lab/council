@@ -220,7 +220,7 @@ export async function synthesizeScoutTrackBrief(params: {
   thinkingLevel?: ThinkingLevelOption;
   signal: AbortSignal;
 }): Promise<{ brief: ScoutBriefOutput; usedModel: string; durationMs: number; thinkingText?: string } | null> {
-  if (params.evidence.length === 0) return null;
+  if (params.evidence.length === 0 || params.signal.aborted) return null;
   const startedAt = Date.now();
   const scoutCtrl = new AbortController();
   const onParentAbort = () => scoutCtrl.abort();

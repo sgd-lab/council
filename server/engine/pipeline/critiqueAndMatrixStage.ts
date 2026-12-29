@@ -220,7 +220,7 @@ export async function runCritiqueAndMatrixStage(
     }
   }
 
-  if (modeProfile.runGapFillPass) {
+  if (modeProfile.runGapFillPass && !signal.aborted && ctx.isRunOwner()) {
     if (coordinator) coordinator.state = 'working';
     setStage(
       'researching',
