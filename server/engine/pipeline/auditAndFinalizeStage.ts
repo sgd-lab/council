@@ -297,7 +297,8 @@ export async function runAuditAndFinalizeStage(
     modeProfile.runAdversarialRemediation &&
     flaggedChecks.length > 0 &&
     flaggedChecks.length <= 5 &&
-    !signal.aborted
+    !signal.aborted &&
+    ctx.isRunOwner()
   ) {
     leadAuthor.state = 'working';
     const flaggedBrief = flaggedChecks
