@@ -31,7 +31,6 @@ import { councilClient } from '../council/client';
 import { COUNCIL_MOTION } from '../design/motion';
 import { useSafeTimeout } from '../hooks/useSafeTimeout';
 import { CitationBadge } from './CitationBadge';
-import { setHoverDiffPreview } from '../lib/citationHighlightBus';
 import { InlineDiffBanner, type InlineDiffProposal } from './InlineDiffBanner';
 import { Button, Input, Spinner } from './ui';
 import { ModelPicker } from './ui/ModelPicker';
@@ -327,6 +326,16 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
   const [updatingBlindSpotId, setUpdatingBlindSpotId] = useState<string | null>(null);
   const [proposingKey, setProposingKey] = useState<string | null>(null);
   const [activeProposal, setActiveProposal] = useState<InlineDiffProposal | null>(null);
+  const diffBannerRef = useRef<HTMLDivElement | null>(null);
+  const [blindSpotSeverityFilter, setBlindSpotSeverityFilter] = useState<'all' | 'high' | 'medium' | 'low'>('all');
+  const [blindSpotStatusFilter, setBlindSpotStatusFilter] = useState<'all' | 'open' | 'resolved' | 'dismissed'>('all');
+
+  useEffect(() => {
+    if (!activeProposal) return;
+    requestAnimationFrame(() => {
+      diffBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  }, [activeProposal]);
   const [patchToast, setPatchToast] = useState<string | null>(null);
   const { setSafeTimeout } = useSafeTimeout();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -368,6 +377,16 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
       ? roundtable.personas
       : roundtable.personas.filter((p) => p.id === selectedPersonaId);
   }, [roundtable, selectedPersonaId]);
+
+  const filteredBlindSpots = useMemo(() => {
+    if (!roundtable) return [];
+    return roundtable.blindSpots.filter((bs) => {
+      if (blindSpotSeverityFilter !== 'all' && bs.severity !== blindSpotSeverityFilter) return false;
+      const effectiveStatus = bs.status ?? (bs.addressedInGapFill ? 'resolved' : 'open');
+      if (blindSpotStatusFilter !== 'all' && effectiveStatus !== blindSpotStatusFilter) return false;
+      return true;
+    });
+  }, [roundtable, blindSpotSeverityFilter, blindSpotStatusFilter]);
 
   const { highPriorityCount, resolvedCount, reviewerTabs } = useMemo(() => {
     if (!roundtable) return { highPriorityCount: 0, resolvedCount: 0, reviewerTabs: [] };
@@ -914,35 +933,19 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
             </div>
           )}
 
-          <AnimatePresence>
-            {activeProposal && (
-              <div
-                onMouseEnter={() =>
-                  setHoverDiffPreview({
-                    id: 'storm-proposal',
-                    originalText: activeProposal.originalText,
-                    suggestedText: activeProposal.proposedText,
-                    sourceLabel: 'STORM Patch',
-                  })
-                }
-                onMouseLeave={() => setHoverDiffPreview(null)}
-              >
+          <div ref={diffBannerRef}>
+            <AnimatePresence>
+              {activeProposal && (
                 <InlineDiffBanner
                   proposal={activeProposal}
-                  onAccept={(proposal) => {
-                    setHoverDiffPreview(null);
-                    handleAcceptProposal(proposal);
-                  }}
-                  onReject={() => {
-                    setHoverDiffPreview(null);
-                    setActiveProposal(null);
-                  }}
+                  onAccept={handleAcceptProposal}
+                  onReject={() => setActiveProposal(null)}
                   onInspectEvidence={onInspectEvidence}
                   acceptLabel="Apply Patch to Draft"
                 />
-              </div>
-            )}
-          </AnimatePresence>
+              )}
+            </AnimatePresence>
+          </div>
 
           {roundtable.focusPrompt && (
             <div className="text-xs text-muted-foreground">
@@ -1098,19 +1101,81 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
         </section>
 
         <section aria-labelledby="storm-blindspots-heading" className="p-5 sm:p-6 space-y-3">
-          <div className="flex items-baseline justify-between gap-2">
-            <h3
-              id="storm-blindspots-heading"
-              className="text-2xs font-semibold uppercase tracking-[0.05em] text-muted-foreground"
-            >
-              Ranked Blind Spots &amp; Follow-Up Ledger
-            </h3>
-            <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-              {roundtable.blindSpots.length} tracked
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-baseline gap-2">
+              <h3
+                id="storm-blindspots-heading"
+                className="text-2xs font-semibold uppercase tracking-[0.05em] text-muted-foreground"
+              >
+                Ranked Blind Spots &amp; Follow-Up Ledger
+              </h3>
+              <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                {filteredBlindSpots.length} / {roundtable.blindSpots.length}
+              </span>
+            </div>
+            {roundtable.blindSpots.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div
+                  role="group"
+                  aria-label="Filter blind spots by severity"
+                  className="inline-flex items-center p-0.5 rounded-lg bg-recessed border border-border"
+                >
+                  {(['all', 'high', 'medium', 'low'] as const).map((sev) => (
+                    <button
+                      key={sev}
+                      type="button"
+                      onClick={() => setBlindSpotSeverityFilter(sev)}
+                      data-testid={`storm-blindspot-severity-${sev}`}
+                      className={`h-6 px-2 text-2xs font-medium rounded-md capitalize transition-colors ${
+                        blindSpotSeverityFilter === sev
+                          ? 'bg-surface-raised text-foreground shadow-2xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {sev === 'all' ? 'All priorities' : sev}
+                    </button>
+                  ))}
+                </div>
+                <div
+                  role="group"
+                  aria-label="Filter blind spots by status"
+                  className="inline-flex items-center p-0.5 rounded-lg bg-recessed border border-border"
+                >
+                  {(['all', 'open', 'resolved', 'dismissed'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setBlindSpotStatusFilter(st)}
+                      data-testid={`storm-blindspot-status-${st}`}
+                      className={`h-6 px-2 text-2xs font-medium rounded-md capitalize transition-colors ${
+                        blindSpotStatusFilter === st
+                          ? 'bg-surface-raised text-foreground shadow-2xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {st === 'all' ? 'All status' : st}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
           {roundtable.blindSpots.length === 0 ? (
             <p className="text-xs text-muted-foreground">No unaddressed blind spots logged for this session.</p>
+          ) : filteredBlindSpots.length === 0 ? (
+            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground py-2">
+              <span>No blind spots match the active priority/status filters.</span>
+              <Button
+                variant="outline"
+                size="micro"
+                onClick={() => {
+                  setBlindSpotSeverityFilter('all');
+                  setBlindSpotStatusFilter('all');
+                }}
+              >
+                Reset filters
+              </Button>
+            </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left min-w-[680px]">
@@ -1131,7 +1196,7 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {roundtable.blindSpots.map((bs) => (
+                  {filteredBlindSpots.map((bs) => (
                     <BlindSpotRow
                       key={bs.id}
                       bs={bs}

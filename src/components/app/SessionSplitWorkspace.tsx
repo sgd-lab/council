@@ -787,36 +787,15 @@ export function SessionSplitWorkspace({
                 setBesideDraftWidthPct(DEFAULT_BESIDE_DRAFT_WIDTH_PCT);
               }
             }}
-            className="print:hidden hidden lg:flex relative w-1.5 pointer-coarse:w-2.5 -mx-0.5 z-20 shrink-0 cursor-col-resize items-center justify-center group focus:outline-none"
+            className="print:hidden hidden lg:flex w-1 pointer-coarse:w-2 -mx-0.5 z-20 shrink-0 cursor-col-resize items-center justify-center group focus:outline-none"
           >
             <span
               className={`w-px h-full transition-colors ${
                 isDraggingPdfSplit
-                  ? 'bg-accent w-[2px]'
-                  : 'bg-border group-hover:bg-accent/80 group-focus-visible:bg-accent'
+                  ? 'bg-accent'
+                  : 'bg-border group-hover:bg-accent/70 group-focus-visible:bg-accent'
               }`}
             />
-            <div
-              data-testid="pdf-split-snap-pills"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => e.stopPropagation()}
-              className="pointer-events-auto opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150 absolute top-1/2 -translate-y-1/2 flex flex-col gap-0.5 rounded-lg border border-hairline-strong popover-surface p-0.5 shadow-md"
-            >
-              {[
-                { label: '40/60', pct: 40 },
-                { label: '50/50', pct: 50 },
-                { label: '65/35', pct: 62 },
-              ].map((preset) => (
-                <button
-                  key={preset.label}
-                  type="button"
-                  onClick={() => setBesideDraftWidthPct(preset.pct)}
-                  className="px-1.5 py-0.5 rounded text-[9.5px] font-mono tabular-nums text-ink-muted hover:text-ink hover:bg-recessed transition-colors"
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
           </div>
         </>
       ) : (
@@ -938,36 +917,15 @@ export function SessionSplitWorkspace({
               setChatWidthPct(DEFAULT_CHAT_WIDTH_PCT);
             }
           }}
-          className="print:hidden hidden lg:flex relative w-1.5 pointer-coarse:w-2.5 -mx-0.5 z-20 shrink-0 cursor-col-resize items-center justify-center group focus:outline-none"
+          className="print:hidden hidden lg:flex w-1 pointer-coarse:w-2 -mx-0.5 z-20 shrink-0 cursor-col-resize items-center justify-center group focus:outline-none"
         >
           <span
             className={`w-px h-full transition-colors ${
               isDraggingSplit
-                ? 'bg-accent w-[2px]'
-                : 'bg-border group-hover:bg-accent/80 group-focus-visible:bg-accent'
+                ? 'bg-accent'
+                : 'bg-border group-hover:bg-accent/70 group-focus-visible:bg-accent'
             }`}
           />
-          <div
-            data-testid="workspace-split-snap-pills"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => e.stopPropagation()}
-            className="pointer-events-auto opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150 absolute top-1/2 -translate-y-1/2 flex flex-col gap-0.5 rounded-lg border border-hairline-strong popover-surface p-0.5 shadow-md"
-          >
-            {[
-              { label: '40/60', pct: 40 },
-              { label: '50/50', pct: 50 },
-              { label: '65/35', pct: 62 },
-            ].map((preset) => (
-              <button
-                key={preset.label}
-                type="button"
-                onClick={() => setChatWidthPct(preset.pct)}
-                className="px-1.5 py-0.5 rounded text-[9.5px] font-mono tabular-nums text-ink-muted hover:text-ink hover:bg-recessed transition-colors"
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
         </div>
       )}
 
@@ -1132,16 +1090,9 @@ export function SessionSplitWorkspace({
             onClosePanel={() => setStudioOpen(false)}
             hideHeader={readingMode}
           >
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={rightPanelTab === 'side-thread' ? `side-${openSideThreadId}` : studioPanelMode}
-                initial={COUNCIL_MOTION.viewTransition.initial}
-                animate={COUNCIL_MOTION.viewTransition.animate}
-                exit={COUNCIL_MOTION.viewTransition.exit}
-                transition={COUNCIL_MOTION.viewTransition.transition}
-                className="flex-1 min-h-0 flex flex-col overflow-hidden"
-              >
-                {rightPanelTab === 'side-thread' && sideEntry ? (
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              {rightPanelTab === 'side-thread' && sideEntry && (
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                   <Suspense fallback={<WorkspaceViewFallback label="Subagent Thread" />}>
                     <SideThreadPane
                       entry={sideEntry}
@@ -1188,7 +1139,11 @@ export function SessionSplitWorkspace({
                       onOpenBoard={onOpenSubagents}
                     />
                   </Suspense>
-                ) : studioPanelMode === 'subagents' ? (
+                </div>
+              )}
+
+              {!(rightPanelTab === 'side-thread' && sideEntry) && studioPanelMode === 'subagents' && (
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                   <Suspense fallback={<WorkspaceViewFallback label="Subagents" />}>
                     <SubagentsPanel
                       entries={subagentEntries}
@@ -1199,9 +1154,25 @@ export function SessionSplitWorkspace({
                       onStopWave={handleStopWave}
                     />
                   </Suspense>
-                ) : (
-                  <Suspense fallback={<WorkspaceViewFallback label="Publication Studio" />}>
-                    <ReportStudioView
+                </div>
+              )}
+
+              <div
+                data-keepalive-slot="report-studio"
+                inert={
+                  ((rightPanelTab === 'side-thread' && Boolean(sideEntry)) ||
+                    studioPanelMode === 'subagents') ||
+                  undefined
+                }
+                className={
+                  (rightPanelTab === 'side-thread' && Boolean(sideEntry)) ||
+                  studioPanelMode === 'subagents'
+                    ? 'hidden'
+                    : 'flex-1 min-h-0 flex flex-col overflow-hidden'
+                }
+              >
+                <Suspense fallback={<WorkspaceViewFallback label="Publication Studio" />}>
+                  <ReportStudioView
                       session={session}
                       models={models}
                       scopedDocIds={scopedDocIds}
@@ -1249,9 +1220,8 @@ export function SessionSplitWorkspace({
                       onClosePdfBesideDraft={closePdfBesideDraft}
                     />
                   </Suspense>
-                )}
-              </motion.div>
-            </AnimatePresence>
+              </div>
+            </div>
           </ChatRightPanel>
         )}
       </section>
