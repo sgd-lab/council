@@ -353,7 +353,7 @@ export function extractClaimsFromMarkdown(
       continue;
     }
 
-    if (/^(references|bibliography|grounded reference ledger|works cited)$/i.test(currentHeading)) {
+    if (/^(?:\d{1,2}[.)]\s*)?(?:grounded\s+reference\s+ledger|reference\s+ledger|references|bibliography|works\s+cited|sources(?:\s*\(\d+\))?)\s*$/i.test(currentHeading)) {
       flushBuffer();
       runningOffset += lineLen;
       continue;

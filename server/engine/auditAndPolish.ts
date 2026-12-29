@@ -51,6 +51,21 @@ export function stripTrailingReferenceLedger(markdown: string): string {
     return markdown.trim();
   }
 
+  // Ensure the matched reference heading is truly trailing: if any non-reference
+  // content heading (# / ## / ###) follows it outside a code fence, keep the document intact.
+  let afterFence = false;
+  for (let i = lastRefHeadingIdx + 1; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (/^```/.test(trimmed)) {
+      afterFence = !afterFence;
+      continue;
+    }
+    if (afterFence) continue;
+    if (/^#{1,3}\s+/.test(trimmed) && !TRAILING_REFERENCE_HEADING_RE.test(trimmed)) {
+      return markdown.trim();
+    }
+  }
+
   let cutIdx = lastRefHeadingIdx;
   while (cutIdx > 0 && lines[cutIdx - 1].trim() === '') {
     cutIdx -= 1;
