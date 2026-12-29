@@ -360,6 +360,7 @@ export async function runCritiqueAndMatrixStage(
               },
               6_500,
             );
+            if (!signal.aborted && ctx.isRunOwner()) {
             metrics.totalDeepPagesRead += gapDeep.pagesRead;
             metrics.totalImagesFound += gapDeep.imagesFound;
 
@@ -399,6 +400,7 @@ export async function runCritiqueAndMatrixStage(
               'sources',
               { skipWake: true },
             );
+            }
           }
         }
       }

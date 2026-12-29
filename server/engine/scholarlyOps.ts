@@ -490,6 +490,8 @@ export async function addSessionMatrixCustomColumn(
   return { matrix, session };
 }
 
+const activeStormSessions = new Set<string>();
+
 export async function runSessionStormRoundtable(
   session: CouncilSession,
   broadcastSession: (session: CouncilSession, options?: { immediate?: boolean }) => void,
@@ -498,6 +500,11 @@ export async function runSessionStormRoundtable(
   signal?: AbortSignal,
   options?: { runId?: string; resumeRunId?: string },
 ): Promise<{ roundtable: StormRoundtableData; session: CouncilSession; runId: string }> {
+  if (activeStormSessions.has(session.id)) {
+    throw new Error('A STORM peer-review roundtable is already running for this session.');
+  }
+  activeStormSessions.add(session.id);
+  try {
   const liveCatalog = await refreshLiveModelCatalog();
   const exhaustedIds = liveCatalog.models
     .filter((m) => isGeminiModelExhausted(m.id))
@@ -735,6 +742,9 @@ export async function runSessionStormRoundtable(
     broadcastSession(session);
   }
   return { roundtable, session, runId };
+  } finally {
+    activeStormSessions.delete(session.id);
+  }
 }
 
 export async function callCouncilStructuredModel(
