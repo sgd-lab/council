@@ -431,6 +431,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
   const clientsByCouncil = new Map<string, Set<SseClientEntry>>();
   const seqByCouncil = new Map<string, number>();
   const lastSnapshotByCouncil = new Map<string, CouncilSession>();
+  const lastSnapshotSeqByCouncil = new Map<string, number>();
   const historyByCouncil = new Map<string, SseBufferedEvent[]>();
   const historyBytesByCouncil = new Map<string, number>();
   const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -503,6 +504,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     clearPendingTokenDelta(councilId);
     flushSeqPersist(councilId);
     lastSnapshotByCouncil.delete(councilId);
+    lastSnapshotSeqByCouncil.delete(councilId);
     historyByCouncil.delete(councilId);
     historyBytesByCouncil.delete(councilId);
     seqByCouncil.delete(councilId);
@@ -570,18 +572,18 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
         entry.pendingBytes = 0;
         entry.needsSnapshotResync = false;
         const latest = lastSnapshotByCouncil.get(councilId);
-        const latestSeq = seqByCouncil.get(councilId) ?? 0;
+        const snapshotSeq = lastSnapshotSeqByCouncil.get(councilId) ?? (seqByCouncil.get(councilId) ?? 0);
         if (latest) {
           const snapshotJson = entry.legacy
             ? JSON.stringify(latest)
             : JSON.stringify({
                 kind: 'session_snapshot',
                 councilId,
-                seq: latestSeq,
+                seq: snapshotSeq,
                 session: latest,
               } satisfies SessionSnapshotPacket);
           const frame = formatSseFrame(
-            latestSeq,
+            snapshotSeq,
             entry.legacy ? 'state' : 'session_snapshot',
             snapshotJson,
           );
@@ -590,13 +592,29 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
             entry.cleanup();
             return;
           }
+          if (!entry.legacy) {
+            const history = historyByCouncil.get(councilId);
+            if (history && history.length > 0) {
+              for (const h of history) {
+                if (h.seq > snapshotSeq) {
+                  entry.pendingFrames.push({
+                    seq: h.seq,
+                    eventName: h.eventName,
+                    payloadJson: h.payloadJson,
+                    bytes: h.bytes,
+                  });
+                  entry.pendingBytes += h.bytes;
+                }
+              }
+            }
+          }
           if (res.backpressured) {
             entry.backpressured = true;
             attachDrainHandler(councilId, entry);
             return;
           }
         }
-        return;
+        if (entry.pendingFrames.length === 0) return;
       }
 
       while (entry.pendingFrames.length > 0) {
@@ -804,6 +822,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
       const nextSeq = prevSeq + 1;
       advanceSeq(session.id, nextSeq, true);
       lastSnapshotByCouncil.set(session.id, currentSnapshot);
+      lastSnapshotSeqByCouncil.set(session.id, nextSeq);
       const snapshotPacket: SessionSnapshotPacket = {
         kind: 'session_snapshot',
         councilId: session.id,
@@ -869,6 +888,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
 
     advanceSeq(session.id, nextSeq, isTerminal);
     lastSnapshotByCouncil.set(session.id, nextSnapshot);
+    lastSnapshotSeqByCouncil.set(session.id, nextSeq);
 
     const deltaJson = JSON.stringify(delta);
     const deltaBytes = Buffer.byteLength(deltaJson, 'utf8');
@@ -1001,6 +1021,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
       });
       advanceSeq(session.id, seq, true);
       lastSnapshotByCouncil.set(session.id, baseline);
+      lastSnapshotSeqByCouncil.set(session.id, seq);
       const snapshotPacket: SessionSnapshotPacket = {
         kind: 'session_snapshot',
         councilId: session.id,
@@ -1178,6 +1199,7 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     disconnectedLru.delete(councilId);
     pendingSessions.delete(councilId);
     lastSnapshotByCouncil.delete(councilId);
+    lastSnapshotSeqByCouncil.delete(councilId);
     seqByCouncil.delete(councilId);
     lastTokenFlushMeta.delete(councilId);
     cancelIdleCleanup(councilId);
