@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -229,6 +229,104 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
       return 0;
     });
   }, [evidence, sortByActiveLearning, priorityMap]);
+
+  // #35: Keyboard triage (I/E/M/Z) + live screening pace counter
+  const [triageUndoStack, setTriageUndoStack] = useState<
+    Array<{ evidenceId: string; prevDecision: PrismaDecision; prevReason?: string; rowIndex: number }>
+  >([]);
+  const [triageTimestamps, setTriageTimestamps] = useState<number[]>([]);
+
+  const screenedCount = useMemo(() => {
+    let n = 0;
+    for (const ev of orderedEvidence) {
+      const rec = prismaRecordMap.get(ev.id);
+      if (rec && rec.decision !== 'unscreened') n += 1;
+    }
+    return n;
+  }, [orderedEvidence, prismaRecordMap]);
+
+  const paceSecondsPerPaper = useMemo(() => {
+    if (triageTimestamps.length < 2) return null;
+    const elapsedSec = Math.max(0.1, (triageTimestamps[triageTimestamps.length - 1] - triageTimestamps[0]) / 1000);
+    return elapsedSec / (triageTimestamps.length - 1);
+  }, [triageTimestamps]);
+
+  const applyRapidTriage = useCallback(
+    (decision: Exclude<PrismaDecision, 'unscreened'>) => {
+      const targetIdx = activeRowIndex >= 0 && activeRowIndex < orderedEvidence.length ? activeRowIndex : 0;
+      const ev = orderedEvidence[targetIdx];
+      if (!ev) return;
+      const prevRec = prismaRecordMap.get(ev.id);
+      setTriageUndoStack((prev) => [
+        ...prev.slice(-24),
+        {
+          evidenceId: ev.id,
+          prevDecision: prevRec?.decision ?? 'unscreened',
+          prevReason: prevRec?.reason,
+          rowIndex: targetIdx,
+        },
+      ]);
+      setTriageTimestamps((prev) => [...prev.slice(-29), Date.now()]);
+      onStageDecision({
+        evidenceId: ev.id,
+        stage: activeStage,
+        decision,
+        exclusionReasonCode: activeStage === 'full_text' && decision === 'exclude' ? 'other' : undefined,
+        reason: prevRec?.reason,
+      });
+      if (targetIdx + 1 < orderedEvidence.length) {
+        onSelectRow(targetIdx + 1);
+      }
+    },
+    [activeRowIndex, orderedEvidence, prismaRecordMap, onStageDecision, activeStage, onSelectRow],
+  );
+
+  const undoLastTriage = useCallback(() => {
+    setTriageUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      onStageDecision({
+        evidenceId: last.evidenceId,
+        stage: activeStage,
+        decision: last.prevDecision,
+        reason: last.prevReason,
+      });
+      onSelectRow(last.rowIndex);
+      return prev.slice(0, -1);
+    });
+  }, [activeStage, onStageDecision, onSelectRow]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || editingReasonId) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'i') {
+        e.preventDefault();
+        applyRapidTriage('include');
+      } else if (key === 'e') {
+        e.preventDefault();
+        applyRapidTriage('exclude');
+      } else if (key === 'm') {
+        e.preventDefault();
+        applyRapidTriage('maybe');
+      } else if (key === 'z' && triageUndoStack.length > 0) {
+        e.preventDefault();
+        undoLastTriage();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingReasonId, applyRapidTriage, undoLastTriage, triageUndoStack.length]);
 
   const virtual = useVirtualRows({
     totalCount: orderedEvidence.length,
@@ -583,6 +681,24 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
             <span className="px-2 py-1 rounded-lg bg-warn-tint border border-warn-border text-signal-warn">
               Maybe: {prisma2020Counts?.maybeCount ?? prismaCounts.maybe}
             </span>
+            <span
+              data-testid="prisma-triage-pace"
+              title="Keyboard triage: I Include · E Exclude · M Maybe · Z Undo"
+              className="px-2 py-1 rounded-lg bg-desk border border-hairline text-ink-secondary tabular-nums"
+            >
+              {screenedCount} / {orderedEvidence.length}
+              {paceSecondsPerPaper !== null ? ` · ${paceSecondsPerPaper.toFixed(1)}s/paper` : ' · I/E/M/Z'}
+            </span>
+            {triageUndoStack.length > 0 && (
+              <button
+                type="button"
+                onClick={undoLastTriage}
+                data-testid="prisma-triage-undo-btn"
+                className="px-2 py-1 rounded-lg bg-paper border border-hairline-strong text-ink hover:border-accent hover:text-accent transition-colors"
+              >
+                Undo (Z)
+              </button>
+            )}
             {snowballStats.total > 0 && (
               <span
                 title={`${snowballStats.backward} backward references · ${snowballStats.forward} forward citations`}
