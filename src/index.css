@@ -1521,3 +1521,47 @@ html.no-transitions *::after {
   }
 }
 
+
+/* Micro-UX keyframes & tactile rings (Ed. 2.3) */
+@keyframes council-toast-countdown {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+@keyframes council-amber-jump-ring {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--c-signal-warn) 55%, transparent); }
+  45% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--c-signal-warn) 22%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+.pdf-bbox-jump-ring {
+  animation: council-amber-jump-ring 900ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.citation-cross-highlight {
+  background-color: color-mix(in srgb, var(--c-accent) 18%, transparent) !important;
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--c-accent) 45%, transparent);
+  border-radius: 4px;
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.council-heading-anchor {
+  position: relative;
+}
+
+.council-heading-anchor .heading-anchor-btn {
+  opacity: 0;
+  transition: opacity 140ms ease, color 140ms ease;
+}
+
+.council-heading-anchor:hover .heading-anchor-btn,
+.council-heading-anchor:focus-within .heading-anchor-btn {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pdf-bbox-jump-ring,
+  [data-slot='toast-undo-bar'] > span {
+    animation: none !important;
+  }
+}
