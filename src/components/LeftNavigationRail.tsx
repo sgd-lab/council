@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Archive,
@@ -1193,34 +1194,49 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     </aside>
   );
 
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        onCloseMobile();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileOpen, onCloseMobile]);
+
+  const mobileOverlay = (
+    <AnimatePresence>
+      {mobileOpen && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          onClick={onCloseMobile}
+          className="print:hidden lg:hidden fixed inset-0 z-50 bg-[var(--c-backdrop)] flex"
+        >
+          <motion.div
+            initial={{ x: -280 }}
+            animate={{ x: 0 }}
+            exit={{ x: -280 }}
+            transition={COUNCIL_MOTION.springSnappy}
+            onClick={(e) => e.stopPropagation()}
+            className="h-full w-[min(86vw,292px)] border-r border-sidebar-border shadow-xl"
+          >
+            {railContent}
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+
   return (
     <>
       <div className="print:hidden hidden lg:flex h-full w-full shrink-0">
         {!collapsed && railContent}
       </div>
-      <AnimatePresence>
-        {mobileOpen && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            onClick={onCloseMobile}
-            className="print:hidden lg:hidden fixed inset-0 z-50 bg-[var(--c-backdrop)] flex"
-          >
-            <motion.div
-              initial={{ x: -280 }}
-              animate={{ x: 0 }}
-              exit={{ x: -280 }}
-              transition={COUNCIL_MOTION.springSnappy}
-              onClick={(e) => e.stopPropagation()}
-              className="h-full w-[min(86vw,292px)] border-r border-sidebar-border shadow-xl"
-            >
-              {railContent}
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {typeof document !== 'undefined' ? createPortal(mobileOverlay, document.body) : mobileOverlay}
     </>
   );
 });
