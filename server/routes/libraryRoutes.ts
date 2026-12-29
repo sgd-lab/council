@@ -146,8 +146,28 @@ export function createLibraryRouter(): express.Router {
         return;
       }
       const safeHeaderName = fileInfo.filename.replace(/["\\\r\n]/g, '_');
+      const normalizedMime = (fileInfo.mimeType || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+      const SAFE_INLINE_MIMES = new Set([
+        'application/pdf',
+        'text/plain',
+        'image/png',
+        'image/jpeg',
+        'image/gif',
+        'image/webp',
+        'image/avif',
+      ]);
+      const allowInline =
+        SAFE_INLINE_MIMES.has(normalizedMime) ||
+        normalizedMime.startsWith('audio/') ||
+        normalizedMime.startsWith('video/');
       res.setHeader('Content-Type', fileInfo.mimeType);
-      res.setHeader('Content-Disposition', `inline; filename="${safeHeaderName}"`);
+      res.setHeader(
+        'Content-Disposition',
+        `${allowInline ? 'inline' : 'attachment'}; filename="${safeHeaderName}"`,
+      );
+      if (!allowInline) {
+        res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'none'; script-src 'none'");
+      }
       res.setHeader('Cache-Control', 'private, max-age=3600');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       if (fileInfo.sizeBytes > 0) {
@@ -177,6 +197,7 @@ export function createLibraryRouter(): express.Router {
   router.post('/api/library/upload', (req, res) => {
     libraryUpload.array('files', 12)(req, res, async (uploadErr) => {
       if (uploadErr) {
+        await cleanupUploadedFiles(req.files as Express.Multer.File[] | undefined);
         const status =
           (uploadErr as { code?: string })?.code === 'LIMIT_FILE_SIZE'
             ? 413
