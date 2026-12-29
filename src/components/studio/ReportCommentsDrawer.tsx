@@ -25,6 +25,7 @@ import type {
 import { councilClient } from '../../council/client';
 import { COUNCIL_MOTION } from '../../design/motion';
 import { VoiceDictationControl } from '../chat/VoiceInputPill';
+import { setHoverDiffPreview } from '../../lib/citationHighlightBus';
 
 type CommentFilterTab = 'open' | 'resolved' | 'all';
 
@@ -385,7 +386,19 @@ export const ReportCommentsDrawer = memo(function ReportCommentsDrawer({
               type="button"
               disabled={isBusy}
               data-testid={`comment-accept-${item.id}`}
-              onClick={() => void handleAction(item, 'accept')}
+              onMouseEnter={() =>
+                setHoverDiffPreview({
+                  id: item.id,
+                  originalText: item.anchorText || '',
+                  suggestedText: item.suggestedText || '',
+                  sourceLabel: `Suggestion by ${item.authorName}`,
+                })
+              }
+              onMouseLeave={() => setHoverDiffPreview(null)}
+              onClick={() => {
+                setHoverDiffPreview(null);
+                void handleAction(item, 'accept');
+              }}
               className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium disabled:opacity-50"
             >
               {busyId === item.id ? (
