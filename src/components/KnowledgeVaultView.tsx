@@ -154,6 +154,8 @@ export function indexVaultDocuments(documents: ReadonlyArray<LibraryDocument>): 
         doc.title,
         doc.filename,
         doc.doi ?? '',
+        doc.arxivId ?? '',
+        doc.pmid ?? '',
         doc.venue ?? '',
         formatAuthors(doc.authors),
         statusMeta.label,
