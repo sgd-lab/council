@@ -990,6 +990,10 @@ export async function handleReportEdit(
       callModelForCompaction: deps.callModel,
       signal,
     });
+    if (signal.aborted || !isRunOwner()) {
+      flusher.dispose();
+      return { intent: 'report_edit', updatedReport: false, subAgentsUsed: 0, partsCompleted: 0 };
+    }
     const finalContents = targetSection && evidenceDigest
       ? `${assembled.contents}\n\nINDEXED EVIDENCE:\n${evidenceDigest}`
       : assembled.contents;
@@ -1498,6 +1502,15 @@ export async function handleTargetedResearchAppend(
       callModelForCompaction: deps.callModel,
       signal,
     });
+    if (signal.aborted || !isRunOwner()) {
+      flusher.dispose();
+      return {
+        intent: 'targeted_research_append',
+        updatedReport: false,
+        subAgentsUsed: activeSquad.length,
+        partsCompleted: 0,
+      };
+    }
 
     const synthResult = await callModel({
       model: effectiveModel,
