@@ -5,7 +5,9 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowUpRight,
+  Check,
   CheckCircle2,
+  Copy,
   Info,
 } from 'lucide-react';
 import { BooksMethodIcon } from './icons';
@@ -19,8 +21,6 @@ import { extractCitationOrdinal, extractSourceLabel } from '../council/markdownB
 import { isSafeExternalUrl } from '../council/protocol';
 import { COUNCIL_MOTION } from '../design/motion';
 import { SiteLogo } from './SiteLogo';
-import { CopyMorphButton } from './ui';
-import { setHoveredCitationId } from '../lib/citationHighlightBus';
 
 export interface LiveCitationDisplayEntry {
   displayLabel: string;
@@ -70,12 +70,17 @@ export const CitationBadge = memo(function CitationBadge({
     left: number;
     placement: 'above' | 'below';
   } | null>(null);
+  const [copiedId, setCopiedId] = useState(false);
+  const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     return () => {
+      if (openTimerRef.current) window.clearTimeout(openTimerRef.current);
       if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
     };
   }, []);
 
@@ -106,6 +111,13 @@ export const CitationBadge = memo(function CitationBadge({
     trimmedDisplayLabel ??
     (effectiveDisplayNumber !== undefined ? String(effectiveDisplayNumber) : paddedOrdinal);
 
+  const clearOpenTimer = () => {
+    if (openTimerRef.current) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+  };
+
   const clearCloseTimer = () => {
     if (closeTimerRef.current) {
       window.clearTimeout(closeTimerRef.current);
@@ -114,6 +126,7 @@ export const CitationBadge = memo(function CitationBadge({
   };
 
   const openPopover = () => {
+    clearOpenTimer();
     clearCloseTimer();
     const el = triggerRef.current;
     if (el) {
@@ -129,16 +142,33 @@ export const CitationBadge = memo(function CitationBadge({
       const top = placement === 'above' ? rect.top - 10 : rect.bottom + 10;
       setCoords({ top, left: clampedLeft, placement });
     }
-    setHoveredCitationId(evId);
     setOpen(true);
   };
 
+  const scheduleOpen = () => {
+    clearCloseTimer();
+    if (open) return;
+    clearOpenTimer();
+    openTimerRef.current = window.setTimeout(() => {
+      openTimerRef.current = null;
+      openPopover();
+    }, 180);
+  };
+
   const scheduleClose = () => {
+    clearOpenTimer();
     clearCloseTimer();
     closeTimerRef.current = window.setTimeout(() => {
       setOpen(false);
-      setHoveredCitationId(null);
-    }, 180);
+    }, 150);
+  };
+
+  const handleCopyIdentifier = (value: string) => {
+    void navigator.clipboard?.writeText(value).then(() => {
+      setCopiedId(true);
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedId(false), 1600);
+    }).catch(() => {});
   };
 
   const triggerClassName =
@@ -165,8 +195,7 @@ export const CitationBadge = memo(function CitationBadge({
         data-citation-display={trimmedDisplayLabel}
         data-citation-number={effectiveDisplayNumber}
         data-testid={`citation-badge-${evId}`}
-        data-evidence-id={evId}
-        onMouseEnter={openPopover}
+        onMouseEnter={scheduleOpen}
         onMouseLeave={scheduleClose}
         onFocus={openPopover}
         onBlur={scheduleClose}
@@ -348,10 +377,46 @@ export const CitationBadge = memo(function CitationBadge({
                             1-hop {record.citationRelation === 'cited_by' ? 'cited-by' : 'ref'}
                           </span>
                         )}
-                        {record.doi && (
-                          <span className="truncate max-w-[160px] text-ink-muted">
-                            doi:{record.doi}
-                          </span>
+                        {record.doi ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleCopyIdentifier(record.doi!);
+                            }}
+                            title={`Copy DOI: ${record.doi}`}
+                            aria-label={`Copy DOI ${record.doi}`}
+                            data-testid={`citation-copy-doi-${evId}`}
+                            className="inline-flex items-center gap-1 truncate max-w-[180px] rounded px-1 py-0.5 text-ink-muted hover:text-ink hover:bg-recessed transition-colors cursor-pointer"
+                          >
+                            <span className="truncate">doi:{record.doi}</span>
+                            {copiedId ? (
+                              <Check className="w-2.5 h-2.5 text-signal-done shrink-0" aria-hidden="true" />
+                            ) : (
+                              <Copy className="w-2.5 h-2.5 opacity-70 shrink-0" aria-hidden="true" />
+                            )}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleCopyIdentifier(evId);
+                            }}
+                            title={`Copy citation key: ${evId}`}
+                            aria-label={`Copy citation key ${evId}`}
+                            data-testid={`citation-copy-key-${evId}`}
+                            className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-ink-muted hover:text-ink hover:bg-recessed transition-colors cursor-pointer"
+                          >
+                            <span>{evId}</span>
+                            {copiedId ? (
+                              <Check className="w-2.5 h-2.5 text-signal-done shrink-0" aria-hidden="true" />
+                            ) : (
+                              <Copy className="w-2.5 h-2.5 opacity-70 shrink-0" aria-hidden="true" />
+                            )}
+                          </button>
                         )}
                       </div>
                     )}

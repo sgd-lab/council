@@ -1,5 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { useToastManager } from '../ui';
+import { memo, useCallback, useEffect, useMemo } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -38,10 +37,10 @@ interface ReviewerModeSurfaceProps {
   onRefresh: () => void;
   onExitReviewerMode: () => void;
   onNavigateClaim: (direction: 'prev' | 'next') => void;
-  onQuickCycleDecision?: (
+  onQuickReviewDecision?: (
     claim: SentenceProvenanceRecord,
-    nextDecision: 'approved' | 'needs_revision' | 'rejected',
-  ) => void;
+    decision: 'approved' | 'needs_revision' | 'rejected',
+  ) => void | Promise<void>;
 }
 
 function getSentenceTrustChip(claim: SentenceProvenanceRecord): {
@@ -158,48 +157,8 @@ export const ReviewerModeSurface = memo(function ReviewerModeSurface({
   onRefresh,
   onExitReviewerMode,
   onNavigateClaim,
-  onQuickCycleDecision,
+  onQuickReviewDecision,
 }: ReviewerModeSurfaceProps) {
-  const toastManager = useToastManager();
-  const [optimisticDecisions, setOptimisticDecisions] = useState<
-    Record<string, 'approved' | 'needs_revision' | 'rejected'>
-  >({});
-
-  const cycleTrustDecision = useCallback(
-    (claim: SentenceProvenanceRecord) => {
-      const current = optimisticDecisions[claim.claimId] ?? claim.review?.decision;
-      const next: 'approved' | 'needs_revision' | 'rejected' =
-        current === 'approved'
-          ? 'needs_revision'
-          : current === 'needs_revision'
-            ? 'rejected'
-            : 'approved';
-      const prev = optimisticDecisions[claim.claimId];
-      setOptimisticDecisions((map) => ({ ...map, [claim.claimId]: next }));
-      onQuickCycleDecision?.(claim, next);
-      const label =
-        next === 'approved' ? 'Approved' : next === 'needs_revision' ? 'Needs Edit' : 'Rejected';
-      toastManager.add({
-        title: `Claim marked ${label}`,
-        description: claim.sentenceText.slice(0, 72),
-        timeout: 4500,
-        data: {
-          status: 'success',
-          undoLabel: 'Undo',
-          undoDurationMs: 4500,
-          onUndo: () => {
-            setOptimisticDecisions((map) => {
-              const copy = { ...map };
-              if (prev) copy[claim.claimId] = prev;
-              else delete copy[claim.claimId];
-              return copy;
-            });
-          },
-        },
-      });
-    },
-    [onQuickCycleDecision, optimisticDecisions, toastManager],
-  );
   const allSentences = provenance?.sentences ?? [];
   const filteredSentences = useMemo(
     () => filterProvenanceClaims(allSentences, filter),
@@ -269,6 +228,46 @@ export const ReviewerModeSurface = memo(function ReviewerModeSurface({
       virtual.scrollToRow(idx, 'center');
     }
   }, [selectedClaimId, flatRows, virtual.scrollToRow]);
+
+  const selectedClaim = useMemo(
+    () =>
+      selectedClaimId
+        ? filteredSentences.find((s) => s.claimId === selectedClaimId) ??
+          allSentences.find((s) => s.claimId === selectedClaimId) ??
+          null
+        : filteredSentences[0] ?? null,
+    [selectedClaimId, filteredSentences, allSentences],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'j') {
+        e.preventDefault();
+        onNavigateClaim('next');
+      } else if (key === 'k') {
+        e.preventDefault();
+        onNavigateClaim('prev');
+      } else if (onQuickReviewDecision && selectedClaim && (key === 'a' || key === 'n' || key === 'r')) {
+        e.preventDefault();
+        const decision = key === 'a' ? 'approved' : key === 'n' ? 'needs_revision' : 'rejected';
+        void onQuickReviewDecision(selectedClaim, decision);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onNavigateClaim, onQuickReviewDecision, selectedClaim]);
 
   const summary = provenance?.summary;
 
@@ -358,6 +357,12 @@ export const ReviewerModeSurface = memo(function ReviewerModeSurface({
                 aria-hidden="true"
               />
             </button>
+            <span
+              className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-desk border border-hairline font-mono text-[10px] text-ink-muted"
+              title="Keyboard shortcuts: J/K navigate claims, A approve, N needs revision, R reject"
+            >
+              J/K nav{onQuickReviewDecision ? ' · A/N/R triage' : ''}
+            </span>
             <button
               type="button"
               onClick={onExitReviewerMode}
@@ -483,28 +488,7 @@ export const ReviewerModeSurface = memo(function ReviewerModeSurface({
                 }
 
                 const { claim } = row;
-                const effectiveClaim = optimisticDecisions[claim.claimId]
-                ? {
-                    ...claim,
-                    reviewStale: false,
-                    review: {
-                      ...(claim.review ?? {
-                        id: `opt-${claim.claimId}`,
-                        councilId: '',
-                        claimId: claim.claimId,
-                        sentenceHash: claim.sentenceHash,
-                        sentenceText: claim.sentenceText,
-                        note: null,
-                        reviewer: 'user',
-                        evidenceIds: claim.evidenceIds,
-                        createdAt: new Date().toISOString(),
-                        updatedAt: new Date().toISOString(),
-                      }),
-                      decision: optimisticDecisions[claim.claimId],
-                    },
-                  }
-                : claim;
-              const chip = getSentenceTrustChip(effectiveClaim);
+                const chip = getSentenceTrustChip(claim);
                 const isSelected = selectedClaimId === claim.claimId;
                 const confidencePct = Math.round(
                   Math.max(0, Math.min(1, claim.confidence)) * 100,
@@ -518,15 +502,7 @@ export const ReviewerModeSurface = memo(function ReviewerModeSurface({
                     <button
                       type="button"
                       data-testid={`reviewer-claim-${claim.claimId}`}
-                      onClick={(e) => {
-                if (e.altKey) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  cycleTrustDecision(claim);
-                  return;
-                }
-                onSelectClaim(claim);
-              }}
+                      onClick={() => onSelectClaim(claim)}
                       aria-pressed={isSelected}
                       className={`w-full text-left rounded-xl border px-3.5 py-2.5 transition-colors space-y-1.5 ${
                         chip.highlightClass

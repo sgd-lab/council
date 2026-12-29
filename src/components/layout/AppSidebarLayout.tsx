@@ -13,7 +13,6 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Check,
@@ -60,7 +59,7 @@ const STATUS_META: Readonly<
   },
   streaming: {
     label: 'Streaming',
-    dotClass: 'bg-accent animate-pulse',
+    dotClass: 'bg-accent',
     textClass: 'text-accent',
   },
   waiting: {
@@ -169,11 +168,6 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
   defaultExpandAll = false,
   className,
 }: SubagentTreeProps) {
-  const [hoveredNode, setHoveredNode] = useState<{
-    node: SubagentTreeNode;
-    x: number;
-    y: number;
-  } | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => {
     const initial = new Set<string>();
     const seed = (list: ReadonlyArray<SubagentTreeNode>) => {
@@ -340,17 +334,7 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
 
               <button
                 type="button"
-                onPointerEnter={(e) => {
-          if (e.pointerType !== 'mouse') return;
-          const rect = e.currentTarget.getBoundingClientRect();
-          setHoveredNode({
-            node,
-            x: Math.min(window.innerWidth - 280, rect.right + 8),
-            y: Math.max(12, Math.min(window.innerHeight - 160, rect.top)),
-          });
-        }}
-        onPointerLeave={() => setHoveredNode(null)}
-        onClick={() => onSelectNode?.(node)}
+                onClick={() => onSelectNode?.(node)}
                 className="flex-1 min-w-0 flex items-center gap-1.5 text-left rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
                 title={`${node.label} · ${meta.label}${node.model ? ` · ${node.model}` : ''}`}
               >
@@ -369,37 +353,6 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
           <div style={{ height: virtual.bottomSpacerHeight }} aria-hidden="true" />
         )}
       </div>
-      {hoveredNode && typeof document !== 'undefined' && createPortal(
-        <div
-          data-testid="subagent-hover-telemetry"
-          style={{ left: hoveredNode.x, top: hoveredNode.y }}
-          className="pointer-events-none fixed z-[88] w-[264px] rounded-xl popover-surface border border-hairline-strong px-3 py-2.5 shadow-[var(--shadow-popover)] space-y-1.5 text-left"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] font-semibold text-ink truncate">
-              {hoveredNode.node.label}
-            </span>
-            <span className="font-mono text-[10px] uppercase tracking-[0.05em] text-accent shrink-0">
-              {hoveredNode.node.status}
-            </span>
-          </div>
-          {hoveredNode.node.model && (
-            <div className="text-[10.5px] font-mono text-ink-muted truncate">
-              Model: {hoveredNode.node.model}
-            </div>
-          )}
-          {hoveredNode.node.role && (
-            <p className="text-[11px] text-ink-secondary line-clamp-2 leading-snug">
-              {hoveredNode.node.role}
-            </p>
-          )}
-          <div className="pt-1 border-t border-hairline/70 flex items-center justify-between text-[10px] font-mono tabular-nums text-ink-faint">
-            <span>Click row to inspect / steer</span>
-          </div>
-        </div>,
-        document.body,
-      )}
-
     </div>
   );
 });
@@ -439,6 +392,45 @@ export const AppSidebarLayout = memo(function AppSidebarLayout({
   const setRailCollapsed = useUiLayoutStore((s) => s.setRailCollapsed);
 
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+  const [hoverPeekOpen, setHoverPeekOpen] = useState(false);
+  const peekOpenTimerRef = useRef<number | null>(null);
+  const peekCloseTimerRef = useRef<number | null>(null);
+
+  const clearPeekTimers = useCallback(() => {
+    if (peekOpenTimerRef.current !== null) {
+      window.clearTimeout(peekOpenTimerRef.current);
+      peekOpenTimerRef.current = null;
+    }
+    if (peekCloseTimerRef.current !== null) {
+      window.clearTimeout(peekCloseTimerRef.current);
+      peekCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const schedulePeekOpen = useCallback(() => {
+    if (!collapsed) return;
+    clearPeekTimers();
+    peekOpenTimerRef.current = window.setTimeout(() => {
+      peekOpenTimerRef.current = null;
+      setHoverPeekOpen(true);
+    }, 160);
+  }, [collapsed, clearPeekTimers]);
+
+  const schedulePeekClose = useCallback(() => {
+    clearPeekTimers();
+    peekCloseTimerRef.current = window.setTimeout(() => {
+      peekCloseTimerRef.current = null;
+      setHoverPeekOpen(false);
+    }, 200);
+  }, [clearPeekTimers]);
+
+  useEffect(() => {
+    if (!collapsed) {
+      clearPeekTimers();
+      setHoverPeekOpen(false);
+    }
+    return clearPeekTimers;
+  }, [collapsed, clearPeekTimers]);
 
   const draggingRef = useRef(false);
 
@@ -553,22 +545,42 @@ export const AppSidebarLayout = memo(function AppSidebarLayout({
       {/* Mobile sidebar host (drawer rendered inside LeftNavigationRail) */}
       <div className="lg:hidden">{sidebarContent}</div>
 
-      {/* Fixed left-[8px] SidebarRestoreHandle when desktop sidebar is collapsed */}
+      {/* Left-edge hover-peek sensor + floating sidebar overlay when desktop sidebar is collapsed */}
       {collapsed && (
-        <div className="print:hidden hidden lg:flex fixed left-[8px] top-[10px] z-40">
-          <Tooltip content="Expand sidebar">
-            <Button
-              variant="outline"
-              size="icon-sm"
-              onClick={handleRestoreSidebar}
-              aria-label="Expand navigation sidebar"
-              data-testid="sidebar-restore-handle"
-              className="shadow-sm bg-surface/95 backdrop-blur-xs"
+        <>
+          <div
+            aria-hidden="true"
+            data-testid="sidebar-hover-peek-sensor"
+            onMouseEnter={schedulePeekOpen}
+            onMouseLeave={schedulePeekClose}
+            className="print:hidden hidden lg:block fixed left-0 top-[52px] bottom-0 w-2.5 z-30"
+          />
+          {hoverPeekOpen && (
+            <div
+              data-testid="sidebar-hover-peek-overlay"
+              onMouseEnter={clearPeekTimers}
+              onMouseLeave={schedulePeekClose}
+              style={{ width: `${sidebarWidth}px` }}
+              className="print:hidden hidden lg:flex fixed left-2 top-[52px] bottom-2 z-40 rounded-xl border border-border-strong bg-surface shadow-xl overflow-hidden"
             >
-              <PanelLeftOpen className="size-3.5" aria-hidden="true" />
-            </Button>
-          </Tooltip>
-        </div>
+              <div className="flex-1 min-h-0 flex w-full overflow-hidden">{sidebarContent}</div>
+            </div>
+          )}
+          <div className="print:hidden hidden lg:flex fixed left-[8px] top-[10px] z-40">
+            <Tooltip content="Expand sidebar">
+              <Button
+                variant="outline"
+                size="icon-sm"
+                onClick={handleRestoreSidebar}
+                aria-label="Expand navigation sidebar"
+                data-testid="sidebar-restore-handle"
+                className="shadow-sm bg-surface/95 backdrop-blur-xs"
+              >
+                <PanelLeftOpen className="size-3.5" aria-hidden="true" />
+              </Button>
+            </Tooltip>
+          </div>
+        </>
       )}
 
       <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-surface">
