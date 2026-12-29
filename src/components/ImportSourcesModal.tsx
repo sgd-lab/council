@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   FileText,
@@ -248,7 +249,7 @@ export function ImportSourcesModal({
       ? 'border-error-border text-signal-error bg-error-tint'
       : 'border-hairline text-ink bg-elevated';
 
-  return (
+  const modal = (
     <AnimatePresence>
       {open && (
         <motion.div
@@ -565,4 +566,7 @@ export function ImportSourcesModal({
       )}
     </AnimatePresence>
   );
+
+  if (typeof document === 'undefined') return null;
+  return createPortal(modal, document.body);
 }
