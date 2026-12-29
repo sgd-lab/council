@@ -24,7 +24,7 @@ import { BooksMethodIcon, GearRefinedIcon } from './icons';
 import { COUNCIL_THEMES, type CouncilTheme } from '../design/theme';
 import { COUNCIL_MOTION } from '../design/motion';
 import type { StreamHealthInfo } from '../council/longChatTypes';
-import type { AirGapStatus } from '../council/types';
+import type { AirGapStatus, CouncilSummary } from '../council/types';
 import { cn } from '../lib/utils';
 import {
   ActionTooltipContent,
@@ -92,6 +92,8 @@ export interface WorkspaceTabBarProps {
   onOpenCommandPalette?: () => void;
   theme: CouncilTheme;
   onChangeTheme: (theme: CouncilTheme) => void;
+  dirtyCouncilIds?: ReadonlySet<string>;
+  sessionSummaries?: ReadonlyArray<CouncilSummary>;
 }
 
 function TabIcon({ kind }: { kind: WorkspaceTabKind }) {
@@ -137,7 +139,26 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
   onOpenCommandPalette,
   theme,
   onChangeTheme,
+  dirtyCouncilIds,
+  sessionSummaries = [],
 }: WorkspaceTabBarProps) {
+  const tabStripRef = useRef<HTMLDivElement>(null);
+  const [hoveredPreview, setHoveredPreview] = useState<{
+    tab: WorkspaceTab;
+    summary?: CouncilSummary;
+    x: number;
+    y: number;
+  } | null>(null);
+  const previewTimerRef = useRef<number | null>(null);
+  const summaryById = new Map(sessionSummaries.map((item) => [item.id, item]));
+
+  const clearPreviewTimer = () => {
+    if (previewTimerRef.current !== null) {
+      window.clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+  };
+  useEffect(() => () => clearPreviewTimer(), []);
   const [contextMenu, setContextMenu] = useState<{
     tabId: string;
     x: number;
@@ -227,13 +248,26 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
         >
 
         <div
+          ref={tabStripRef}
           role="tablist"
           aria-label="Open workspace tabs"
-          className="flex items-center gap-1 min-w-0"
+          onWheel={(e) => {
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && tabStripRef.current) {
+              tabStripRef.current.scrollLeft += e.deltaY;
+            }
+          }}
+          onDoubleClick={(e) => {
+            if (e.target === e.currentTarget) {
+              onNewTab();
+            }
+          }}
+          className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
         >
           {tabs.map((tab, idx) => {
             const active = tab.id === activeTabId;
             const isPinned = Boolean(tab.pinned);
+            const isDirtyTab = Boolean(tab.councilId && dirtyCouncilIds?.has(tab.councilId));
+            const tabSummary = tab.councilId ? summaryById.get(tab.councilId) : undefined;
             const isRenaming = renamingTabId === tab.id;
             const shortcutHint = idx < 9 ? ` · Alt+${idx + 1}` : '';
             const canRenameInline = Boolean(
@@ -254,6 +288,23 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                     setRenamingTabId(tab.id);
                     setRenameDraft(tab.title);
                   }
+                }}
+                onPointerEnter={(e) => {
+                  if (e.pointerType !== 'mouse') return;
+                  clearPreviewTimer();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  previewTimerRef.current = window.setTimeout(() => {
+                    setHoveredPreview({
+                      tab,
+                      summary: tabSummary,
+                      x: Math.max(12, Math.min(window.innerWidth - 268, rect.left)),
+                      y: rect.bottom + 6,
+                    });
+                  }, 420);
+                }}
+                onPointerLeave={() => {
+                  clearPreviewTimer();
+                  setHoveredPreview(null);
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -336,12 +387,27 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                     }}
                     className={cn(
                       'relative z-10 size-4 rounded inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-recessed transition-opacity shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
-                      active
-                        ? 'opacity-75 hover:opacity-100'
-                        : 'opacity-0 group-hover:opacity-80 group-focus-within:opacity-100 touch-reveal',
+                      isDirtyTab
+                        ? 'opacity-100'
+                        : active
+                          ? 'opacity-75 hover:opacity-100'
+                          : 'opacity-0 group-hover:opacity-80 group-focus-within:opacity-100 touch-reveal',
                     )}
                   >
-                    <X className="size-3" aria-hidden="true" />
+                    {isDirtyTab && (
+                      <span
+                        data-testid={`tab-dirty-dot-${tab.id}`}
+                        className="size-1.5 rounded-full bg-signal-warn transition-opacity duration-140 group-hover:opacity-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <X
+                      className={cn(
+                        'size-3 transition-opacity duration-140',
+                        isDirtyTab ? 'absolute opacity-0 group-hover:opacity-100' : '',
+                      )}
+                      aria-hidden="true"
+                    />
                   </button>
                 ) : null}
               </div>
@@ -372,6 +438,34 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
         </div>
         </EdgeFadeRow>
       </div>
+
+      {/* Tab Hover Micro-Preview Card (#7) */}
+      <AnimatePresence>
+        {hoveredPreview && !contextMenu && (
+          <motion.div
+            data-testid="tab-hover-preview"
+            initial={{ opacity: 0, y: -3, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -3, scale: 0.98 }}
+            transition={{ duration: 0.14 }}
+            style={{ left: hoveredPreview.x, top: hoveredPreview.y }}
+            className="pointer-events-none fixed z-[88] w-[256px] rounded-xl popover-surface border border-hairline-strong px-3 py-2 text-left shadow-[var(--shadow-popover)]"
+          >
+            <div className="text-[12px] font-semibold text-ink leading-snug line-clamp-2">
+              {hoveredPreview.summary?.title || hoveredPreview.tab.title}
+            </div>
+            {hoveredPreview.summary && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10.5px] font-mono tabular-nums text-ink-muted">
+                <span>{(hoveredPreview.summary.wordCount ?? 0).toLocaleString()} words</span>
+                <span>
+                  {hoveredPreview.summary.verifiedCitations ?? 0}/{hoveredPreview.summary.totalCitations ?? 0} verified
+                </span>
+                <span className="text-accent capitalize">{hoveredPreview.summary.orchestrationStage}</span>
+              </div>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Tab Right-Click Context Menu */}
       <AnimatePresence>
