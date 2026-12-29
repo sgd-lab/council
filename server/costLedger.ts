@@ -1100,23 +1100,25 @@ export function settleSessionBudgetReservation(councilId: string, reservationId:
   return roundUsd(released);
 }
 
-function extractLightweightSummaryFromParsed(
+function resolveSummaryBudgetCap(
   councilId: string,
-  parsed: Partial<StoredUsageLedger>,
+  fileCap: number | null,
   options?: { fallbackBudgetCapUsd?: number | null; knownDbBudgetCapUsd?: number | null },
+): number | null {
+  if (fileCap !== null) return fileCap;
+  if (options?.knownDbBudgetCapUsd !== undefined && !budgetCapFallbackProvider) {
+    return (
+      normalizeBudgetCapUsd(options.knownDbBudgetCapUsd) ??
+      normalizeBudgetCapUsd(options.fallbackBudgetCapUsd)
+    );
+  }
+  return readFailSafeBudgetCap(councilId, options?.fallbackBudgetCapUsd);
+}
+
+function extractLightweightSummaryFromParsed(
+  parsed: Partial<StoredUsageLedger>,
 ): CouncilUsageSummary {
   const parsedCap = normalizeBudgetCapUsd(parsed.budgetCapUsd);
-  let budgetCapUsd: number | null;
-  if (parsedCap !== null) {
-    budgetCapUsd = parsedCap;
-  } else if (options?.knownDbBudgetCapUsd !== undefined && !budgetCapFallbackProvider) {
-    budgetCapUsd =
-      normalizeBudgetCapUsd(options.knownDbBudgetCapUsd) ??
-      normalizeBudgetCapUsd(options.fallbackBudgetCapUsd);
-  } else {
-    budgetCapUsd = readFailSafeBudgetCap(councilId, options?.fallbackBudgetCapUsd);
-  }
-
   const records = Array.isArray(parsed.records) ? parsed.records : [];
   const rawTotals = parsed.totals as Partial<CumulativeUsageTotals> | undefined;
   if (
@@ -1129,7 +1131,7 @@ function extractLightweightSummaryFromParsed(
     return {
       totalCostUsd: roundUsd(Number(rawTotals.totalCostUsd ?? 0)),
       totalTokens: Number.isFinite(rawTotals.totalTokens) ? Math.max(0, Number(rawTotals.totalTokens)) : 0,
-      budgetCapUsd,
+      budgetCapUsd: parsedCap,
     };
   }
 
@@ -1142,7 +1144,7 @@ function extractLightweightSummaryFromParsed(
   return {
     totalCostUsd: roundUsd(totalCostUsd),
     totalTokens: Math.max(0, Math.floor(totalTokens)),
-    budgetCapUsd,
+    budgetCapUsd: parsedCap,
   };
 }
 
@@ -1173,14 +1175,10 @@ export function getCouncilUsageSummary(
   const nowMs = Date.now();
   const cached = usageSummaryCache.get(councilId);
   if (cached && nowMs - cached.checkedAtMs < USAGE_SUMMARY_REVALIDATE_MS) {
-    const cap =
-      cached.summary.budgetCapUsd !== null
-        ? cached.summary.budgetCapUsd
-        : normalizeBudgetCapUsd(options?.fallbackBudgetCapUsd);
     return {
       totalCostUsd: cached.summary.totalCostUsd,
       totalTokens: cached.summary.totalTokens,
-      budgetCapUsd: cap,
+      budgetCapUsd: resolveSummaryBudgetCap(councilId, cached.summary.budgetCapUsd, options),
     };
   }
 
@@ -1213,14 +1211,10 @@ export function getCouncilUsageSummary(
     if (stillFresh) {
       usageSummaryCache.delete(councilId);
       usageSummaryCache.set(councilId, cached);
-      const cap =
-        cached.summary.budgetCapUsd !== null
-          ? cached.summary.budgetCapUsd
-          : normalizeBudgetCapUsd(options?.fallbackBudgetCapUsd);
       return {
         totalCostUsd: cached.summary.totalCostUsd,
         totalTokens: cached.summary.totalTokens,
-        budgetCapUsd: cap,
+        budgetCapUsd: resolveSummaryBudgetCap(councilId, cached.summary.budgetCapUsd, options),
       };
     }
   }
@@ -1232,9 +1226,13 @@ export function getCouncilUsageSummary(
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('usage.json root is not a JSON object');
     }
-    const summary = extractLightweightSummaryFromParsed(councilId, parsed, options);
+    const summary = extractLightweightSummaryFromParsed(parsed);
     setUsageSummaryCacheEntry(councilId, summary, filePath, st.mtimeMs, st.size, nowMs);
-    return { ...summary };
+    return {
+      totalCostUsd: summary.totalCostUsd,
+      totalTokens: summary.totalTokens,
+      budgetCapUsd: resolveSummaryBudgetCap(councilId, summary.budgetCapUsd, options),
+    };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | undefined)?.code;
     if (code === 'ENOENT') {
