@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Popover as PopoverPrimitive } from '@base-ui/react/popover';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
@@ -24,7 +25,8 @@ import {
   type PreferredExportChoice,
 } from '../../council/exportCatalog';
 import { COUNCIL_MOTION } from '../../design/motion';
-import { HoverMenu, SegmentedControl, Spinner, SplitButton } from '../ui';
+import { useHoverIntent } from '../../lib/useHoverIntent';
+import { SegmentedControl, Spinner, SplitButton } from '../ui';
 import { CitationStyleSelect } from './CitationStyleSelect';
 import type { ExportFormatKind } from './studioTypes';
 
@@ -52,6 +54,8 @@ interface StudioExportMenuProps {
   onOpenWholeThesisExport?: () => void;
   onOpenCustomCslStyles?: () => void;
   cslStylesVersion?: number;
+  onOpen?: () => void;
+  siblingOpen?: boolean;
 }
 
 const ADVANCED_TABS: ReadonlyArray<{ value: AdvancedExportTab; label: string }> = [
@@ -84,6 +88,8 @@ export function StudioExportMenu({
   onOpenWholeThesisExport,
   onOpenCustomCslStyles,
   cslStylesVersion = 0,
+  onOpen,
+  siblingOpen = false,
 }: StudioExportMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [showMoreFormats, setShowMoreFormats] = useState(false);
@@ -92,6 +98,27 @@ export function StudioExportMenu({
   const [primaryFormat, setPrimaryFormat] = useState<PreferredExportChoice>(() =>
     loadPreferredExportChoice(),
   );
+
+  const handleHoverOpenChange = useCallback(
+    (next: boolean) => {
+      if (next) {
+        if (!open) {
+          if (onOpen) onOpen();
+          else onToggle();
+        }
+      } else if (open && !cslSelectOpen) {
+        onClose();
+      }
+    },
+    [open, onOpen, onToggle, onClose, cslSelectOpen],
+  );
+
+  const { triggerHoverProps, popupHoverProps } = useHoverIntent({
+    open,
+    onOpenChange: handleHoverOpenChange,
+    siblingOpen,
+    disabled: cslSelectOpen,
+  });
 
   const activeStyleMeta = useMemo(() => {
     void cslStylesVersion;
@@ -175,12 +202,6 @@ export function StudioExportMenu({
     }
   };
 
-const primaryTargetFilename = useMemo(() => {
-    if (primaryFormat.kind === 'pdf') return `council-report-${sessionId.slice(0, 8)}.pdf`;
-    const match = catalog.all.find((item) => item.kind === primaryFormat.kind);
-    return match?.filename ?? `council-report-${sessionId.slice(0, 8)}.${primaryFormat.kind}`;
-  }, [catalog.all, primaryFormat.kind, sessionId]);
-
   const docxItem = catalog.primary[0]!;
   const mdItem = catalog.primary[1]!;
   const activeAdvancedItems =
@@ -191,58 +212,49 @@ const primaryTargetFilename = useMemo(() => {
         : catalog.share;
 
   return (
-    <div ref={menuRef} className="relative">
-      <HoverMenu
-        menuId="studio-export"
+    <div ref={menuRef} className="relative" {...triggerHoverProps}>
+      <SplitButton
+        label={primaryFormat.shortLabel}
+        labelClassName={isDirty ? 'hidden @[840px]:inline' : 'hidden @[680px]:inline'}
+        icon={<Download className="w-3.5 h-3.5" aria-hidden="true" />}
+        variant="outline"
+        size="xs"
+        loading={Boolean(exportingFormat)}
+        menuOpen={open}
+        onPrimaryClick={handlePrimaryExportClick}
+        onMenuToggle={onToggle}
+        primaryAriaLabel={`Quick download as ${primaryFormat.shortLabel}`}
+        primaryTitle={`Quick download as ${primaryFormat.shortLabel} (open menu for all formats)`}
+        menuAriaLabel="Download and export options"
+        menuTitle="Download report, change citation style, or open more formats"
+        primaryTestId="report-export-primary-btn"
+        menuTestId="report-export-btn"
+      />
+
+      <PopoverPrimitive.Root
         open={open}
         onOpenChange={(next) => {
-          if (!next && cslSelectOpen) return;
-          if (next) {
-            if (!open) onToggle();
-          } else if (open) {
-            onClose();
-          }
+          if (!next && !cslSelectOpen) onClose();
         }}
-        side="bottom"
-        align="end"
-        sideOffset={6}
-        collisionPadding={8}
-        ariaLabel="Download and export report"
-        popupClassName="print-hide w-[316px] max-w-[calc(100vw-1rem)] max-h-[calc(100vh-5rem)] overflow-y-auto p-0"
-        trigger={
-          <div className="inline-flex">
-            <SplitButton
-              label={primaryFormat.shortLabel}
-              labelClassName={isDirty ? 'hidden @[840px]:inline' : 'hidden @[680px]:inline'}
-              icon={<Download className="w-3.5 h-3.5" aria-hidden="true" />}
-              variant="outline"
-              size="xs"
-              loading={Boolean(exportingFormat)}
-              menuOpen={open}
-              onPrimaryClick={handlePrimaryExportClick}
-              onMenuToggle={onToggle}
-              primaryAriaLabel={`Quick download as ${primaryFormat.shortLabel}`}
-              primaryTitle={`Quick download as ${primaryFormat.shortLabel} · ${activeStyleMeta.shortLabel} · ${primaryTargetFilename}`}
-              menuAriaLabel="Download and export options"
-              menuTitle="Download report, change citation style, or open more formats"
-              primaryTestId="report-export-primary-btn"
-              menuTestId="report-export-btn"
-            />
-          </div>
-        }
       >
-        <div role="dialog" aria-label="Download and export report" data-testid="report-export-popover">
-          {/* Inline hover summary: active CSL style + target filename */}
-          <div
-            data-testid="export-hover-summary"
-            className="px-3.5 py-1.5 border-b border-hairline/70 bg-desk/55 flex items-center justify-between gap-2 text-[10.5px] font-mono text-ink-muted"
+        <PopoverPrimitive.Portal>
+          <PopoverPrimitive.Positioner
+            anchor={menuRef}
+            side="bottom"
+            align="end"
+            sideOffset={6}
+            collisionPadding={8}
+            className="print-hide z-[90]"
           >
-            <span className="truncate text-accent font-medium">{activeStyleMeta.shortLabel}</span>
-            <span className="truncate opacity-85" title={primaryTargetFilename}>
-              {primaryTargetFilename}
-            </span>
-          </div>
-          {/* Header */}
+            <PopoverPrimitive.Popup
+              role="dialog"
+              aria-label="Download and export report"
+              data-testid="report-export-popover"
+              data-slot="popover-popup"
+              {...popupHoverProps}
+              className="w-[316px] max-w-[calc(100vw-1rem)] max-h-[min(calc(100vh-5rem),var(--available-height))] overflow-y-auto overscroll-contain popover-surface border border-hairline-strong rounded-xl outline-none origin-[var(--transform-origin)] transition-[opacity,transform] duration-140 ease-out data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.97] data-[side=bottom]:data-[starting-style]:-translate-y-1 data-[side=top]:data-[starting-style]:translate-y-1 data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.97]"
+            >
+            {/* Header */}
             <div className="px-3.5 pt-3 pb-2 flex items-baseline justify-between gap-2">
               <span className="text-[12.5px] font-semibold text-ink tracking-tight">
                 Download
@@ -634,8 +646,10 @@ const primaryTargetFilename = useMemo(() => {
                 )}
               </AnimatePresence>
             </div>
-          </div>
-      </HoverMenu>
+            </PopoverPrimitive.Popup>
+          </PopoverPrimitive.Positioner>
+        </PopoverPrimitive.Portal>
+      </PopoverPrimitive.Root>
     </div>
   );
 }

@@ -115,7 +115,7 @@ export const COUNCIL_LIGHT_THEME: ThemeDefinition = {
     ink: '#18181B',
     inkSecondary: '#3F3F46',
     inkMuted: '#63636B',
-    inkFaint: '#71717A',
+    inkFaint: '#66666F',
     hairline: '#E4E4E7',
     hairlineStrong: '#D4D4D8',
     accent: '#2452D6',

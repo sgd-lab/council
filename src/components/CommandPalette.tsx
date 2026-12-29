@@ -56,36 +56,10 @@ export interface CommandPaletteAction {
   onSelect: () => void;
 }
 
-const RECENT_COMMANDS_STORAGE_KEY = 'council.commandPalette.recentIds';
-const MAX_RECENT_COMMANDS = 5;
-
-function loadRecentCommandIds(): string[] {
-  try {
-    const raw = window.localStorage.getItem(RECENT_COMMANDS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').slice(0, MAX_RECENT_COMMANDS) : [];
-  } catch {
-    return [];
-  }
-}
-
-function recordRecentCommandId(id: string): string[] {
-  const next = [id, ...loadRecentCommandIds().filter((x) => x !== id)].slice(0, MAX_RECENT_COMMANDS);
-  try {
-    window.localStorage.setItem(RECENT_COMMANDS_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // ignore storage failures
-  }
-  return next;
-}
-
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   actions: CommandPaletteAction[];
-  /** Optional IDs of up to 3 contextual view-aware actions pinned at the top (#40). */
-  contextualActionIds?: string[];
 }
 
 interface SubmenuFrame {
@@ -195,17 +169,37 @@ function CommandActionIcon({ icon }: { icon?: CommandPaletteIconKind }) {
   }
 }
 
+const COMMAND_PALETTE_RECENTS_KEY = 'council.commandPalette.recents.v1';
+
+function loadRecentActionIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(COMMAND_PALETTE_RECENTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').slice(0, 5) : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordRecentActionId(id: string): string[] {
+  const next = [id, ...loadRecentActionIds().filter((x) => x !== id)].slice(0, 5);
+  try {
+    window.localStorage.setItem(COMMAND_PALETTE_RECENTS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota
+  }
+  return next;
+}
+
 export const CommandPalette = memo(function CommandPalette({
   open,
   onClose,
   actions,
-  contextualActionIds,
 }: CommandPaletteProps) {
-  const [recentIds, setRecentIds] = useState<string[]>(() =>
-    typeof window !== 'undefined' ? loadRecentCommandIds() : [],
-  );
   const listboxId = useId();
   const [query, setQuery] = useState('');
+  const [recentIds, setRecentIds] = useState<string[]>(() => loadRecentActionIds());
   const [activeIdx, setActiveIdx] = useState(0);
   const [viewStack, setViewStack] = useState<SubmenuFrame[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -248,41 +242,21 @@ export const CommandPalette = memo(function CommandPalette({
       ? actions.filter((a) => ACTION_ONLY_GROUPS.has(a.group))
       : actions;
 
-    // #40: Contextual top-3 actions & persisted recent commands when query is empty
+    // When query is empty and not in `>` mode, show Recent actions first, then quick submenu entries
     if (!effectiveQuery && !isActionsOnlyMode) {
-      const actionById = new Map(actions.map((a) => [a.id, a]));
-      const contextualList = (contextualActionIds ?? [])
-        .map((id) => actionById.get(id))
-        .filter((a): a is CommandPaletteAction => Boolean(a))
-        .slice(0, 3);
-      if (contextualList.length > 0) {
-        outRows.push({ kind: 'header', key: 'hdr-contextual', title: 'Suggested Here', count: contextualList.length });
-        for (const action of contextualList) {
-          const selectableIndex = selectables.length;
-          const rowIndex = outRows.length;
-          selectables.push({ kind: 'action', action, rowIndex });
-          outRows.push({ kind: 'action', key: `ctx-${action.id}`, action, selectableIndex });
-        }
-      }
-      const contextualSet = new Set(contextualList.map((a) => a.id));
-      const recentList = recentIds
-        .filter((id) => !contextualSet.has(id))
-        .map((id) => actionById.get(id))
-        .filter((a): a is CommandPaletteAction => Boolean(a))
-        .slice(0, 4);
-      if (recentList.length > 0) {
-        outRows.push({ kind: 'header', key: 'hdr-recent', title: 'Recent Commands', count: recentList.length });
-        for (const action of recentList) {
+      const actionMap = new Map(actions.map((a) => [a.id, a]));
+      const recentActions = recentIds
+        .map((id) => actionMap.get(id))
+        .filter((a): a is CommandPaletteAction => Boolean(a));
+      if (recentActions.length > 0) {
+        outRows.push({ kind: 'header', key: 'hdr-recent', title: 'Recent' });
+        for (const action of recentActions) {
           const selectableIndex = selectables.length;
           const rowIndex = outRows.length;
           selectables.push({ kind: 'action', action, rowIndex });
           outRows.push({ kind: 'action', key: `recent-${action.id}`, action, selectableIndex });
         }
       }
-    }
-
-    // When query is empty and not in `>` mode, offer quick submenu entries for Theme & Research Skills
-    if (!effectiveQuery && !isActionsOnlyMode) {
       const themeCount = actions.filter((a) => a.group === 'Theme').length;
       const skillCount = actions.filter((a) => a.group === 'Research Skills').length;
       if (themeCount > 0 || skillCount > 0) {
@@ -372,7 +346,7 @@ export const CommandPalette = memo(function CommandPalette({
     }
 
     return { rows: outRows, selectableItems: selectables };
-  }, [actions, activeFrame, contextualActionIds, effectiveQuery, isActionsOnlyMode, recentIds]);
+  }, [actions, activeFrame, effectiveQuery, isActionsOnlyMode, recentIds]);
 
   useEffect(() => {
     if (open) {
@@ -412,8 +386,8 @@ export const CommandPalette = memo(function CommandPalette({
         setActiveIdx(0);
         requestAnimationFrame(() => inputRef.current?.focus());
       } else {
-        setRecentIds(recordRecentCommandId(target.action.id));
-      target.action.onSelect();
+        setRecentIds(recordRecentActionId(target.action.id));
+        target.action.onSelect();
         onClose();
       }
     },
@@ -422,6 +396,19 @@ export const CommandPalette = memo(function CommandPalette({
 
   const handleInputKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (e.key === 'Home' && selectableItems.length > 0) {
+        e.preventDefault();
+        setActiveIdx(0);
+        scrollActiveIntoView(0);
+        return;
+      }
+      if (e.key === 'End' && selectableItems.length > 0) {
+        e.preventDefault();
+        const last = selectableItems.length - 1;
+        setActiveIdx(last);
+        scrollActiveIntoView(last);
+        return;
+      }
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -459,16 +446,6 @@ export const CommandPalette = memo(function CommandPalette({
       if (e.key === 'Enter') {
         e.preventDefault();
         executeSelectable(activeIdx);
-      } else if ((e.key === 'ArrowRight' || e.key === 'Tab') && !e.shiftKey) {
-        const target = selectableItems[activeIdx];
-        if (target?.kind === 'submenu') {
-          e.preventDefault();
-          executeSelectable(activeIdx);
-        }
-      } else if (e.key === 'ArrowLeft' && viewStack.length > 0 && !query) {
-        e.preventDefault();
-        setViewStack((prev) => prev.slice(0, -1));
-        setActiveIdx(0);
       }
     },
     [activeIdx, executeSelectable, onClose, query, scrollActiveIntoView, selectableItems.length, viewStack.length],

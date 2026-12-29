@@ -451,7 +451,7 @@ export function MergeDuplicatesDrawer({
                       <span
                         aria-hidden="true"
                         className={`mt-0.5 size-4 rounded-full border flex items-center justify-center shrink-0 ${
-                          isPrimary ? 'border-accent bg-accent text-white' : 'border-border-strong'
+                          isPrimary ? 'border-primary bg-primary text-on-primary' : 'border-border-strong'
                         }`}
                       >
                         {isPrimary && <Check className="size-2.5" />}
