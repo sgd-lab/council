@@ -13,7 +13,7 @@ import {
   threadReportComments,
   updateReportComment,
 } from '../chatsDb';
-import { getCouncilSession, updateReportMarkdown } from '../councilEngine';
+import { getCouncilSession, updateReportMarkdown, withSessionLock } from '../councilEngine';
 import {
   compareRevisions,
   labelRevisionSnapshot,
@@ -257,7 +257,7 @@ export function createCollabRouter(options?: {
     }
   });
 
-  router.patch('/api/councils/:id/comments/:commentId', (req, res) => {
+  router.patch('/api/councils/:id/comments/:commentId', async (req, res) => {
     const councilId = String(req.params.id ?? '').trim();
     const commentId = String(req.params.commentId ?? '').trim();
     const session = getSession(councilId);
@@ -296,97 +296,116 @@ export function createCollabRouter(options?: {
     const shouldAccept = targetStatus === 'accepted' && existing.status !== 'accepted';
 
     try {
-      let updatedSession: CouncilSession | null = null;
-      let snapshot: ReportRevisionSnapshot | null = null;
-      let applied = false;
-
-      if (shouldAccept) {
-        if (existing.kind !== 'suggestion') {
-          res.status(400).json({
-            error: 'Only suggestions can be accepted. Use status "resolved" for comments.',
-          });
-          return;
+      const outcome = await withSessionLock(councilId, () => {
+        const latestExisting = getReportCommentById(councilId, commentId);
+        if (!latestExisting) {
+          return { errorStatus: 404 as const, errorBody: { error: 'Comment not found.' } };
         }
-        const anchorToUse = parsed.data.anchorText ?? existing.anchorText;
-        const replacementToUse =
-          parsed.data.suggestedText !== undefined
-            ? parsed.data.suggestedText
-            : existing.suggestedText;
+        const shouldAcceptLocked = targetStatus === 'accepted' && latestExisting.status !== 'accepted';
+        let updatedSession: CouncilSession | null = null;
+        let snapshot: ReportRevisionSnapshot | null = null;
+        let applied = false;
 
-        if (replacementToUse === null || replacementToUse === undefined) {
-          res.status(400).json({
-            error: 'Suggestion has no suggestedText to apply.',
-          });
-          return;
-        }
+        if (shouldAcceptLocked) {
+          if (latestExisting.kind !== 'suggestion') {
+            return {
+              errorStatus: 400 as const,
+              errorBody: {
+                error: 'Only suggestions can be accepted. Use status "resolved" for comments.',
+              },
+            };
+          }
+          const anchorToUse = parsed.data.anchorText ?? latestExisting.anchorText;
+          const replacementToUse =
+            parsed.data.suggestedText !== undefined
+              ? parsed.data.suggestedText
+              : latestExisting.suggestedText;
 
-        const currentMarkdown = session.report?.markdown ?? '';
-        const replaced = applySuggestionReplacement(
-          currentMarkdown,
-          anchorToUse,
-          replacementToUse,
-        );
-        if (!replaced.ok) {
-          res.status(409).json({
-            error: replaced.reason,
-            code: 'ANCHOR_NOT_FOUND',
-          });
-          return;
-        }
+          if (replacementToUse === null || replacementToUse === undefined) {
+            return {
+              errorStatus: 400 as const,
+              errorBody: { error: 'Suggestion has no suggestedText to apply.' },
+            };
+          }
 
-        const labelText = `Accepted suggestion (${existing.authorName}): ${existing.body.slice(0, 60)}`.slice(
-          0,
-          120,
-        );
-        const memSession = getCouncilSession(councilId);
-        if (memSession) {
-          updatedSession = updateReportMarkdown(memSession, replaced.nextMarkdown);
-          saveCouncilSessionToDb(updatedSession);
-          snapshot =
-            labelRevisionSnapshot(councilId, updatedSession.report.revision, labelText) ??
-            saveReportRevisionSnapshot({
+          const latestSession = getSession(councilId);
+          if (!latestSession) {
+            return { errorStatus: 404 as const, errorBody: { error: 'Council session not found.' } };
+          }
+          const currentMarkdown = latestSession.report?.markdown ?? '';
+          const replaced = applySuggestionReplacement(
+            currentMarkdown,
+            anchorToUse,
+            replacementToUse,
+          );
+          if (!replaced.ok) {
+            return {
+              errorStatus: 409 as const,
+              errorBody: { error: replaced.reason, code: 'ANCHOR_NOT_FOUND' },
+            };
+          }
+
+          const labelText = `Accepted suggestion (${latestExisting.authorName}): ${latestExisting.body.slice(0, 60)}`.slice(
+            0,
+            120,
+          );
+          const memSession = getCouncilSession(councilId);
+          if (memSession) {
+            updatedSession = updateReportMarkdown(memSession, replaced.nextMarkdown);
+            saveCouncilSessionToDb(updatedSession);
+            snapshot =
+              labelRevisionSnapshot(councilId, updatedSession.report.revision, labelText) ??
+              saveReportRevisionSnapshot({
+                councilId,
+                revision: updatedSession.report.revision,
+                markdown: replaced.nextMarkdown,
+                label: labelText,
+                author: parsed.data.authorName || latestExisting.authorName,
+                summary: `Applied suggestion ${latestExisting.id}`,
+              });
+          } else {
+            const nextRevision = (latestSession.report?.revision ?? 0) + 1;
+            const now = new Date().toISOString();
+            updatedSession = {
+              ...latestSession,
+              updatedAt: now,
+              report: {
+                ...latestSession.report,
+                markdown: replaced.nextMarkdown,
+                revision: nextRevision,
+                wordCount: countMarkdownWords(replaced.nextMarkdown),
+                updatedAt: now,
+                editedByUser: true,
+              },
+            };
+            saveCouncilSessionToDb(updatedSession);
+            snapshot = saveReportRevisionSnapshot({
               councilId,
-              revision: updatedSession.report.revision,
+              revision: nextRevision,
               markdown: replaced.nextMarkdown,
               label: labelText,
-              author: parsed.data.authorName || existing.authorName,
-              summary: `Applied suggestion ${existing.id}`,
+              author: parsed.data.authorName || latestExisting.authorName,
+              summary: `Applied suggestion ${latestExisting.id}`,
             });
-        } else {
-          const nextRevision = (session.report?.revision ?? 0) + 1;
-          const now = new Date().toISOString();
-          updatedSession = {
-            ...session,
-            updatedAt: now,
-            report: {
-              ...session.report,
-              markdown: replaced.nextMarkdown,
-              revision: nextRevision,
-              wordCount: countMarkdownWords(replaced.nextMarkdown),
-              updatedAt: now,
-              editedByUser: true,
-            },
-          };
-          saveCouncilSessionToDb(updatedSession);
-          snapshot = saveReportRevisionSnapshot({
-            councilId,
-            revision: nextRevision,
-            markdown: replaced.nextMarkdown,
-            label: labelText,
-            author: parsed.data.authorName || existing.authorName,
-            summary: `Applied suggestion ${existing.id}`,
-          });
+          }
+          applied = true;
         }
-        applied = true;
-      }
 
-      const comment = updateReportComment(councilId, commentId, {
-        body: parsed.data.body,
-        suggestedText: parsed.data.suggestedText,
-        anchorText: parsed.data.anchorText,
-        sectionId: parsed.data.sectionId,
-        status: targetStatus,
+        const comment = updateReportComment(councilId, commentId, {
+          body: parsed.data.body,
+          suggestedText: parsed.data.suggestedText,
+          anchorText: parsed.data.anchorText,
+          sectionId: parsed.data.sectionId,
+          status: targetStatus,
+        });
+        return { comment, updatedSession, snapshot, applied };
       });
+
+      if ('errorStatus' in outcome && outcome.errorStatus !== undefined) {
+        res.status(outcome.errorStatus).json(outcome.errorBody);
+        return;
+      }
+      const { comment, updatedSession, snapshot, applied } = outcome;
 
       const counts = computeCounts(councilId);
       res.json({

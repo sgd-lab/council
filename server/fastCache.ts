@@ -205,6 +205,9 @@ export class FastCoalescingCache<T> {
         keyGen === (this.keyGenerations.get(key) ?? 0) &&
         (options.shouldCache ? options.shouldCache(value) : true)
       ) {
+        if (options.bypassCache) {
+          this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+        }
         this.setInternal(key, value, options.ttlMs);
       }
       return value;

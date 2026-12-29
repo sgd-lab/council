@@ -1,5 +1,6 @@
 import type { ThinkingLevelOption } from '../../src/council/types';
 import { BudgetExceededError } from '../costLedger';
+import { PiiBlockedError } from './piiScanner';
 import { checkActiveBudgetBeforeLlmCall } from './engineUtils';
 import type { ModelGenerationParams, ModelGenerationResult } from './modelGateway';
 
@@ -191,6 +192,7 @@ export async function executeCascadingModelRoute(
     });
   } catch (err) {
     if (err instanceof BudgetExceededError) throw err;
+    if (err instanceof PiiBlockedError) throw err;
     if (params.signal?.aborted || isAbortError(err)) throw createAbortError();
     if (sameEffectiveConfig) throw err;
     const msg = err instanceof Error ? err.message : String(err ?? 'fast model failed');
