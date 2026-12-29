@@ -19,6 +19,8 @@ import { extractCitationOrdinal, extractSourceLabel } from '../council/markdownB
 import { isSafeExternalUrl } from '../council/protocol';
 import { COUNCIL_MOTION } from '../design/motion';
 import { SiteLogo } from './SiteLogo';
+import { CopyMorphButton } from './ui';
+import { setHoveredCitationId } from '../lib/citationHighlightBus';
 
 export interface LiveCitationDisplayEntry {
   displayLabel: string;
@@ -127,6 +129,7 @@ export const CitationBadge = memo(function CitationBadge({
       const top = placement === 'above' ? rect.top - 10 : rect.bottom + 10;
       setCoords({ top, left: clampedLeft, placement });
     }
+    setHoveredCitationId(evId);
     setOpen(true);
   };
 
@@ -134,7 +137,8 @@ export const CitationBadge = memo(function CitationBadge({
     clearCloseTimer();
     closeTimerRef.current = window.setTimeout(() => {
       setOpen(false);
-    }, 150);
+      setHoveredCitationId(null);
+    }, 180);
   };
 
   const triggerClassName =
@@ -161,6 +165,7 @@ export const CitationBadge = memo(function CitationBadge({
         data-citation-display={trimmedDisplayLabel}
         data-citation-number={effectiveDisplayNumber}
         data-testid={`citation-badge-${evId}`}
+        data-evidence-id={evId}
         onMouseEnter={openPopover}
         onMouseLeave={scheduleClose}
         onFocus={openPopover}
