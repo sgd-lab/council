@@ -4,7 +4,7 @@ import { Transformer } from 'markmap-lib';
 import { Markmap } from 'markmap-view';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
-import { ChevronsDownUp, ChevronsUpDown, FileCode2, Maximize2 } from 'lucide-react';
+import { ChevronsDownUp, ChevronsUpDown, FileCode2, Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
 import type { MarkmapVisualSpec } from '../schemas';
 import type { VisualEngineProps } from '../registry';
 import { useVisualTheme } from '../visualTheme';
@@ -157,6 +157,7 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     clone.setAttribute('width', String(width));
     clone.setAttribute('height', String(height));
+    clone.setAttribute('style', `color: ${visualTheme.ink}; fill: ${visualTheme.ink}; font-family: system-ui, -apple-system, sans-serif;`);
     if (!clone.getAttribute('viewBox')) {
       clone.setAttribute('viewBox', `0 0 ${width} ${height}`);
     }
@@ -168,7 +169,7 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
     const serialized = new XMLSerializer().serializeToString(clone);
     const blob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
     triggerBlobDownload(blob, `${sanitizeDownloadSlug(spec.title, 'mindmap')}.svg`);
-  }, [spec.height, spec.title, visualTheme.desk]);
+  }, [spec.height, spec.title, visualTheme.desk, visualTheme.ink]);
 
   return (
     <div className="bg-desk">
@@ -192,6 +193,28 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
           >
             <ChevronsDownUp className="w-3 h-3" aria-hidden="true" />
             Collapse
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void mmRef.current?.rescale(1.25);
+            }}
+            aria-label="Zoom in mindmap"
+            title="Zoom in"
+            className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center px-1.5 py-1 rounded-md text-[11px] font-medium"
+          >
+            <ZoomIn className="w-3 h-3" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void mmRef.current?.rescale(0.8);
+            }}
+            aria-label="Zoom out mindmap"
+            title="Zoom out"
+            className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center px-1.5 py-1 rounded-md text-[11px] font-medium"
+          >
+            <ZoomOut className="w-3 h-3" aria-hidden="true" />
           </button>
           <button
             type="button"

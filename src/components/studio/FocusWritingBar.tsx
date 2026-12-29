@@ -145,7 +145,7 @@ export function FocusWritingBar({
                 disabled={saving}
                 onClick={onSave}
                 data-testid="focus-writing-save-btn"
-                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-accent text-white text-[11px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity shrink-0"
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-primary text-on-primary text-[11px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity shrink-0"
               >
                 <Save className="w-3 h-3" aria-hidden="true" />
                 <span>{saving ? 'Saving…' : 'Save'}</span>

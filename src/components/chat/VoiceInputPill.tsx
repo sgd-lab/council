@@ -7,7 +7,7 @@
  * - Supports all 4 BYOK speech providers: openai, xai, openrouter (ZDR), elevenlabs.
  */
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import {
   Loader2,
   RotateCcw,
@@ -129,15 +129,30 @@ export function VoiceInputPill({
   showLevelLine = true,
   className = '',
 }: VoiceInputPillProps) {
+  const isRecording = state.phase === 'recording';
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (!isRecording) {
+      setElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const id = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isRecording]);
+
   if (state.phase === 'idle') return null;
 
   const isError = state.phase === 'error';
-  const isRecording = state.phase === 'recording';
   const isBusy =
     state.phase === 'preparing' ||
     state.phase === 'transcribing' ||
     state.phase === 'post-processing';
 
+  const elapsedFormatted = `${String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:${String(elapsedSec % 60).padStart(2, '0')}`;
   const statusText = phaseStatusLabel(state);
   const shortcutHint =
     typeof navigator !== 'undefined' && isMacPlatform(navigator.platform) ? '⌘⇧D' : 'Ctrl+Shift+D';
@@ -172,6 +187,14 @@ export function VoiceInputPill({
           >
             {statusText}
           </span>
+          {isRecording && (
+            <span
+              data-slot="voice-elapsed-timer"
+              className="font-mono tabular-nums text-[10.5px] text-ink-muted shrink-0"
+            >
+              {elapsedFormatted}
+            </span>
+          )}
         </div>
 
         {(isRecording || isBusy) && (
@@ -206,7 +229,7 @@ export function VoiceInputPill({
 
           {!compact && isRecording && (
             <span className="hidden sm:inline font-mono text-[10px] text-ink-faint px-1">
-              {shortcutHint}
+              {shortcutHint} · Esc cancel
             </span>
           )}
 

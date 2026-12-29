@@ -44,7 +44,11 @@ export function WordGoalMeter({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+      }
     };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
@@ -185,7 +189,7 @@ export function WordGoalMeter({
                 disabled={saving}
                 onClick={() => void commitChapterGoal(Number(chapterInput || 0))}
                 data-testid="word-goal-save-btn"
-                className="h-8 px-3 rounded-lg bg-accent text-white text-[11.5px] font-medium hover:opacity-90 disabled:opacity-45 transition-opacity"
+                className="h-8 px-3 rounded-lg bg-primary text-on-primary text-[11.5px] font-medium hover:opacity-90 disabled:opacity-45 transition-opacity"
               >
                 Save
               </button>

@@ -29,12 +29,39 @@ export function useProvidersVault({
   const [keyTestResults, setKeyTestResults] = useState<Record<string, KeyTestResult>>({});
   const [vaultBanner, setVaultBanner] = useState<BannerMessage | null>(null);
 
+  const sanitizeApiKeyDraft = (raw: string): string => {
+    let cleaned = raw.trim();
+    cleaned = cleaned.replace(/^export\s+[A-Z0-9_]+\s*=\s*/i, '');
+    cleaned = cleaned.replace(/^[A-Z0-9_]+_API_KEY\s*=\s*/i, '');
+    cleaned = cleaned.replace(/^Bearer\s+/i, '');
+    if (
+      (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'"))
+    ) {
+      cleaned = cleaned.slice(1, -1).trim();
+    }
+    return cleaned;
+  };
+
   const setKeyDraft = useCallback((providerId: ApiKeyProviderId, value: string) => {
-    setKeyDrafts((prev) => ({ ...prev, [providerId]: value }));
+    const cleaned = sanitizeApiKeyDraft(value);
+    setKeyDrafts((prev) => ({ ...prev, [providerId]: cleaned }));
+    setKeyTestResults((prev) => {
+      if (!(providerId in prev)) return prev;
+      const next = { ...prev };
+      delete next[providerId];
+      return next;
+    });
   }, []);
 
   const setBaseUrlDraft = useCallback((providerId: ApiKeyProviderId, value: string) => {
     setBaseUrlDrafts((prev) => ({ ...prev, [providerId]: value }));
+    setKeyTestResults((prev) => {
+      if (!(providerId in prev)) return prev;
+      const next = { ...prev };
+      delete next[providerId];
+      return next;
+    });
   }, []);
 
   const toggleKeyVisible = useCallback((providerId: ApiKeyProviderId) => {
@@ -42,7 +69,13 @@ export function useProvidersVault({
   }, []);
 
   const toggleExpandedKey = useCallback((providerId: ApiKeyProviderId) => {
-    setExpandedKeyId((prev) => (prev === providerId ? null : providerId));
+    setExpandedKeyId((prev) => {
+      if (prev === providerId) {
+        setKeyVisible((vis) => (vis[providerId] ? { ...vis, [providerId]: false } : vis));
+        return null;
+      }
+      return providerId;
+    });
   }, []);
 
   const handleSaveKey = useCallback(
@@ -67,6 +100,7 @@ export function useProvidersVault({
           kind: 'ok',
           text: `Saved ${res.key.name} configuration (${res.key.maskedKey ?? (baseUrl || 'configured')}). Live catalog refreshed.`,
         });
+        setKeyVisible((vis) => (vis[providerId] ? { ...vis, [providerId]: false } : vis));
         setExpandedKeyId(null);
       } catch (err) {
         setVaultBanner({
