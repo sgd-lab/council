@@ -437,6 +437,46 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     }
   }, [hasAgents, segment]);
   const [chatQuery, setChatQuery] = useState('');
+  const chatFilterInputRef = useRef<HTMLInputElement>(null);
+  const [peekOpen, setPeekOpen] = useState(false);
+  const peekLeaveTimerRef = useRef<number | null>(null);
+  const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
+  const lastClickedSessionIdxRef = useRef<number | null>(null);
+  const [hoveredSession, setHoveredSession] = useState<{
+    summary: CouncilSummary;
+    x: number;
+    y: number;
+  } | null>(null);
+  const sessionHoverTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (chatFilterInputRef.current) {
+        e.preventDefault();
+        chatFilterInputRef.current.focus();
+        chatFilterInputRef.current.select();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (peekLeaveTimerRef.current !== null) window.clearTimeout(peekLeaveTimerRef.current);
+      if (sessionHoverTimerRef.current !== null) window.clearTimeout(sessionHoverTimerRef.current);
+    };
+  }, []);
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => loadPinnedSessionIds());
   const [collapsedShelves, setCollapsedShelves] = useState<Record<ShelfId, boolean>>({
     pinned: false,
@@ -552,7 +592,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     if (archived.length > 0) list.push({ id: 'archived', label: 'Archived', items: archived });
 
     return { shelves: list, totalVisibleSessions: visible.length };
-  }, [summaries, chatQuery, pinnedSet, pendingDelete?.id, optimisticTitles]);
+  }, [summaries, chatQuery, pinnedSet, pendingDelete?.id]);
 
   const sortedDocuments = useMemo(
     () =>
@@ -935,10 +975,22 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
                   aria-hidden="true"
                 />
                 <Input
+                  ref={chatFilterInputRef}
                   size="sm"
                   value={chatQuery}
                   onChange={(e) => setChatQuery(e.target.value)}
-                  placeholder="Filter sessions…"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (chatQuery.trim()) {
+                        setChatQuery('');
+                      } else {
+                        e.currentTarget.blur();
+                      }
+                    }
+                  }}
+                  placeholder="Filter sessions… (/)"
                   aria-label="Filter sessions"
                   className="pl-7 h-7 text-xs bg-surface/80"
                 />
@@ -1302,11 +1354,111 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     </AnimatePresence>
   );
 
+  const edgeHoverPeek = collapsed ? (
+    <>
+      <div
+        data-testid="rail-edge-hover-zone"
+        onPointerEnter={(e) => {
+          if (e.pointerType !== 'mouse') return;
+          if (peekLeaveTimerRef.current !== null) {
+            window.clearTimeout(peekLeaveTimerRef.current);
+            peekLeaveTimerRef.current = null;
+          }
+          setPeekOpen(true);
+        }}
+        className="print:hidden hidden lg:block fixed inset-y-0 left-0 w-1.5 z-[64]"
+        aria-hidden="true"
+      />
+      <AnimatePresence>
+        {peekOpen && (
+          <motion.div
+            data-testid="rail-edge-peek-overlay"
+            initial={{ x: -272, opacity: 0.92 }}
+            animate={{ x: 0, opacity: 1 }}
+            exit={{ x: -272, opacity: 0.92 }}
+            transition={COUNCIL_MOTION.springSnappy}
+            onPointerEnter={() => {
+              if (peekLeaveTimerRef.current !== null) {
+                window.clearTimeout(peekLeaveTimerRef.current);
+                peekLeaveTimerRef.current = null;
+              }
+            }}
+            onPointerLeave={() => {
+              peekLeaveTimerRef.current = window.setTimeout(() => setPeekOpen(false), 180);
+            }}
+            className="print:hidden hidden lg:flex fixed inset-y-0 left-0 z-[72] w-[272px] shadow-2xl border-r border-sidebar-border bg-sidebar"
+          >
+            {railContent}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </>
+  ) : null;
+
+  const sessionHoverCard = (
+    <AnimatePresence>
+      {hoveredSession && (
+        <motion.div
+          data-testid="rail-session-hover-preview"
+          initial={{ opacity: 0, x: -4, scale: 0.98 }}
+          animate={{ opacity: 1, x: 0, scale: 1 }}
+          exit={{ opacity: 0, x: -4, scale: 0.98 }}
+          transition={{ duration: 0.14 }}
+          style={{ left: hoveredSession.x, top: hoveredSession.y }}
+          className="pointer-events-none fixed z-[88] w-[256px] rounded-xl popover-surface border border-hairline-strong px-3 py-2 text-left shadow-[var(--shadow-popover)]"
+        >
+          <div className="text-[12px] font-semibold text-ink leading-snug line-clamp-2">
+            {hoveredSession.summary.title}
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10.5px] font-mono tabular-nums text-ink-muted">
+            <span>{(hoveredSession.summary.wordCount ?? 0).toLocaleString()} words</span>
+            <span>
+              {hoveredSession.summary.verifiedCitations ?? 0}/{hoveredSession.summary.totalCitations ?? 0} verified
+            </span>
+            <span className="text-accent capitalize">{hoveredSession.summary.orchestrationStage}</span>
+            <span>{formatRelativeTime(hoveredSession.summary.updatedAt)}</span>
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+
+  const railBatchBar = selectedSessionIds.length > 0 ? (
+    <div
+      data-testid="rail-batch-action-bar"
+      className="fixed bottom-4 left-4 z-[85] flex items-center gap-2 rounded-xl border border-hairline-strong bg-ink text-paper px-3 py-1.5 text-[11.5px] shadow-[var(--shadow-popover)]"
+    >
+      <span className="font-mono tabular-nums font-medium">{selectedSessionIds.length} selected</span>
+      <button
+        type="button"
+        onClick={async () => {
+          for (const id of selectedSessionIds) {
+            await onDeleteSession(id);
+          }
+          setSelectedSessionIds([]);
+        }}
+        className="rounded-md bg-paper/12 hover:bg-red-500/80 px-2 py-0.5 text-[11px] font-medium transition-colors"
+      >
+        Delete
+      </button>
+      <button
+        type="button"
+        onClick={() => setSelectedSessionIds([])}
+        className="text-paper/75 hover:text-paper text-[11px]"
+      >
+        Clear
+      </button>
+    </div>
+  ) : null;
+
   return (
     <>
       <div className="print:hidden hidden lg:flex h-full w-full shrink-0">
         {!collapsed && railContent}
       </div>
+      {typeof document !== 'undefined' ? createPortal(edgeHoverPeek, document.body) : edgeHoverPeek}
+      {typeof document !== 'undefined' ? createPortal(sessionHoverCard, document.body) : sessionHoverCard}
+      {typeof document !== 'undefined' ? createPortal(railBatchBar, document.body) : railBatchBar}
       {typeof document !== 'undefined' ? createPortal(mobileOverlay, document.body) : mobileOverlay}
     </>
   );
