@@ -40,6 +40,7 @@ export const ResearchAlertsPanel = memo(function ResearchAlertsPanel({
   const [creating, setCreating] = useState(false);
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [ackingId, setAckingId] = useState<string | null>(null);
+  const [hitFilter, setHitFilter] = useState<'all' | 'unread' | 'saved' | 'dismissed'>('all');
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -136,6 +137,24 @@ export const ResearchAlertsPanel = memo(function ResearchAlertsPanel({
 
   const alerts = snapshot?.alerts ?? [];
   const hits = snapshot?.hits ?? [];
+  const hitCounts = useMemo(() => {
+    let unread = 0;
+    let saved = 0;
+    let dismissed = 0;
+    for (const h of hits) {
+      if (!h.seen) unread += 1;
+      if (h.importedToPrisma) saved += 1;
+      else if (h.seen) dismissed += 1;
+    }
+    return { all: hits.length, unread, saved, dismissed };
+  }, [hits]);
+
+  const filteredHits = useMemo(() => {
+    if (hitFilter === 'unread') return hits.filter((h) => !h.seen);
+    if (hitFilter === 'saved') return hits.filter((h) => h.importedToPrisma);
+    if (hitFilter === 'dismissed') return hits.filter((h) => h.seen && !h.importedToPrisma);
+    return hits;
+  }, [hits, hitFilter]);
   const alertById = useMemo(
     () => new Map(alerts.map((a) => [a.id, a])),
     [alerts],
@@ -376,16 +395,62 @@ export const ResearchAlertsPanel = memo(function ResearchAlertsPanel({
         </section>
 
         <section className="space-y-2.5">
-          <h4 className="font-mono text-[10.5px] uppercase tracking-[0.08em] text-ink-muted">
-            New Paper Hits ({hits.length})
-          </h4>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="font-mono text-[10.5px] uppercase tracking-[0.08em] text-ink-muted">
+              New Paper Hits ({hits.length})
+            </h4>
+            {hits.length > 0 && (
+              <div
+                role="tablist"
+                aria-label="Filter alert hits"
+                className="inline-flex items-center gap-0.5 rounded-lg border border-hairline bg-paper p-0.5"
+              >
+                {(
+                  [
+                    ['all', 'All', hitCounts.all],
+                    ['unread', 'Unread', hitCounts.unread],
+                    ['saved', 'Saved', hitCounts.saved],
+                    ['dismissed', 'Dismissed', hitCounts.dismissed],
+                  ] as const
+                ).map(([key, label, count]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={hitFilter === key}
+                    data-testid={`alerts-hit-filter-${key}`}
+                    onClick={() => setHitFilter(key)}
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                      hitFilter === key
+                        ? 'bg-accent-tint text-accent'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    <span>{label}</span>
+                    <span className="font-mono tabular-nums text-[10px] opacity-80">{count}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           {hits.length === 0 ? (
             <div className="rounded-xl border border-hairline bg-paper p-5 text-[12px] text-ink-muted">
               No alert hits recorded yet. Run Check Now on an enabled watch query when online to detect newly published papers.
             </div>
+          ) : filteredHits.length === 0 ? (
+            <div className="rounded-xl border border-hairline bg-paper p-5 text-[12px] text-ink-muted flex items-center justify-between gap-2">
+              <span>No alert hits match the &ldquo;{hitFilter}&rdquo; filter.</span>
+              <button
+                type="button"
+                onClick={() => setHitFilter('all')}
+                className="text-accent hover:underline font-medium"
+              >
+                Show all
+              </button>
+            </div>
           ) : (
             <div className="space-y-2">
-              {hits.map((hit) => (
+              {filteredHits.map((hit) => (
                 <div
                   key={hit.id}
                   className={`rounded-xl border p-3.5 space-y-1.5 ${

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, Search, Sparkles, X } from 'lucide-react';
 import { AnimatedReasoningIcon, ModelStackIcon, ProviderBrandIcon } from '../icons';
 import type { ModelCatalogEntry, ResearchMode, ThinkingLevelOption } from '../../council/types';
@@ -147,6 +147,8 @@ export const ModelPicker = memo(function ModelPicker({
   const [searchQuery, setSearchQuery] = useState('');
   const [hoveredModelId, setHoveredModelId] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const listboxRef = useRef<HTMLDivElement | null>(null);
+  const flyoutRef = useRef<HTMLDivElement | null>(null);
   const thinkingEnabled = typeof onThinkingLevelChange === 'function';
 
   useEffect(() => {
@@ -294,6 +296,94 @@ export const ModelPicker = memo(function ModelPicker({
     onOpenChange?.(false);
   };
 
+  const flatSelectableIds = useMemo(() => {
+    const ids: string[] = [];
+    if (defaultOption) ids.push(defaultOption.value);
+    for (const grp of groupedModels) {
+      for (const m of grp.items) ids.push(m.id);
+    }
+    return ids;
+  }, [defaultOption, groupedModels]);
+
+  const handlePopoverKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      onOpenChange?.(false);
+      return;
+    }
+    if (flatSelectableIds.length === 0) return;
+
+    const target = e.target as HTMLElement | null;
+    const inFlyout = Boolean(target && flyoutRef.current?.contains(target));
+
+    if (inFlyout) {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const activeBtn = listboxRef.current?.querySelector<HTMLButtonElement>(
+          `[data-model-id="${CSS.escape(hoveredModelId ?? value)}"]`,
+        );
+        (activeBtn ?? searchInputRef.current)?.focus();
+        return;
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        const items = Array.from(
+          flyoutRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [],
+        );
+        if (items.length > 0) {
+          e.preventDefault();
+          const cur = items.indexOf(document.activeElement as HTMLButtonElement);
+          const nextIdx =
+            e.key === 'ArrowDown'
+              ? (cur + 1) % items.length
+              : (cur <= 0 ? items.length - 1 : cur - 1);
+          items[nextIdx]?.focus();
+        }
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const currentId = hoveredModelId ?? value;
+      const curIdx = flatSelectableIds.indexOf(currentId);
+      const nextIdx =
+        e.key === 'ArrowDown'
+          ? (curIdx + 1) % flatSelectableIds.length
+          : (curIdx <= 0 ? flatSelectableIds.length - 1 : curIdx - 1);
+      const nextId = flatSelectableIds[nextIdx];
+      if (nextId !== undefined) {
+        setHoveredModelId(nextId);
+        const btn = listboxRef.current?.querySelector<HTMLButtonElement>(
+          `[data-model-id="${CSS.escape(nextId)}"]`,
+        );
+        btn?.scrollIntoView({ block: 'nearest' });
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowRight' && thinkingEnabled && flyoutRef.current) {
+      const firstOpt = flyoutRef.current.querySelector<HTMLButtonElement>('[role="menuitemradio"]');
+      if (firstOpt) {
+        e.preventDefault();
+        firstOpt.focus();
+      }
+      return;
+    }
+
+    if (e.key === 'Enter' && target === searchInputRef.current) {
+      const chosenId =
+        hoveredModelId && flatSelectableIds.includes(hoveredModelId)
+          ? hoveredModelId
+          : flatSelectableIds[0];
+      if (chosenId !== undefined) {
+        e.preventDefault();
+        handleSelectModel(chosenId);
+      }
+    }
+  };
+
   return (
     <Popover
       open={open}
@@ -349,7 +439,7 @@ export const ModelPicker = memo(function ModelPicker({
         data-testid="model-picker-popover"
         className="p-0 overflow-visible border-0 bg-transparent shadow-none w-auto max-w-[calc(100vw-24px)]"
       >
-        <div className="flex items-stretch gap-1.5">
+        <div className="flex items-stretch gap-1.5" onKeyDown={handlePopoverKeyDown}>
           {/* Primary Model List */}
           <div className="w-[min(296px,calc(100vw-24px))] rounded-xl border border-border-strong bg-surface shadow-xl overflow-hidden flex flex-col">
             {/* Search & Compact Provider Filter Strip */}
@@ -445,18 +535,20 @@ export const ModelPicker = memo(function ModelPicker({
             )}
 
             {/* Clean Single-Line Model Rows */}
-            <div className="max-h-[300px] overflow-y-auto py-1" role="listbox" aria-label={ariaLabel}>
+            <div ref={listboxRef} className="max-h-[300px] overflow-y-auto py-1" role="listbox" aria-label={ariaLabel}>
               {defaultOption && (
                 <div className="px-1 pb-1 mb-1 border-b border-border/60">
                   <button
                     type="button"
                     role="option"
+                    data-model-id={defaultOption.value}
                     aria-selected={value === defaultOption.value}
-                    onMouseEnter={() => setHoveredModelId(null)}
+                    onMouseEnter={() => setHoveredModelId(defaultOption.value)}
+                    onFocus={() => setHoveredModelId(defaultOption.value)}
                     onClick={() => handleSelectModel(defaultOption.value)}
                     className={cn(
                       'w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left transition-colors',
-                      value === defaultOption.value
+                      value === defaultOption.value || hoveredModelId === defaultOption.value
                         ? 'bg-recessed text-foreground'
                         : 'text-ink-secondary hover:bg-recessed/70 hover:text-foreground',
                     )}
@@ -496,6 +588,7 @@ export const ModelPicker = memo(function ModelPicker({
                           key={m.id}
                           type="button"
                           role="option"
+                          data-model-id={m.id}
                           aria-selected={isSelected}
                           data-testid={`model-option-${m.id}`}
                           onMouseEnter={() => setHoveredModelId(m.id)}
@@ -582,6 +675,7 @@ export const ModelPicker = memo(function ModelPicker({
           {/* Integrated Thinking-Level Flyout (shown seamlessly beside hovered/active model) */}
           {thinkingEnabled && hoveredModel && hoveredReasoningState && (
             <div
+              ref={flyoutRef}
               data-testid="model-thinking-flyout"
               className="w-[172px] rounded-xl border border-border-strong bg-surface shadow-xl overflow-hidden flex flex-col self-start"
             >
@@ -638,48 +732,6 @@ export const ModelPicker = memo(function ModelPicker({
                     : 'This model does not support configurable thinking levels.'}
                 </div>
               )}
-              {/* Rich Hover Spec Sheet (#24): context window, pricing/1M, reasoning & live health dot */}
-              <div
-                data-testid="model-hover-spec-sheet"
-                className="px-2.5 py-2 border-t border-border bg-desk/25 space-y-1 text-[10.5px]"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-muted-foreground">Status</span>
-                  <span className="inline-flex items-center gap-1 font-mono text-foreground">
-                    <span
-                      className={`size-1.5 rounded-full ${
-                        hoveredModel.available !== false ? 'bg-signal-done' : 'bg-signal-warn'
-                      }`}
-                      aria-hidden="true"
-                    />
-                    {hoveredModel.available !== false ? 'Ready' : 'Check key'}
-                  </span>
-                </div>
-                {formatContextWindow(hoveredModel.inputTokenLimit) && (
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground">Context</span>
-                    <span className="font-mono tabular-nums text-foreground">
-                      {formatContextWindow(hoveredModel.inputTokenLimit)} tokens
-                    </span>
-                  </div>
-                )}
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-muted-foreground">Tier / Rate</span>
-                  <span className="font-mono tabular-nums text-foreground capitalize">
-                    {hoveredModel.isFree
-                      ? 'Free'
-                      : hoveredModel.rateLimit?.rpmLimit
-                        ? `${hoveredModel.tier} · ${hoveredModel.rateLimit.rpmLimit} rpm`
-                        : hoveredModel.tier}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-muted-foreground">Reasoning</span>
-                  <span className="font-mono text-foreground">
-                    {hoveredReasoningState?.interactive ? 'Supported' : 'Standard'}
-                  </span>
-                </div>
-              </div>
             </div>
           )}
         </div>
