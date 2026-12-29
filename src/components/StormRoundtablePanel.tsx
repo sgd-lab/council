@@ -31,6 +31,7 @@ import { councilClient } from '../council/client';
 import { COUNCIL_MOTION } from '../design/motion';
 import { useSafeTimeout } from '../hooks/useSafeTimeout';
 import { CitationBadge } from './CitationBadge';
+import { setHoverDiffPreview } from '../lib/citationHighlightBus';
 import { InlineDiffBanner, type InlineDiffProposal } from './InlineDiffBanner';
 import { Button, Input, Spinner } from './ui';
 import { ModelPicker } from './ui/ModelPicker';
@@ -915,13 +916,31 @@ export const StormRoundtablePanel = memo(function StormRoundtablePanel({
 
           <AnimatePresence>
             {activeProposal && (
-              <InlineDiffBanner
-                proposal={activeProposal}
-                onAccept={handleAcceptProposal}
-                onReject={() => setActiveProposal(null)}
-                onInspectEvidence={onInspectEvidence}
-                acceptLabel="Apply Patch to Draft"
-              />
+              <div
+                onMouseEnter={() =>
+                  setHoverDiffPreview({
+                    id: 'storm-proposal',
+                    originalText: activeProposal.originalText,
+                    suggestedText: activeProposal.proposedText,
+                    sourceLabel: 'STORM Patch',
+                  })
+                }
+                onMouseLeave={() => setHoverDiffPreview(null)}
+              >
+                <InlineDiffBanner
+                  proposal={activeProposal}
+                  onAccept={(proposal) => {
+                    setHoverDiffPreview(null);
+                    handleAcceptProposal(proposal);
+                  }}
+                  onReject={() => {
+                    setHoverDiffPreview(null);
+                    setActiveProposal(null);
+                  }}
+                  onInspectEvidence={onInspectEvidence}
+                  acceptLabel="Apply Patch to Draft"
+                />
+              </div>
             )}
           </AnimatePresence>
 
