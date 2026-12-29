@@ -472,6 +472,11 @@ export async function runScoutStage(
     Math.round(modeProfile.deepReadBudgetMs * 0.65),
     `Round 1/${modeProfile.scoutRounds}`,
   );
+  if (signal.aborted || !ctx.isRunOwner()) {
+    handleStopped();
+    return null;
+  }
+
   metrics.scoutRoundsCompleted = 1;
   topicBranches.forEach((tb) => {
     tb.roundsCompleted = 1;
@@ -485,11 +490,6 @@ export async function runScoutStage(
       academicPapersIndexed: metrics.academicPapersIndexed,
     },
   });
-
-  if (signal.aborted || !ctx.isRunOwner()) {
-    handleStopped();
-    return null;
-  }
 
   const scoutThinking = calibrateThinkingForMode(researchMode, thinkingLevel, 'scout');
   for (let round = 2; round <= modeProfile.scoutRounds; round += 1) {
@@ -824,6 +824,11 @@ export async function runScoutStage(
           { skipWake: true },
         );
       }
+    }
+
+    if (signal.aborted || !ctx.isRunOwner()) {
+      handleStopped();
+      return null;
     }
 
     metrics.scoutRoundsCompleted = round;
