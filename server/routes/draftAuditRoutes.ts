@@ -156,8 +156,9 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
           error: err instanceof Error ? err.message : 'Failed to start draft audit from uploaded file.',
         });
       } finally {
-        if (uploadedFile) {
-          cleanupUploadedFiles([uploadedFile]);
+        const fileToClean = uploadedFile ?? req.file;
+        if (fileToClean) {
+          await cleanupUploadedFiles([fileToClean]);
         }
       }
       return;
@@ -755,8 +756,14 @@ export function createDraftAuditRouter(options: DraftAuditRouterOptions = {}): e
         error: err instanceof Error ? err.message : 'Failed to process dropped PDF files.',
       });
     } finally {
-      if (uploadedFiles.length > 0) {
-        cleanupUploadedFiles(uploadedFiles);
+      const filesToClean =
+        uploadedFiles.length > 0
+          ? uploadedFiles
+          : Array.isArray(req.files)
+            ? (req.files as Express.Multer.File[])
+            : [];
+      if (filesToClean.length > 0) {
+        await cleanupUploadedFiles(filesToClean);
       }
     }
   };

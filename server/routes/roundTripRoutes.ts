@@ -69,8 +69,11 @@ export function createRoundTripRouter(): express.Router {
   router.post(
     '/import',
     (req: Request, res: Response, next) => {
-      docxUpload.single('file')(req, res, (err) => {
+      docxUpload.single('file')(req, res, async (err) => {
         if (err) {
+          if (req.file) {
+            await cleanupUploadedFiles([req.file]);
+          }
           const message = err instanceof Error ? err.message : 'File upload failed.';
           res.status(400).json({ error: message });
           return;
