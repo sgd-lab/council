@@ -42,6 +42,7 @@ import { deriveDraftAuditStepperStages } from '../../design/progressStepperHelpe
 import type { StudioFeatureComponentProps } from '../studio/featurePanelRegistry';
 import { Button, Input, OptionSelect, ProgressStepper, Spinner } from '../ui';
 import { AuditItemDiffCard } from './AuditItemDiffCard';
+import { IssueStepperBar } from '../studio/IssueStepperBar';
 import {
   DraftAuditSourcesPreflight,
   type PdfUploadBatchProgress,
@@ -87,6 +88,7 @@ export default function DraftAuditPanel({
   const [offlineOnly, setOfflineOnly] = useState(false);
   const [filterTab, setFilterTab] = useState<DraftAuditFilterTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [stepIdx, setStepIdx] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [busyItemIds, setBusyItemIds] = useState<Set<string>>(() => new Set());
@@ -963,21 +965,6 @@ export default function DraftAuditPanel({
       activeDetail!.audit.status === 'pending' ||
       activeDetail!.audit.completedCitations < activeDetail!.audit.totalCitations);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) {
-        const target = e.target as HTMLElement | null;
-        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
-          return;
-        }
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
-
   return (
     <aside
       data-testid="draft-audit-panel"
@@ -1563,7 +1550,20 @@ export default function DraftAuditPanel({
                 </Button>
               </div>
             ) : (
-              <LegendList<DraftAuditItem>
+              <>
+                <IssueStepperBar
+                  total={filteredItems.length}
+                  currentIndex={stepIdx}
+                  label="Citation"
+                  onStep={(idx) => {
+                    setStepIdx(idx);
+                    const target = filteredItems[idx];
+                    if (target) {
+                      document.querySelector(`[data-testid="audit-item-${target.id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                    }
+                  }}
+                />
+                <LegendList<DraftAuditItem>
                 data={filteredItems}
                 renderItem={renderAuditItem}
                 keyExtractor={(item) => item.id}
@@ -1574,6 +1574,7 @@ export default function DraftAuditPanel({
                 className="virtualized-scroller flex-1 min-h-0 py-1"
                 style={{ overflowAnchor: 'none' }}
               />
+              </>
             )}
           </div>
         </>
