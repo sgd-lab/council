@@ -24,7 +24,7 @@ import {
   type PreferredExportChoice,
 } from '../../council/exportCatalog';
 import { COUNCIL_MOTION } from '../../design/motion';
-import { SegmentedControl, Spinner, SplitButton } from '../ui';
+import { HoverMenu, SegmentedControl, Spinner, SplitButton } from '../ui';
 import { CitationStyleSelect } from './CitationStyleSelect';
 import type { ExportFormatKind } from './studioTypes';
 
@@ -175,6 +175,12 @@ export function StudioExportMenu({
     }
   };
 
+const primaryTargetFilename = useMemo(() => {
+    if (primaryFormat.kind === 'pdf') return `council-report-${sessionId.slice(0, 8)}.pdf`;
+    const match = catalog.all.find((item) => item.kind === primaryFormat.kind);
+    return match?.filename ?? `council-report-${sessionId.slice(0, 8)}.${primaryFormat.kind}`;
+  }, [catalog.all, primaryFormat.kind, sessionId]);
+
   const docxItem = catalog.primary[0]!;
   const mdItem = catalog.primary[1]!;
   const activeAdvancedItems =
@@ -186,37 +192,57 @@ export function StudioExportMenu({
 
   return (
     <div ref={menuRef} className="relative">
-      <SplitButton
-        label={primaryFormat.shortLabel}
-        labelClassName={isDirty ? 'hidden @[840px]:inline' : 'hidden @[680px]:inline'}
-        icon={<Download className="w-3.5 h-3.5" aria-hidden="true" />}
-        variant="outline"
-        size="xs"
-        loading={Boolean(exportingFormat)}
-        menuOpen={open}
-        onPrimaryClick={handlePrimaryExportClick}
-        onMenuToggle={onToggle}
-        primaryAriaLabel={`Quick download as ${primaryFormat.shortLabel}`}
-        primaryTitle={`Quick download as ${primaryFormat.shortLabel} (open menu for all formats)`}
-        menuAriaLabel="Download and export options"
-        menuTitle="Download report, change citation style, or open more formats"
-        primaryTestId="report-export-primary-btn"
-        menuTestId="report-export-btn"
-      />
-
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            role="dialog"
-            aria-label="Download and export report"
-            data-testid="report-export-popover"
-            initial={COUNCIL_MOTION.popoverSpring.initial}
-            animate={COUNCIL_MOTION.popoverSpring.animate}
-            exit={COUNCIL_MOTION.popoverSpring.exit}
-            transition={COUNCIL_MOTION.popoverSpring.transition}
-            className="print-hide absolute right-0 top-9 z-50 w-[316px] max-w-[calc(100vw-1rem)] max-h-[calc(100vh-5rem)] overflow-y-auto popover-surface rounded-xl"
+      <HoverMenu
+        menuId="studio-export"
+        open={open}
+        onOpenChange={(next) => {
+          if (!next && cslSelectOpen) return;
+          if (next) {
+            if (!open) onToggle();
+          } else if (open) {
+            onClose();
+          }
+        }}
+        side="bottom"
+        align="end"
+        sideOffset={6}
+        collisionPadding={8}
+        ariaLabel="Download and export report"
+        popupClassName="print-hide w-[316px] max-w-[calc(100vw-1rem)] max-h-[calc(100vh-5rem)] overflow-y-auto p-0"
+        trigger={
+          <div className="inline-flex">
+            <SplitButton
+              label={primaryFormat.shortLabel}
+              labelClassName={isDirty ? 'hidden @[840px]:inline' : 'hidden @[680px]:inline'}
+              icon={<Download className="w-3.5 h-3.5" aria-hidden="true" />}
+              variant="outline"
+              size="xs"
+              loading={Boolean(exportingFormat)}
+              menuOpen={open}
+              onPrimaryClick={handlePrimaryExportClick}
+              onMenuToggle={onToggle}
+              primaryAriaLabel={`Quick download as ${primaryFormat.shortLabel}`}
+              primaryTitle={`Quick download as ${primaryFormat.shortLabel} · ${activeStyleMeta.shortLabel} · ${primaryTargetFilename}`}
+              menuAriaLabel="Download and export options"
+              menuTitle="Download report, change citation style, or open more formats"
+              primaryTestId="report-export-primary-btn"
+              menuTestId="report-export-btn"
+            />
+          </div>
+        }
+      >
+        <div role="dialog" aria-label="Download and export report" data-testid="report-export-popover">
+          {/* Inline hover summary: active CSL style + target filename */}
+          <div
+            data-testid="export-hover-summary"
+            className="px-3.5 py-1.5 border-b border-hairline/70 bg-desk/55 flex items-center justify-between gap-2 text-[10.5px] font-mono text-ink-muted"
           >
-            {/* Header */}
+            <span className="truncate text-accent font-medium">{activeStyleMeta.shortLabel}</span>
+            <span className="truncate opacity-85" title={primaryTargetFilename}>
+              {primaryTargetFilename}
+            </span>
+          </div>
+          {/* Header */}
             <div className="px-3.5 pt-3 pb-2 flex items-baseline justify-between gap-2">
               <span className="text-[12.5px] font-semibold text-ink tracking-tight">
                 Download
@@ -608,9 +634,8 @@ export function StudioExportMenu({
                 )}
               </AnimatePresence>
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </div>
+      </HoverMenu>
     </div>
   );
 }

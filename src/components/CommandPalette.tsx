@@ -56,10 +56,36 @@ export interface CommandPaletteAction {
   onSelect: () => void;
 }
 
+const RECENT_COMMANDS_STORAGE_KEY = 'council.commandPalette.recentIds';
+const MAX_RECENT_COMMANDS = 5;
+
+function loadRecentCommandIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(RECENT_COMMANDS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').slice(0, MAX_RECENT_COMMANDS) : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordRecentCommandId(id: string): string[] {
+  const next = [id, ...loadRecentCommandIds().filter((x) => x !== id)].slice(0, MAX_RECENT_COMMANDS);
+  try {
+    window.localStorage.setItem(RECENT_COMMANDS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage failures
+  }
+  return next;
+}
+
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   actions: CommandPaletteAction[];
+  /** Optional IDs of up to 3 contextual view-aware actions pinned at the top (#40). */
+  contextualActionIds?: string[];
 }
 
 interface SubmenuFrame {
@@ -173,7 +199,11 @@ export const CommandPalette = memo(function CommandPalette({
   open,
   onClose,
   actions,
+  contextualActionIds,
 }: CommandPaletteProps) {
+  const [recentIds, setRecentIds] = useState<string[]>(() =>
+    typeof window !== 'undefined' ? loadRecentCommandIds() : [],
+  );
   const listboxId = useId();
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
@@ -217,6 +247,39 @@ export const CommandPalette = memo(function CommandPalette({
     const pool = isActionsOnlyMode
       ? actions.filter((a) => ACTION_ONLY_GROUPS.has(a.group))
       : actions;
+
+    // #40: Contextual top-3 actions & persisted recent commands when query is empty
+    if (!effectiveQuery && !isActionsOnlyMode) {
+      const actionById = new Map(actions.map((a) => [a.id, a]));
+      const contextualList = (contextualActionIds ?? [])
+        .map((id) => actionById.get(id))
+        .filter((a): a is CommandPaletteAction => Boolean(a))
+        .slice(0, 3);
+      if (contextualList.length > 0) {
+        outRows.push({ kind: 'header', key: 'hdr-contextual', title: 'Suggested Here', count: contextualList.length });
+        for (const action of contextualList) {
+          const selectableIndex = selectables.length;
+          const rowIndex = outRows.length;
+          selectables.push({ kind: 'action', action, rowIndex });
+          outRows.push({ kind: 'action', key: `ctx-${action.id}`, action, selectableIndex });
+        }
+      }
+      const contextualSet = new Set(contextualList.map((a) => a.id));
+      const recentList = recentIds
+        .filter((id) => !contextualSet.has(id))
+        .map((id) => actionById.get(id))
+        .filter((a): a is CommandPaletteAction => Boolean(a))
+        .slice(0, 4);
+      if (recentList.length > 0) {
+        outRows.push({ kind: 'header', key: 'hdr-recent', title: 'Recent Commands', count: recentList.length });
+        for (const action of recentList) {
+          const selectableIndex = selectables.length;
+          const rowIndex = outRows.length;
+          selectables.push({ kind: 'action', action, rowIndex });
+          outRows.push({ kind: 'action', key: `recent-${action.id}`, action, selectableIndex });
+        }
+      }
+    }
 
     // When query is empty and not in `>` mode, offer quick submenu entries for Theme & Research Skills
     if (!effectiveQuery && !isActionsOnlyMode) {
@@ -309,7 +372,7 @@ export const CommandPalette = memo(function CommandPalette({
     }
 
     return { rows: outRows, selectableItems: selectables };
-  }, [actions, activeFrame, effectiveQuery, isActionsOnlyMode]);
+  }, [actions, activeFrame, contextualActionIds, effectiveQuery, isActionsOnlyMode, recentIds]);
 
   useEffect(() => {
     if (open) {
@@ -349,7 +412,8 @@ export const CommandPalette = memo(function CommandPalette({
         setActiveIdx(0);
         requestAnimationFrame(() => inputRef.current?.focus());
       } else {
-        target.action.onSelect();
+        setRecentIds(recordRecentCommandId(target.action.id));
+      target.action.onSelect();
         onClose();
       }
     },
@@ -395,6 +459,16 @@ export const CommandPalette = memo(function CommandPalette({
       if (e.key === 'Enter') {
         e.preventDefault();
         executeSelectable(activeIdx);
+      } else if ((e.key === 'ArrowRight' || e.key === 'Tab') && !e.shiftKey) {
+        const target = selectableItems[activeIdx];
+        if (target?.kind === 'submenu') {
+          e.preventDefault();
+          executeSelectable(activeIdx);
+        }
+      } else if (e.key === 'ArrowLeft' && viewStack.length > 0 && !query) {
+        e.preventDefault();
+        setViewStack((prev) => prev.slice(0, -1));
+        setActiveIdx(0);
       }
     },
     [activeIdx, executeSelectable, onClose, query, scrollActiveIntoView, selectableItems.length, viewStack.length],
