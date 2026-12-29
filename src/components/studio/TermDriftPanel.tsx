@@ -50,6 +50,7 @@ import { FeatherQuillIcon } from '../icons';
 import { useVirtualRows } from '../matrix/useVirtualRows';
 import type { StudioFeatureComponentProps } from './featurePanelRegistry';
 import { Button, Input, Spinner } from '../ui';
+import { IssueStepperBar } from './IssueStepperBar';
 
 type SortColumn = 'citationLabel' | 'measurementInstrument' | 'compatibility';
 
@@ -161,6 +162,7 @@ export default function TermDriftPanel({
     loadIgnoredTermDriftKeys(session.id),
   );
   const [warningFilterTermOnly, setWarningFilterTermOnly] = useState(false);
+  const [warningStepIdx, setWarningStepIdx] = useState(0);
   const [serverScanning, setServerScanning] = useState(false);
   const [lastScanMs, setLastScanMs] = useState<number | null>(null);
   const [termsOverride, setTermsOverride] = useState<TrackedTermWithSources[] | null>(null);
@@ -1297,8 +1299,19 @@ export default function TermDriftPanel({
                 </span>
               </div>
             ) : (
-              <ul className="space-y-2">
-                {visibleWarnings.map((warning) => (
+              <div className="space-y-2">
+                <IssueStepperBar
+                  total={visibleWarnings.length}
+                  currentIndex={warningStepIdx}
+                  label="Drift"
+                  onStep={(idx) => {
+                    setWarningStepIdx(idx);
+                    const w = visibleWarnings[idx];
+                    if (w) requestJumpToTermDriftWarning(session.id, w.id);
+                  }}
+                />
+                <ul className="space-y-2">
+                  {visibleWarnings.map((warning) => (
                   <li
                     key={warning.id}
                     data-testid={`term-drift-warning-item-${warning.id}`}
@@ -1388,8 +1401,9 @@ export default function TermDriftPanel({
                       </div>
                     )}
                   </li>
-                ))}
-              </ul>
+                  ))}
+                </ul>
+              </div>
             )}
           </section>
         )}
