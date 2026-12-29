@@ -500,6 +500,11 @@ export function createMetaAnalysisRouter(deps?: MetaAnalysisRouterDeps): express
       if (parsed.data.format === 'svg') {
         const svg = buildPublicationForestSvg(analysisName, parsed.data.model, computation);
         res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader(
+          'Content-Security-Policy',
+          "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'",
+        );
         if (wantsDownload) {
           res.setHeader('Content-Disposition', `attachment; filename="forest-plot-${slug}.svg"`);
         }

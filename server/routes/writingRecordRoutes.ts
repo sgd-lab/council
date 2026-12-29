@@ -450,6 +450,11 @@ export function createWritingRecordRouter(): express.Router {
           truncated ? totalWindows : undefined,
         );
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader(
+          'Content-Security-Policy',
+          "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'",
+        );
         if (wantsDownload) {
           res.setHeader(
             'Content-Disposition',

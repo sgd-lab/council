@@ -110,9 +110,11 @@ export function createProtocolRouter(options?: {
         }
         res.setHeader('Content-Type', 'application/yaml; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
+        const safeCouncilId =
+          councilId.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'protocol';
         res.setHeader(
           'Content-Disposition',
-          `attachment; filename="${councilId}-v${latest.version}.council.yaml"`,
+          `attachment; filename="${safeCouncilId}-v${latest.version}.council.yaml"`,
         );
         res.send(serializeProtocolToYaml(latest));
         return;
