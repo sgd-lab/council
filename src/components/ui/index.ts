@@ -123,3 +123,22 @@ export { StatusBanner, type StatusBannerProps } from './status-banner';
 export { EmptyState, type EmptyStateProps } from './empty-state';
 export { FormField, type FormFieldProps } from './form-field';
 export { DisclosurePanel, type DisclosurePanelProps } from './disclosure-panel';
+
+export {
+  HoverMenu,
+  HoverMenuGroupProvider,
+  type HoverMenuProps,
+  type HoverMenuGroupProviderProps,
+} from './HoverMenu';
+export {
+  CopyMorphButton,
+  type CopyMorphButtonProps,
+} from './CopyMorphButton';
+export { HairlineProgress, type HairlineProgressProps } from './skeleton';
+
+export {
+  ChordHudOverlay,
+  useNavigationChords,
+  type ChordHudOverlayProps,
+  type NavigationChordBinding,
+} from './ChordHudOverlay';
