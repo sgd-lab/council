@@ -681,7 +681,7 @@ export async function runScoutStage(
       }
     }
 
-    if (round === modeProfile.scoutRounds && modeProfile.runCitationGraphExpansion && !signal.aborted) {
+    if (round === modeProfile.scoutRounds && modeProfile.runCitationGraphExpansion && !signal.aborted && ctx.isRunOwner()) {
       const maxHopsSetting = Number(
         (await import('../../chatsDb')).getAppSetting<number>('discovery.citationGraphDefaultMaxHops') ?? 1,
       );
