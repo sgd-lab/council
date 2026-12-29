@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import * as echarts from 'echarts/core';
 import { CustomChart, type CustomSeriesOption } from 'echarts/charts';
 import {
@@ -84,6 +84,7 @@ export const InteractiveForestPlot = forwardRef<
   const chartRef = useRef<EChartsType | null>(null);
   const onOpenPdfCellRef = useRef(onOpenPdfCell);
   onOpenPdfCellRef.current = onOpenPdfCell;
+  const [hoveredStudyId, setHoveredStudyId] = useState<string | null>(null);
 
   const includedStudies = useMemo(
     () => computation.studies.filter((s) => s.includedInPool),
@@ -135,6 +136,40 @@ export const InteractiveForestPlot = forwardRef<
 
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
+
+  // #37: Leave-one-out inverse-variance ghost pooled diamond on study hover
+  const looPooled = useMemo(() => {
+    if (!hoveredStudyId || includedStudies.length < 2) return null;
+    const remaining = includedStudies.filter((s) => s.studyId !== hoveredStudyId);
+    if (remaining.length === 0) return null;
+    let sumW = 0;
+    let sumWEff = 0;
+    for (const s of remaining) {
+      const se = Math.max(1e-4, (s.ciHigh - s.ciLow) / (2 * 1.959964));
+      const w = 1 / (se * se);
+      sumW += w;
+      sumWEff += w * s.effect;
+    }
+    if (sumW <= 0) return null;
+    const eff = sumWEff / sumW;
+    const sePooled = Math.sqrt(1 / sumW);
+    const ciLow = eff - 1.959964 * sePooled;
+    const ciHigh = eff + 1.959964 * sePooled;
+    const isRatio = computation.isRatioScale;
+    return {
+      effect: eff,
+      ciLow,
+      ciHigh,
+      displayEffect: isRatio ? Math.exp(eff) : eff,
+      displayCiLow: isRatio ? Math.exp(ciLow) : ciLow,
+      displayCiHigh: isRatio ? Math.exp(ciHigh) : ciHigh,
+      omittedLabel:
+        includedStudies.find((s) => s.studyId === hoveredStudyId)?.studyLabel ?? hoveredStudyId,
+    };
+  }, [hoveredStudyId, includedStudies, computation.isRatioScale]);
+
+  const looRef = useRef(looPooled);
+  looRef.current = looPooled;
 
   useImperativeHandle(
     ref,
@@ -213,6 +248,11 @@ export const InteractiveForestPlot = forwardRef<
       tooltip: {
         trigger: 'item',
         confine: true,
+        axisPointer: {
+          type: 'cross',
+          lineStyle: { color: tokens.accent, width: 1, type: 'dashed' },
+          crossStyle: { color: tokens.accent, width: 1, type: 'dashed' },
+        },
         formatter: (params) => {
           const idx = Array.isArray(params) ? params[0]?.dataIndex : params.dataIndex;
           const row = typeof idx === 'number' ? rowsRef.current[idx] : undefined;
@@ -352,6 +392,29 @@ export const InteractiveForestPlot = forwardRef<
                   lineWidth: 1,
                 },
               });
+              const activeLoo = looRef.current;
+              if (activeLoo) {
+                const looCenter = api.coord([activeLoo.effect, rowIdx]);
+                const looLow = api.coord([activeLoo.ciLow, rowIdx]);
+                const looHigh = api.coord([activeLoo.ciHigh, rowIdx]);
+                children.push({
+                  type: 'polygon',
+                  shape: {
+                    points: [
+                      [looLow[0], cy],
+                      [looCenter[0], cy - (halfH + 2)],
+                      [looHigh[0], cy],
+                      [looCenter[0], cy + (halfH + 2)],
+                    ],
+                  },
+                  style: {
+                    fill: 'rgba(0,0,0,0)',
+                    stroke: tokens.accent,
+                    lineWidth: 1.6,
+                    lineDash: [3, 2],
+                  },
+                });
+              }
               return {
                 type: 'group',
                 children,
@@ -446,7 +509,21 @@ export const InteractiveForestPlot = forwardRef<
 
     chart.setOption(option);
 
-    chart.on('click', (params) => {
+    chart.on('mouseover', (params) => {
+      const idx = params.dataIndex;
+      if (typeof idx !== 'number') return;
+      const row = rowsRef.current[idx];
+      if (row?.kind === 'study' && row.study) {
+        setHoveredStudyId(row.study.studyId);
+      } else {
+        setHoveredStudyId(null);
+      }
+    });
+    chart.on('mouseout', () => {
+      setHoveredStudyId(null);
+    });
+
+        chart.on('click', (params) => {
       const idx = params.dataIndex;
       if (typeof idx !== 'number') return;
       const row = rowsRef.current[idx];
@@ -477,6 +554,12 @@ export const InteractiveForestPlot = forwardRef<
     };
   }, [rows, computation.effectMetric, computation.isRatioScale, selectedStudyId]);
 
+  useEffect(() => {
+    const inst = chartRef.current;
+    if (!inst || inst.isDisposed()) return;
+    inst.setOption({ series: [{ name: 'ForestPlot' }] });
+  }, [looPooled]);
+
   if (rows.length === 0) {
     return (
       <div
@@ -495,12 +578,26 @@ export const InteractiveForestPlot = forwardRef<
   }
 
   return (
-    <div
-      ref={containerRef}
-      data-testid="interactive-forest-plot"
-      style={{ height: chartHeight }}
-      className="w-full rounded-lg border border-hairline bg-paper px-1 py-1.5"
-      aria-label="Interactive Forest Plot showing study effect sizes, 95% confidence intervals, weights, and pooled diamond"
-    />
+    <div className="relative w-full">
+      <div
+        ref={containerRef}
+        data-testid="interactive-forest-plot"
+        style={{ height: chartHeight }}
+        className="w-full rounded-lg border border-hairline bg-paper px-1 py-1.5"
+        aria-label="Interactive Forest Plot showing study effect sizes, 95% confidence intervals, weights, and pooled diamond"
+      />
+      {looPooled && (
+        <div
+          data-testid="forest-plot-loo-badge"
+          className="pointer-events-none absolute top-2 right-2.5 z-10 rounded-md border border-accent/40 bg-paper/95 px-2 py-1 text-[10.5px] font-mono tabular-nums text-ink shadow-xs"
+        >
+          <span className="text-accent font-semibold">LOO</span> (without {looPooled.omittedLabel}):{' '}
+          <span>
+            {looPooled.displayEffect.toFixed(2)} [{looPooled.displayCiLow.toFixed(2)},{' '}
+            {looPooled.displayCiHigh.toFixed(2)}]
+          </span>
+        </div>
+      )}
+    </div>
   );
 });

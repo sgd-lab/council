@@ -13,6 +13,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Check,
@@ -168,6 +169,11 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
   defaultExpandAll = false,
   className,
 }: SubagentTreeProps) {
+  const [hoveredNode, setHoveredNode] = useState<{
+    node: SubagentTreeNode;
+    x: number;
+    y: number;
+  } | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => {
     const initial = new Set<string>();
     const seed = (list: ReadonlyArray<SubagentTreeNode>) => {
@@ -334,7 +340,17 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
 
               <button
                 type="button"
-                onClick={() => onSelectNode?.(node)}
+                onPointerEnter={(e) => {
+          if (e.pointerType !== 'mouse') return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          setHoveredNode({
+            node,
+            x: Math.min(window.innerWidth - 280, rect.right + 8),
+            y: Math.max(12, Math.min(window.innerHeight - 160, rect.top)),
+          });
+        }}
+        onPointerLeave={() => setHoveredNode(null)}
+        onClick={() => onSelectNode?.(node)}
                 className="flex-1 min-w-0 flex items-center gap-1.5 text-left rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
                 title={`${node.label} · ${meta.label}${node.model ? ` · ${node.model}` : ''}`}
               >
@@ -353,6 +369,37 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
           <div style={{ height: virtual.bottomSpacerHeight }} aria-hidden="true" />
         )}
       </div>
+      {hoveredNode && typeof document !== 'undefined' && createPortal(
+        <div
+          data-testid="subagent-hover-telemetry"
+          style={{ left: hoveredNode.x, top: hoveredNode.y }}
+          className="pointer-events-none fixed z-[88] w-[264px] rounded-xl popover-surface border border-hairline-strong px-3 py-2.5 shadow-[var(--shadow-popover)] space-y-1.5 text-left"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold text-ink truncate">
+              {hoveredNode.node.label}
+            </span>
+            <span className="font-mono text-[10px] uppercase tracking-[0.05em] text-accent shrink-0">
+              {hoveredNode.node.status}
+            </span>
+          </div>
+          {hoveredNode.node.model && (
+            <div className="text-[10.5px] font-mono text-ink-muted truncate">
+              Model: {hoveredNode.node.model}
+            </div>
+          )}
+          {hoveredNode.node.role && (
+            <p className="text-[11px] text-ink-secondary line-clamp-2 leading-snug">
+              {hoveredNode.node.role}
+            </p>
+          )}
+          <div className="pt-1 border-t border-hairline/70 flex items-center justify-between text-[10px] font-mono tabular-nums text-ink-faint">
+            <span>Click row to inspect / steer</span>
+          </div>
+        </div>,
+        document.body,
+      )}
+
     </div>
   );
 });
