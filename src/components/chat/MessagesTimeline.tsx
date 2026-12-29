@@ -332,6 +332,8 @@ const ModelSwitchDividerRow = memo(function ModelSwitchDividerRow({
     ? new Date(switchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     : null;
 
+  const [handoffExpanded, setHandoffExpanded] = useState(false);
+
   return (
     <div
       data-slot="model-switch-divider"
@@ -346,7 +348,14 @@ const ModelSwitchDividerRow = memo(function ModelSwitchDividerRow({
         className="h-px flex-1 bg-gradient-to-r from-transparent via-hairline to-hairline-strong/80"
         aria-hidden="true"
       />
-      <div className="inline-flex flex-col gap-1.5 rounded-xl border border-hairline/90 bg-elevated/95 px-3.5 py-2 shadow-[0_1px_3px_rgba(0,0,0,0.04)] max-w-full">
+      <button
+        type="button"
+        onClick={() => setHandoffExpanded((v) => !v)}
+        aria-expanded={handoffExpanded}
+        data-testid="model-handoff-toggle"
+        title="Click to inspect compacted context handoff details"
+        className="text-left inline-flex flex-col gap-1.5 rounded-xl border border-hairline/90 hover:border-hairline-strong bg-elevated/95 px-3.5 py-2 shadow-[0_1px_3px_rgba(0,0,0,0.04)] max-w-full transition-colors cursor-pointer"
+      >
         <div className="flex items-center justify-between gap-4">
           <span className="inline-flex items-center gap-1.5 text-[9.5px] font-semibold uppercase tracking-[0.08em] text-ink-faint">
             <SwissMetroSplitIcon className="size-3 text-accent shrink-0" aria-hidden="true" />
@@ -388,7 +397,16 @@ const ModelSwitchDividerRow = memo(function ModelSwitchDividerRow({
             <span>{toDisplay}</span>
           </span>
         </div>
-      </div>
+        {handoffExpanded && (
+          <div
+            data-testid="model-handoff-details"
+            className="mt-1 pt-1.5 border-t border-hairline/70 text-[11px] text-ink-muted space-y-0.5 font-mono tabular-nums"
+          >
+            <div>Handoff: {fromModel} → {toModel}</div>
+            <div>Compacted context preserved across model switch.</div>
+          </div>
+        )}
+      </button>
       <span
         className="h-px flex-1 bg-gradient-to-l from-transparent via-hairline to-hairline-strong/80"
         aria-hidden="true"
