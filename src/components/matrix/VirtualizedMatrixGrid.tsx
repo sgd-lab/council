@@ -1,5 +1,4 @@
-import { memo, useCallback, useEffect, useState } from 'react';
-import { useToastManager } from '../ui/toast';
+import { memo, useEffect } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -126,91 +125,6 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
     defaultViewportHeight: 620,
   });
 
-  const toastManager = useToastManager();
-  const [scrolledX, setScrolledX] = useState(false);
-  const [colWidths, setColWidths] = useState<Record<string, number>>({});
-  const [focusedCell, setFocusedCell] = useState<{ evidenceId: string; columnId: string } | null>(null);
-  const [hoveredCellPreview, setHoveredCellPreview] = useState<{
-    colLabel: string;
-    sourceTitle: string;
-    value: string;
-    quote?: string;
-    page?: number | null;
-  } | null>(null);
-
-  const handleViewportScroll = useCallback(
-    (e: React.UIEvent<HTMLDivElement>) => {
-      virtual.onScroll(e);
-      const nextScrolled = e.currentTarget.scrollLeft > 2;
-      setScrolledX((prev) => (prev === nextScrolled ? prev : nextScrolled));
-    },
-    [virtual],
-  );
-
-  const handleAutoFitColumn = useCallback(
-    (colId: string, colLabel: string) => {
-      let maxChars = colLabel.length;
-      for (const r of rows.slice(0, 60)) {
-        const val = r.row.cells[colId]?.value ?? '';
-        if (val.length > maxChars) maxChars = val.length;
-      }
-      const fitted = Math.max(180, Math.min(420, Math.round(maxChars * 6.4 + 48)));
-      setColWidths((prev) => ({ ...prev, [colId]: fitted }));
-    },
-    [rows],
-  );
-
-  const handleTableKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLDivElement>) => {
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable)) {
-        return;
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
-        const activeEntry = rows[activeRowIndex];
-        if (!activeEntry) return;
-        let text = '';
-        if (focusedCell && focusedCell.evidenceId === activeEntry.row.evidenceId) {
-          text = activeEntry.row.cells[focusedCell.columnId]?.value ?? '';
-        } else {
-          const vals = [
-            activeEntry.evidence.title,
-            ...matrix.columns.map((c) => activeEntry.row.cells[c.id]?.value ?? ''),
-          ];
-          text = vals.join('\t');
-        }
-        if (text && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-          e.preventDefault();
-          void navigator.clipboard.writeText(text).then(() => {
-            toastManager.add({ title: focusedCell ? 'Copied cell value' : 'Copied row as TSV', type: 'success' });
-          });
-        }
-        return;
-      }
-      if (!focusedCell) return;
-      const entry = rows.find((r) => r.row.evidenceId === focusedCell.evidenceId);
-      if (!entry) return;
-      const cell = entry.row.cells[focusedCell.columnId];
-      if (!cell) return;
-      if (e.key === 'Enter' && !editingCell) {
-        e.preventDefault();
-        onStartEditCell({
-          evidenceId: focusedCell.evidenceId,
-          columnId: focusedCell.columnId,
-          value: cell.value,
-          confidence: cell.confidence,
-        });
-      } else if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey && !editingCell) {
-        e.preventDefault();
-        onRetryCell(focusedCell.evidenceId, focusedCell.columnId);
-      } else if (e.key.toLowerCase() === 'l' && !e.metaKey && !e.ctrlKey && editingCell) {
-        e.preventDefault();
-        onSaveEditCell();
-      }
-    },
-    [rows, activeRowIndex, focusedCell, matrix.columns, editingCell, onStartEditCell, onRetryCell, onSaveEditCell, toastManager],
-  );
-
   useEffect(() => {
     if (activeRowIndex >= 0 && activeRowIndex < rows.length) {
       virtual.scrollToRow(activeRowIndex, 'auto');
@@ -274,30 +188,21 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
             </kbd>
             <span>Maybe</span>
           </span>
-          <span className="inline-flex items-center gap-1">
-            <kbd className="px-1.5 py-0.5 rounded bg-paper border border-hairline font-mono text-[10px] text-ink">
-              Enter/R/⌘C
-            </kbd>
-            <span>Edit · Retry · TSV</span>
-          </span>
         </div>
       </div>
 
       <div
         ref={virtual.containerRef}
-        onScroll={handleViewportScroll}
-        onKeyDown={handleTableKeyDown}
-        tabIndex={0}
-        data-scrolled-x={scrolledX ? 'true' : 'false'}
+        onScroll={virtual.onScroll}
         data-testid="virtualized-matrix-viewport"
-        className="virtualized-scroller overflow-auto max-h-[68vh] focus:outline-none"
+        className="virtualized-scroller overflow-auto max-h-[68vh]"
       >
         <table className="w-full border-collapse text-left min-w-[780px]">
           <thead className="sticky top-0 z-20">
             <tr className="border-b border-hairline bg-desk">
               <th
                 scope="col"
-                className={`sticky left-0 z-30 bg-desk py-2.5 pl-5 pr-4 text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-secondary w-[292px] min-w-[260px] border-r border-hairline transition-shadow ${scrolledX ? "shadow-[6px_0_14px_-4px_rgba(24,22,19,0.16)]" : ""}`}
+                className="sticky left-0 z-30 bg-desk py-2.5 pl-5 pr-4 text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-secondary w-[292px] min-w-[260px] border-r border-hairline sticky-col-shadow"
               >
                 <button
                   type="button"
@@ -320,8 +225,7 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
                 <th
                   key={col.id}
                   scope="col"
-                  style={colWidths[col.id] ? { width: colWidths[col.id], minWidth: colWidths[col.id] } : undefined}
-                  className="relative py-2.5 px-3.5 text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-secondary min-w-[205px] border-l border-hairline bg-desk"
+                  className="py-2.5 px-3.5 text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-secondary min-w-[205px] border-l border-hairline bg-desk"
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <button
@@ -376,13 +280,6 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
                       )}
                     </div>
                   </div>
-                  <div
-                    role="separator"
-                    aria-orientation="vertical"
-                    title="Double-click to auto-fit column width"
-                    onDoubleClick={() => handleAutoFitColumn(col.id, col.label)}
-                    className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-accent/40 transition-colors"
-                  />
                 </th>
               ))}
             </tr>
@@ -415,7 +312,7 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
                   }`}
                 >
                   <td
-                    className={`sticky left-0 z-10 transition-[background-color,box-shadow] py-3.5 pl-5 pr-4 border-r border-hairline ${scrolledX ? 'shadow-[6px_0_14px_-4px_rgba(24,22,19,0.14)]' : ''} ${
+                    className={`sticky left-0 z-10 transition-colors py-3.5 pl-5 pr-4 border-r border-hairline sticky-col-shadow ${
                       isActiveRow
                         ? 'bg-paper ring-1 ring-inset ring-accent/50'
                         : 'bg-paper group-hover:bg-desk'
@@ -538,27 +435,12 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
                       editingCell?.columnId === col.id;
                     const isReextracting = reextractingKey === cellKey;
 
-                    const isFocusedCell =
-                      focusedCell?.evidenceId === row.evidenceId && focusedCell?.columnId === col.id;
                     return (
                       <td
                         key={col.id}
-                        onClick={() => setFocusedCell({ evidenceId: row.evidenceId, columnId: col.id })}
-                        onMouseEnter={() => {
-                          if (!isNotReported && (cell.value.length > 72 || hasQuote)) {
-                            setHoveredCellPreview({
-                              colLabel: col.label,
-                              sourceTitle: evidence.title,
-                              value: cell.value,
-                              quote: cell.quote,
-                              page: cell.sourcePage,
-                            });
-                          }
-                        }}
-                        onMouseLeave={() => setHoveredCellPreview(null)}
                         className={`py-3.5 px-4 border-l border-hairline text-[12.5px] leading-relaxed group/cell ${
                           isExtractionFailed ? 'bg-error-tint/35' : ''
-                        } ${isFocusedCell ? 'ring-1 ring-inset ring-accent/60 bg-accent-tint/20' : ''}`}
+                        }`}
                       >
                         {isEditingThis ? (
                           <div className="space-y-2" onClick={(e) => e.stopPropagation()}>
@@ -571,6 +453,17 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
                                 )
                               }
                               autoFocus
+                              onKeyDown={(e) => {
+                                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  onSaveEditCell();
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  onCancelEditCell();
+                                }
+                              }}
                               className="w-full px-2.5 py-1.5 text-[12px] text-ink bg-desk border border-accent rounded-lg focus:outline-none"
                             />
                             <div className="flex items-center justify-between gap-1.5">
@@ -790,27 +683,6 @@ export const VirtualizedMatrixGrid = memo(function VirtualizedMatrixGrid({
           </tbody>
         </table>
       </div>
-      {hoveredCellPreview && (
-        <div
-          data-testid="matrix-cell-hover-reader"
-          className="px-5 py-2 border-t border-hairline bg-desk/95 text-[11.5px] text-ink flex items-start justify-between gap-3"
-        >
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex items-center gap-1.5 text-[10.5px] font-mono text-ink-muted">
-              <span className="font-semibold text-accent">{hoveredCellPreview.colLabel}</span>
-              <span aria-hidden="true">·</span>
-              <span className="truncate">{hoveredCellPreview.sourceTitle}</span>
-              {hoveredCellPreview.page ? <span>· p.{hoveredCellPreview.page}</span> : null}
-            </div>
-            <p className="text-ink leading-snug line-clamp-2">{hoveredCellPreview.value}</p>
-            {hoveredCellPreview.quote && (
-              <p className="text-[11px] font-editorial italic text-ink-secondary line-clamp-1">
-                “{hoveredCellPreview.quote}”
-              </p>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 });

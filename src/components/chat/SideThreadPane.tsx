@@ -253,7 +253,7 @@ export const SubagentPaneHeader = memo(function SubagentPaneHeader({
         </span>
         {(tokLabel || costLabel) && (
           <span className="font-mono tabular-nums text-[10px] text-ink-faint shrink-0 hidden md:inline">
-            {[tokLabel ? `${tokLabel}t` : null, costLabel].filter(Boolean).join(' · ')}
+            {[tokLabel ? `${tokLabel} tok` : null, costLabel].filter(Boolean).join(' · ')}
           </span>
         )}
       </div>
@@ -460,21 +460,35 @@ export const SideThreadPane = memo(function SideThreadPane({
   }, []);
 
   const activeEntryIdRef = useRef(entry.id);
+  const draftStashRef = useRef<Map<string, { draft: string; approvalReply: string }>>(new Map());
+  const prevEntryIdRef = useRef(entry.id);
   activeEntryIdRef.current = entry.id;
 
   useEffect(() => {
-    setSendError(null);
+    const prevId = prevEntryIdRef.current;
+    if (prevId !== entry.id) {
+      draftStashRef.current.set(prevId, { draft, approvalReply });
+      prevEntryIdRef.current = entry.id;
+      const restored = draftStashRef.current.get(entry.id);
+      const nextDraft = restored?.draft ?? '';
+      setDraft(nextDraft);
+      setApprovalReply(restored?.approvalReply ?? '');
+      if (nextDraft) {
+        editorRef.current?.setText?.(nextDraft);
+      } else {
+        editorRef.current?.clear();
+      }
+      setSendError(null);
+      setDiffEntry(null);
+      setCopiedMsgId(null);
+      setActionBusyId(null);
+      setSending(false);
+      setStopping(false);
+      setRetrying(false);
+      setApprovalBusy(false);
+    }
     setSelectedModelId(entry.modelId || '');
-    setApprovalReply('');
-    setDraft('');
-    editorRef.current?.clear();
-    setDiffEntry(null);
-    setCopiedMsgId(null);
-    setActionBusyId(null);
-    setSending(false);
-    setStopping(false);
-    setRetrying(false);
-    setApprovalBusy(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entry.id, entry.modelId]);
 
   const projected = useMemo(
