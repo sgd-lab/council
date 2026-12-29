@@ -70,6 +70,7 @@ export function StudioFindReplaceBar({
   const [wholeWord, setWholeWord] = useState(false);
   const [useRegex, setUseRegex] = useState(false);
   const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+  const [wrapPulse, setWrapPulse] = useState(false);
 
   // Project-wide search state
   const [projectLoading, setProjectLoading] = useState(false);
@@ -377,7 +378,7 @@ export function StudioFindReplaceBar({
                     { value: 'chapter', label: 'This Chapter', testId: 'find-scope-chapter' },
                     {
                       value: 'project',
-                      label: projectName ? `All (${projectName.slice(0, 18)})` : 'All Chapters',
+                      label: projectName ? `All Chapters` : 'All Chapters',
                       testId: 'find-scope-project',
                     },
                   ]}
@@ -551,7 +552,7 @@ export function StudioFindReplaceBar({
                 disabled={!query || totalMatches === 0 || replacing}
                 onClick={() => void handleReplaceAll()}
                 data-testid="find-replace-all-btn"
-                className="h-8 px-3 rounded-lg bg-primary text-on-primary text-[11.5px] font-medium hover:opacity-90 disabled:opacity-40 transition-opacity whitespace-nowrap inline-flex items-center gap-1.5"
+                className="h-8 px-3 rounded-lg bg-accent text-white text-[11.5px] font-medium hover:opacity-90 disabled:opacity-40 transition-opacity whitespace-nowrap inline-flex items-center gap-1.5"
               >
                 {replacing && <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />}
                 <span>{scope === 'project' ? 'Replace All Chapters' : 'Replace All'}</span>
@@ -649,6 +650,29 @@ export function StudioFindReplaceBar({
             </div>
           )}
         </motion.div>
+      )}
+          {open && scope === 'chapter' && localResult.matches.length > 0 && draftMarkdown.length > 0 && (
+        <div
+          aria-hidden="true"
+          data-testid="find-scrollbar-ticks"
+          className={`print-hide pointer-events-none fixed right-1 top-24 bottom-8 w-2 z-[60] transition-opacity ${
+            wrapPulse ? 'opacity-100 scale-x-125' : 'opacity-85'
+          }`}
+        >
+          {localResult.matches.slice(0, 140).map((m, idx) => {
+            const pct = Math.max(0, Math.min(99, (m.index / Math.max(1, draftMarkdown.length)) * 100));
+            const isCurrent = idx === activeMatchIndex;
+            return (
+              <span
+                key={`${m.index}-${idx}`}
+                style={{ top: `${pct}%` }}
+                className={`absolute left-0 right-0 rounded-full ${
+                  isCurrent ? 'h-[3px] bg-signal-warn' : 'h-[2px] bg-signal-warn/55'
+                }`}
+              />
+            );
+          })}
+        </div>
       )}
     </AnimatePresence>
   );

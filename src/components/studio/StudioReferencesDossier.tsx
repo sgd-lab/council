@@ -26,6 +26,7 @@ import { resolveExternalSourceUrl } from '../../council/referenceVisibility';
 import { extractCitationOrdinal, extractSourceLabel } from '../../council/markdownBridge';
 import { SiteLogo } from '../SiteLogo';
 import { CitationStyleSelect } from './CitationStyleSelect';
+import { setHoveredCitationId, subscribeHoveredCitation } from '../../lib/citationHighlightBus';
 
 interface StudioReferencesDossierProps {
   citedEvidence: EvidenceRecord[];
@@ -92,6 +93,9 @@ export const StudioReferencesDossier = memo(function StudioReferencesDossier({
   const [isPrinting, setIsPrinting] = useState(false);
   const [viewMode, setViewMode] = useState<'bibliography' | 'dossier'>('bibliography');
   const [copiedBib, setCopiedBib] = useState(false);
+  const [hoveredCitationId, setHoveredCitationIdState] = useState<string | null>(null);
+
+  useEffect(() => subscribeHoveredCitation(setHoveredCitationIdState), []);
   const [insertedBib, setInsertedBib] = useState(false);
 
   const liveBib = useMemo(
@@ -384,7 +388,10 @@ export const StudioReferencesDossier = memo(function StudioReferencesDossier({
             return (
               <li
                 key={ev.id}
-                className={`py-3.5 px-3 -mx-3 rounded-xl transition-colors ${
+                data-evidence-id={ev.id}
+                onMouseEnter={() => setHoveredCitationId(ev.id)}
+                onMouseLeave={() => setHoveredCitationId(null)}
+                className={`${hoveredCitationId === ev.id ? 'ring-1 ring-accent bg-accent-tint/35 ' : ''}py-3.5 px-3 -mx-3 rounded-xl transition-colors ${
                   isSelected ? 'bg-accent-tint/70' : 'hover:bg-recessed/50'
                 }`}
               >
