@@ -22,7 +22,7 @@ export function Input({ className, size = 'default', htmlSize, ...props }: Input
       data-slot="input"
       size={htmlSize}
       className={cn(
-        'w-full border border-input bg-surface pointer-coarse:text-[16px] text-foreground placeholder:text-ink-faint outline-none transition-[border-color,box-shadow] focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface disabled:cursor-not-allowed disabled:opacity-55',
+        'w-full border border-input bg-surface pointer-coarse:text-[16px] text-foreground placeholder:text-ink-faint outline-none focus-visible:outline-none transition-[border-color,box-shadow] focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-55',
         INPUT_SIZE_CLS[size],
         className,
       )}

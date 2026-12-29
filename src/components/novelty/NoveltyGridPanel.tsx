@@ -29,7 +29,7 @@ import { useAbortableQuery } from '../../hooks/useAbortableQuery';
 import { TelescopeIcon } from '../icons';
 import { useVirtualRows } from '../matrix/useVirtualRows';
 import type { StudioFeatureComponentProps } from '../studio/featurePanelRegistry';
-import { Button, Spinner } from '../ui';
+import { Button, OptionSelect, Spinner } from '../ui';
 import { getOverlapStatusStyles, NoveltyCellPopover } from './NoveltyCellPopover';
 
 type OverlapFilterMode = 'all' | 'high' | 'has_same' | 'vault';
@@ -390,20 +390,24 @@ export default function NoveltyGridPanel({
 
         <div className="flex items-center gap-1.5 shrink-0">
           {savedAnalyses.length > 1 && (
-            <select
-              aria-label="Saved novelty analyses"
-              data-testid="novelty-history-select"
+            <OptionSelect
+              testId="novelty-history-select"
+              ariaLabel="Saved novelty analyses"
               value={activeReport?.id ?? ''}
-              onChange={(e) => handleSelectSavedAnalysis(e.target.value)}
-              className="h-7 max-w-[190px] rounded-md border border-hairline bg-surface px-2 text-[11px] text-ink focus:outline-none focus:ring-2 focus:ring-accent"
-            >
-              {savedAnalyses.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.report.rawIdea.slice(0, 34)}
-                  {item.report.rawIdea.length > 34 ? '…' : ''} ({formatRelativeTime(item.createdAt)})
-                </option>
-              ))}
-            </select>
+              onChange={handleSelectSavedAnalysis}
+              options={savedAnalyses.map((item) => ({
+                value: item.id,
+                label:
+                  item.report.rawIdea.length > 34
+                    ? `${item.report.rawIdea.slice(0, 34)}…`
+                    : item.report.rawIdea,
+                meta: formatRelativeTime(item.createdAt),
+              }))}
+              align="right"
+              size="xs"
+              minMenuWidth="w-[280px]"
+              className="max-w-[190px] bg-surface"
+            />
           )}
 
           <Button

@@ -1,9 +1,32 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, ChevronDown, Copy, Download, GlobeLock, Printer, ScrollText } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  FileCode2,
+  FileText,
+  GlobeLock,
+  Printer,
+  ScrollText,
+} from 'lucide-react';
+import { BooksMethodIcon } from '../icons';
 import type { CslStyleId } from '../../council/types';
+import { getCslStyleMeta } from '../../council/cslFormatter';
+import {
+  buildExportCatalog,
+  loadPreferredExportChoice,
+  savePreferredExportChoice,
+  type AdvancedExportTab,
+  type ExportOptionItem,
+  type PreferredExportChoice,
+} from '../../council/exportCatalog';
 import { COUNCIL_MOTION } from '../../design/motion';
-import { CSL_STYLE_OPTIONS, type ExportFormatKind } from './studioTypes';
+import { SegmentedControl, Spinner, SplitButton } from '../ui';
+import { CitationStyleSelect } from './CitationStyleSelect';
+import type { ExportFormatKind } from './studioTypes';
 
 interface StudioExportMenuProps {
   sessionId: string;
@@ -26,7 +49,16 @@ interface StudioExportMenuProps {
   onPrintPdf?: () => void;
   onPrintWithProvenance?: () => void;
   onOpenProtocol?: () => void;
+  onOpenWholeThesisExport?: () => void;
+  onOpenCustomCslStyles?: () => void;
+  cslStylesVersion?: number;
 }
+
+const ADVANCED_TABS: ReadonlyArray<{ value: AdvancedExportTab; label: string }> = [
+  { value: 'academic', label: 'Academic' },
+  { value: 'citations', label: 'Citations' },
+  { value: 'share', label: 'Share & Data' },
+];
 
 export function StudioExportMenu({
   sessionId,
@@ -49,18 +81,57 @@ export function StudioExportMenu({
   onPrintPdf,
   onPrintWithProvenance,
   onOpenProtocol,
+  onOpenWholeThesisExport,
+  onOpenCustomCslStyles,
+  cslStylesVersion = 0,
 }: StudioExportMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
+  const [showMoreFormats, setShowMoreFormats] = useState(false);
+  const [cslSelectOpen, setCslSelectOpen] = useState(false);
+  const [advancedTab, setAdvancedTab] = useState<AdvancedExportTab>('academic');
+  const [primaryFormat, setPrimaryFormat] = useState<PreferredExportChoice>(() =>
+    loadPreferredExportChoice(),
+  );
+
+  const activeStyleMeta = useMemo(() => {
+    void cslStylesVersion;
+    return (
+      getCslStyleMeta(cslStyle) ?? {
+        id: cslStyle,
+        label: cslStyle.replace(/^custom:/, '').toUpperCase(),
+        shortLabel: cslStyle.replace(/^custom:/, '').toUpperCase(),
+      }
+    );
+  }, [cslStyle, cslStylesVersion]);
+
+  const catalog = useMemo(
+    () =>
+      buildExportCatalog({
+        sessionId,
+        cslStyle,
+        cslLabel: activeStyleMeta.label,
+        includeReferences,
+      }),
+    [sessionId, cslStyle, activeStyleMeta.label, includeReferences],
+  );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setShowMoreFormats(false);
+      setCslSelectOpen(false);
+      return;
+    }
     const handleOutside = (e: MouseEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest?.('[data-slot="popover-popup"]')) {
+        return;
+      }
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         onClose();
       }
     };
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !cslSelectOpen) {
         e.preventDefault();
         e.stopPropagation();
         onClose();
@@ -72,379 +143,471 @@ export function StudioExportMenu({
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleKey);
     };
-  }, [open, onClose]);
+  }, [open, onClose, cslSelectOpen]);
 
-  const publicationItems = [
-    {
-      kind: 'docx' as const,
-      label: 'Microsoft Word',
-      ext: '.docx',
-      desc: includeReferences
-        ? `Native headings, tables & ${cslStyle.toUpperCase()} refs`
-        : 'Native headings, tables & visuals (no refs)',
-      filename: `${sessionId}-${cslStyle}.docx`,
-    },
-    {
-      kind: 'typst' as const,
-      label: 'Typst Publication',
-      ext: '.typ',
-      desc: includeReferences
-        ? 'Academic Typst source + SVG figures & refs'
-        : 'Academic Typst source + SVG figures (no refs)',
-      filename: `${sessionId}-${cslStyle}.typ`,
-    },
-    {
-      kind: 'tex' as const,
-      label: 'LaTeX Manuscript',
-      ext: '.tex',
-      desc: includeReferences
-        ? 'Publication TeX + figures & BibTeX link'
-        : 'Publication TeX + figures (no bibliography)',
-      filename: `${sessionId}-${cslStyle}.tex`,
-    },
-    {
-      kind: 'overleaf-zip' as const,
-      label: 'Overleaf LaTeX (.zip)',
-      ext: '.zip',
-      desc: 'Ready-to-upload main.tex, references.bib & protocol',
-      filename: `${sessionId}-overleaf.zip`,
-    },
-    {
-      kind: 'md' as const,
-      label: 'Formatted Markdown',
-      ext: '.md',
-      desc: includeReferences
-        ? 'CSL-formatted inline citations + refs'
-        : 'Clean report markdown without reference dump',
-      filename: `${sessionId}-${cslStyle}.md`,
-    },
-  ] as const;
+  const rememberFormat = (choice: PreferredExportChoice) => {
+    setPrimaryFormat(choice);
+    savePreferredExportChoice(choice);
+  };
 
-  const dossierItems = [
-    {
-      kind: 'share-html' as const,
-      label: 'Share Read-Only HTML',
-      ext: '.html',
-      desc: 'Self-contained report + provenance, evidence & protocol',
-      filename: `${sessionId}-share.html`,
-    },
-    {
-      kind: 'proof-html' as const,
-      label: 'Audit Proof Bundle (HTML)',
-      ext: '.html',
-      desc: 'Offline verifiable claim-to-quote dossier',
-      filename: `${sessionId}-proof-bundle.html`,
-    },
-    {
-      kind: 'proof-json' as const,
-      label: 'Audit Manifest (JSON)',
-      ext: '.json',
-      desc: 'Cryptographic SHA-256 claim audit ledger',
-      filename: `${sessionId}-audit.json`,
-    },
-    {
-      kind: 'bib' as const,
-      label: 'BibTeX Bibliography',
-      ext: '.bib',
-      desc: 'Typed @article/@inproceedings/@techreport',
-      filename: `${sessionId}-references.bib`,
-    },
-    {
-      kind: 'ris' as const,
-      label: 'RIS Reference File',
-      ext: '.ris',
-      desc: 'Zotero / EndNote / Mendeley standard',
-      filename: `${sessionId}-references.ris`,
-    },
-    {
-      kind: 'csl-json' as const,
-      label: 'CSL-JSON Bibliography',
-      ext: '.csl.json',
-      desc: 'CSL-JSON v1.0 structured citations',
-      filename: `${sessionId}-references.csl.json`,
-    },
-    {
-      kind: 'councilpack' as const,
-      label: 'Council Pack Archive',
-      ext: '.councilpack.json',
-      desc: 'Full portable session, forensics & evidence bundle',
-      filename: `${sessionId}.councilpack.json`,
-    },
-    {
-      kind: 'project-bundle' as const,
-      label: 'Export Project Bundle (.zip)',
-      ext: '.zip',
-      desc: 'Lossless re-importable project, chats, reviews & revisions',
-      filename: `${sessionId}.council-project.zip`,
-    },
-    {
-      kind: 'csv' as const,
-      label: 'Evidence Matrix',
-      ext: '.csv',
-      desc: 'Structured extraction table',
-      filename: `${sessionId}-matrix.csv`,
-    },
-  ] as const;
+  const triggerPdfPrint = () => {
+    rememberFormat({ kind: 'pdf', shortLabel: 'PDF' });
+    onClose();
+    if (onPrintPdf) onPrintPdf();
+    else window.print();
+  };
+
+  const handleSelectExportItem = (item: ExportOptionItem) => {
+    rememberFormat({ kind: item.kind, shortLabel: item.shortLabel });
+    onExportFormat(item.kind, item.filename);
+  };
+
+  const handlePrimaryExportClick = () => {
+    if (primaryFormat.kind === 'pdf') {
+      triggerPdfPrint();
+      return;
+    }
+    const match = catalog.all.find((item) => item.kind === primaryFormat.kind);
+    if (match) {
+      onExportFormat(match.kind, match.filename);
+    } else {
+      triggerPdfPrint();
+    }
+  };
+
+  const docxItem = catalog.primary[0]!;
+  const mdItem = catalog.primary[1]!;
+  const activeAdvancedItems =
+    advancedTab === 'academic'
+      ? catalog.academic
+      : advancedTab === 'citations'
+        ? catalog.citations
+        : catalog.share;
 
   return (
     <div ref={menuRef} className="relative">
-      <motion.button
-        type="button"
-        whileTap={COUNCIL_MOTION.tactileTap}
-        onClick={onToggle}
-        aria-expanded={open}
-        aria-haspopup="menu"
-        aria-label="Export report and scholarly formats"
-        data-testid="report-export-btn"
-        className={`surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium rounded-lg whitespace-nowrap shrink-0 ${
-          open ? 'bg-ink text-paper border-ink' : ''
-        }`}
-      >
-        <Download className="w-3.5 h-3.5" aria-hidden="true" />
-        <span className={isDirty ? 'hidden @[780px]:inline' : 'hidden @[640px]:inline'}>Export</span>
-        <ChevronDown className="w-3 h-3 opacity-70" aria-hidden="true" />
-      </motion.button>
+      <SplitButton
+        label={primaryFormat.shortLabel}
+        labelClassName={isDirty ? 'hidden @[840px]:inline' : 'hidden @[680px]:inline'}
+        icon={<Download className="w-3.5 h-3.5" aria-hidden="true" />}
+        variant="outline"
+        size="xs"
+        loading={Boolean(exportingFormat)}
+        menuOpen={open}
+        onPrimaryClick={handlePrimaryExportClick}
+        onMenuToggle={onToggle}
+        primaryAriaLabel={`Quick download as ${primaryFormat.shortLabel}`}
+        primaryTitle={`Quick download as ${primaryFormat.shortLabel} (open menu for all formats)`}
+        menuAriaLabel="Download and export options"
+        menuTitle="Download report, change citation style, or open more formats"
+        primaryTestId="report-export-primary-btn"
+        menuTestId="report-export-btn"
+      />
 
       <AnimatePresence>
         {open && (
           <motion.div
-            role="menu"
-            aria-label="Scholarly export formats"
+            role="dialog"
+            aria-label="Download and export report"
+            data-testid="report-export-popover"
             initial={COUNCIL_MOTION.popoverSpring.initial}
             animate={COUNCIL_MOTION.popoverSpring.animate}
             exit={COUNCIL_MOTION.popoverSpring.exit}
             transition={COUNCIL_MOTION.popoverSpring.transition}
-            className="print-hide absolute right-0 top-10 z-40 w-80 max-h-[78vh] overflow-y-auto popover-surface rounded-xl p-2 space-y-1.5"
+            className="print-hide absolute right-0 top-9 z-50 w-[316px] max-w-[calc(100vw-1rem)] max-h-[calc(100vh-5rem)] overflow-y-auto popover-surface rounded-xl"
           >
+            {/* Header */}
+            <div className="px-3.5 pt-3 pb-2 flex items-baseline justify-between gap-2">
+              <span className="text-[12.5px] font-semibold text-ink tracking-tight">
+                Download
+              </span>
+              <span className="text-[11px] text-ink-muted truncate">
+                {activeStyleMeta.label}
+                <span aria-hidden="true"> · </span>
+                {includeReferences ? 'With refs' : 'No refs'}
+              </span>
+            </div>
+
             {isDirty && (
-              <div className="px-2.5 py-1.5 rounded-lg bg-desk border border-hairline text-[11px] text-ink-secondary">
-                Unsaved draft edits will be auto-saved before exporting.
+              <div className="px-3.5 pb-1.5 text-[11px] text-ink-muted">
+                Unsaved edits will be saved before downloading.
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-1">
+            {/* Tier 1: Primary Downloads (always immediately visible, zero scrolling) */}
+            <div className="px-1.5 pb-2 space-y-0.5">
+              {/* Save as PDF */}
               <button
                 type="button"
-                role="menuitem"
-                onClick={() => {
-                  onClose();
-                  if (onPrintPdf) onPrintPdf();
-                  else window.print();
-                }}
+                onClick={triggerPdfPrint}
+                disabled={Boolean(exportingFormat)}
                 data-testid="report-print-btn"
-                className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-desk hover:bg-recessed border border-hairline text-[11.5px] font-medium text-ink transition-colors"
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-recessed transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
               >
-                <Printer className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                <span>Print / PDF</span>
+                <span className="w-7 h-7 rounded-md bg-desk border border-hairline flex items-center justify-center shrink-0 text-ink">
+                  <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[12.5px] font-medium text-ink leading-tight">
+                    PDF Document
+                  </div>
+                  <div className="text-[11px] text-ink-muted leading-snug truncate">
+                    Clean print layout ready to save as PDF
+                  </div>
+                </div>
+                <span className="font-mono text-[10.5px] text-ink-muted shrink-0">.pdf</span>
               </button>
+
+              {/* Microsoft Word (.docx) */}
               <button
                 type="button"
-                role="menuitem"
-                onClick={onCopyMarkdown}
-                className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-desk hover:bg-recessed border border-hairline text-[11.5px] font-medium text-ink transition-colors"
+                onClick={() => handleSelectExportItem(docxItem)}
+                disabled={Boolean(exportingFormat)}
+                data-testid="export-format-docx"
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-recessed transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
               >
-                {copied ? (
-                  <Check className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                )}
-                <span>{copied ? 'Copied' : 'Copy MD'}</span>
+                <span className="w-7 h-7 rounded-md bg-desk border border-hairline flex items-center justify-center shrink-0 text-ink">
+                  {exportingFormat === 'docx' ? (
+                    <Spinner size="xs" />
+                  ) : (
+                    <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[12.5px] font-medium text-ink leading-tight">
+                    {docxItem.label}
+                  </div>
+                  <div className="text-[11px] text-ink-muted leading-snug truncate">
+                    {docxItem.description}
+                  </div>
+                </div>
+                <span className="font-mono text-[10.5px] text-ink-muted shrink-0">
+                  {docxItem.ext}
+                </span>
               </button>
+
+              {/* Markdown (.md) + inline quick Copy action */}
+              <div className="flex items-center gap-1 rounded-lg hover:bg-recessed transition-colors pr-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleSelectExportItem(mdItem)}
+                  disabled={Boolean(exportingFormat)}
+                  data-testid="export-format-md"
+                  className="flex-1 min-w-0 flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                >
+                  <span className="w-7 h-7 rounded-md bg-desk border border-hairline flex items-center justify-center shrink-0 text-ink">
+                    {exportingFormat === 'md' ? (
+                      <Spinner size="xs" />
+                    ) : (
+                      <FileCode2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12.5px] font-medium text-ink leading-tight">
+                      {mdItem.label}
+                    </div>
+                    <div className="text-[11px] text-ink-muted leading-snug truncate">
+                      {mdItem.description}
+                    </div>
+                  </div>
+                  <span className="font-mono text-[10.5px] text-ink-muted shrink-0">
+                    {mdItem.ext}
+                  </span>
+                </button>
+                <span className="w-px h-4 bg-hairline shrink-0" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={onCopyMarkdown}
+                  aria-label={copied ? 'Markdown copied to clipboard' : 'Copy Markdown to clipboard'}
+                  title={copied ? 'Copied Markdown' : 'Copy Markdown'}
+                  data-testid="report-copy-md-btn"
+                  className="h-7 w-7 rounded-md text-ink-secondary hover:text-ink hover:bg-surface border border-transparent hover:border-hairline inline-flex items-center justify-center shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  {copied ? (
+                    <Check className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span className="sr-only">{copied ? 'Copied' : 'Copy Markdown'}</span>
+                </button>
+              </div>
+
+              {/* Whole Thesis (multi-chapter monograph) */}
+              {onOpenWholeThesisExport && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenWholeThesisExport();
+                  }}
+                  data-testid="export-whole-thesis-btn"
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-recessed transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                >
+                  <span className="w-7 h-7 rounded-md bg-accent-tint/70 border border-accent/20 flex items-center justify-center shrink-0 text-accent">
+                    <BooksMethodIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12.5px] font-medium text-ink leading-tight">
+                      Whole Thesis…
+                    </div>
+                    <div className="text-[11px] text-ink-muted leading-snug truncate">
+                      All chapters, title page &amp; bibliography
+                    </div>
+                  </div>
+                  <ChevronRight className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
+                </button>
+              )}
             </div>
 
-            {onPrintWithProvenance && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onClose();
-                  onPrintWithProvenance();
-                }}
-                data-testid="report-print-provenance-btn"
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-accent-tint hover:bg-recessed border border-hairline text-[11.5px] font-medium text-ink transition-colors"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <GlobeLock className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
-                  <span>Print / PDF with Provenance</span>
-                </span>
-                <span className="font-mono text-[10px] text-accent">PDF</span>
-              </button>
-            )}
-
-            {onToggleIncludeCommentsInShare && (
+            {/* Tier 2: Clean Compact Options (References + Citation Style) */}
+            <div className="border-t border-hairline px-3.5 py-2.5 space-y-2.5">
+              {/* Include References switch */}
               <button
                 type="button"
                 role="switch"
-                aria-checked={includeCommentsInShare}
-                data-testid="export-include-comments-toggle"
-                onClick={onToggleIncludeCommentsInShare}
-                className="w-full px-2.5 py-1.5 rounded-lg bg-desk hover:bg-recessed border border-hairline flex items-center justify-between gap-2 text-left transition-colors"
+                aria-checked={includeReferences}
+                data-testid="export-include-references-toggle"
+                onClick={onToggleIncludeReferences}
+                className="w-full flex items-center justify-between gap-2 text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-md"
               >
-                <div className="min-w-0">
-                  <div className="text-[11px] font-medium text-ink leading-snug">
-                    Include Comments in Share HTML
-                  </div>
-                  <div className="text-[10px] text-ink-muted leading-snug font-mono tabular-nums">
-                    {openCommentsCount} open thread{openCommentsCount === 1 ? '' : 's'}
-                  </div>
-                </div>
+                <span className="text-[12px] text-ink group-hover:text-foreground">
+                  Include references
+                  {referencesCount > 0 && (
+                    <span className="text-ink-muted font-mono text-[11px] tabular-nums ml-1.5">
+                      ({referencesCount})
+                    </span>
+                  )}
+                </span>
                 <span
                   aria-hidden="true"
-                  className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors ${
-                    includeCommentsInShare
+                  className={`relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full border transition-colors ${
+                    includeReferences
                       ? 'bg-accent border-accent'
-                      : 'bg-paper border-hairline-strong'
+                      : 'bg-desk border-hairline-strong'
                   }`}
                 >
                   <span
-                    className={`inline-block h-3 w-3 rounded-full transition-transform ${
-                      includeCommentsInShare
-                        ? 'translate-x-3 bg-paper'
+                    className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
+                      includeReferences
+                        ? 'translate-x-3.5 bg-paper'
                         : 'translate-x-0.5 bg-ink-muted'
                     }`}
                   />
                 </span>
               </button>
-            )}
 
-            <button
-              type="button"
-              role="switch"
-              aria-checked={includeReferences}
-              data-testid="export-include-references-toggle"
-              onClick={onToggleIncludeReferences}
-              className="w-full px-2.5 py-2 rounded-lg bg-desk hover:bg-recessed border border-hairline flex items-center justify-between gap-2.5 text-left transition-colors"
-            >
-              <div className="min-w-0">
-                <div className="text-[11.5px] font-medium text-ink leading-snug">
-                  Include References{referencesCount > 0 ? ` (${referencesCount})` : ''}
-                </div>
-                <div className="text-[10.5px] text-ink-muted leading-snug">
-                  {includeReferences
-                    ? 'Appending full bibliography on export'
-                    : 'Off by default — clean report, tables & visuals'}
-                </div>
-              </div>
-              <span
-                aria-hidden="true"
-                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
-                  includeReferences
-                    ? 'bg-accent border-accent'
-                    : 'bg-paper border-hairline-strong'
-                }`}
-              >
-                <span
-                  className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
-                    includeReferences
-                      ? 'translate-x-4 bg-paper'
-                      : 'translate-x-0.5 bg-ink-muted'
-                  }`}
+              {/* Single-row Citation Style selector */}
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="export-csl-style-select"
+                  className="text-[12px] text-ink shrink-0"
+                >
+                  Citation style
+                </label>
+                <CitationStyleSelect
+                  id="export-csl-style-select"
+                  testId="csl-style-selector"
+                  ariaLabel="Citation style"
+                  value={cslStyle}
+                  onChange={onChangeCslStyle}
+                  cslStylesVersion={cslStylesVersion}
+                  compactTriggerLabel
+                  align="right"
+                  size="xs"
+                  minMenuWidth="w-[296px]"
+                  className="min-w-[118px] max-w-[162px] bg-desk"
+                  onOpenChange={setCslSelectOpen}
+                  onOpenCustomCslStyles={
+                    onOpenCustomCslStyles
+                      ? () => {
+                          onClose();
+                          onOpenCustomCslStyles();
+                        }
+                      : undefined
+                  }
                 />
-              </span>
-            </button>
-
-            <div className="px-2 py-1.5 rounded-lg bg-desk border border-hairline space-y-1.5">
-              <div className="flex items-center justify-between text-[10.5px] font-mono uppercase tracking-[0.05em] text-ink-muted">
-                <span>CSL Citation Style</span>
-                <span className="text-accent font-semibold">
-                  {CSL_STYLE_OPTIONS.find((s) => s.id === cslStyle)?.label}
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-1" data-testid="csl-style-selector">
-                {CSL_STYLE_OPTIONS.map((opt) => {
-                  const active = cslStyle === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      data-testid={`csl-style-${opt.id}`}
-                      onClick={() => onChangeCslStyle(opt.id)}
-                      className={`px-2 py-0.5 rounded-md text-[11px] font-medium border transition-colors ${
-                        active
-                          ? 'bg-ink text-paper border-ink'
-                          : 'bg-paper text-ink-secondary border-hairline hover:border-hairline-strong hover:text-ink'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
               </div>
             </div>
 
-            <div className="px-2 pt-1 text-[10px] font-mono uppercase tracking-[0.06em] text-ink-faint">
-              Publication Manuscripts
-            </div>
-            {publicationItems.map((item) => (
+            {/* Tier 3: Progressive Disclosure for Advanced Academic / Citations / Share Formats */}
+            <div className="border-t border-hairline">
               <button
-                key={item.kind}
                 type="button"
-                role="menuitem"
-                disabled={Boolean(exportingFormat)}
-                onClick={() => onExportFormat(item.kind, item.filename)}
-                data-testid={`export-format-${item.kind}`}
-                className="w-full text-left flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-recessed transition-colors disabled:opacity-50"
+                aria-expanded={showMoreFormats}
+                data-testid="export-more-formats-btn"
+                onClick={() => setShowMoreFormats((prev) => !prev)}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-recessed/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
               >
                 <div className="min-w-0">
-                  <div className="text-[12.5px] font-medium text-ink leading-snug">
-                    {item.label}
-                  </div>
-                  <div className="text-[11px] text-ink-muted leading-snug">{item.desc}</div>
+                  <span className="text-[12px] font-medium text-ink">More formats</span>
+                  {!showMoreFormats && (
+                    <span className="ml-2 text-[11px] text-ink-muted">
+                      LaTeX · BibTeX · Share
+                    </span>
+                  )}
                 </div>
-                <span className="font-mono text-[11px] text-ink-secondary shrink-0 pt-0.5">
-                  {item.ext}
-                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-ink-muted shrink-0 transition-transform duration-150 ${
+                    showMoreFormats ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
               </button>
-            ))}
 
-            <div className="px-2 pt-1.5 border-t border-hairline text-[10px] font-mono uppercase tracking-[0.06em] text-ink-faint">
-              References &amp; Verifiable Dossier
+              <AnimatePresence initial={false}>
+                {showMoreFormats && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                    className="overflow-hidden"
+                  >
+                    <div className="px-2.5 pb-2.5 space-y-2">
+                      <SegmentedControl<AdvancedExportTab>
+                        value={advancedTab}
+                        onChange={setAdvancedTab}
+                        ariaLabel="More export format categories"
+                        layoutId="export-more-formats-tab"
+                        size="xs"
+                        fullWidth
+                        options={ADVANCED_TABS.map((t) => ({
+                          value: t.value,
+                          label: t.label,
+                          testId: `export-tab-${t.value}`,
+                        }))}
+                      />
+
+                      <div className="max-h-[240px] overflow-y-auto space-y-0.5 pr-0.5">
+                        {advancedTab === 'share' && onPrintWithProvenance && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onPrintWithProvenance();
+                            }}
+                            data-testid="report-print-provenance-btn"
+                            className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-recessed transition-colors"
+                          >
+                            <div className="min-w-0 flex items-center gap-2">
+                              <GlobeLock
+                                className="w-3.5 h-3.5 text-accent shrink-0"
+                                aria-hidden="true"
+                              />
+                              <div className="min-w-0">
+                                <div className="text-[12px] font-medium text-ink leading-tight">
+                                  PDF with Provenance
+                                </div>
+                                <div className="text-[10.5px] text-ink-muted leading-snug truncate">
+                                  Print layout with full audit trail
+                                </div>
+                              </div>
+                            </div>
+                            <span className="font-mono text-[10.5px] text-ink-muted shrink-0">
+                              .pdf
+                            </span>
+                          </button>
+                        )}
+
+                        {activeAdvancedItems.map((item) => {
+                          const isBusy = exportingFormat === item.kind;
+                          return (
+                            <button
+                              key={item.kind}
+                              type="button"
+                              disabled={Boolean(exportingFormat)}
+                              onClick={() => handleSelectExportItem(item)}
+                              data-testid={`export-format-${item.kind}`}
+                              className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-recessed transition-colors disabled:opacity-50"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-[12px] font-medium text-ink leading-tight">
+                                  {item.label}
+                                </div>
+                                <div className="text-[10.5px] text-ink-muted leading-snug truncate">
+                                  {item.description}
+                                </div>
+                              </div>
+                              <span className="font-mono text-[10.5px] text-ink-muted shrink-0 inline-flex items-center gap-1">
+                                {isBusy && <Spinner size="xs" />}
+                                {item.ext}
+                              </span>
+                            </button>
+                          );
+                        })}
+
+                        {advancedTab === 'share' && onToggleIncludeCommentsInShare && (
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={includeCommentsInShare}
+                            data-testid="export-include-comments-toggle"
+                            onClick={onToggleIncludeCommentsInShare}
+                            className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-recessed/70 transition-colors mt-1 border-t border-hairline/70 pt-2"
+                          >
+                            <span className="text-[11.5px] text-ink-secondary">
+                              Include comments in web page
+                              {openCommentsCount > 0 && (
+                                <span className="ml-1 font-mono text-[10.5px] tabular-nums text-ink-muted">
+                                  ({openCommentsCount})
+                                </span>
+                              )}
+                            </span>
+                            <span
+                              aria-hidden="true"
+                              className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors ${
+                                includeCommentsInShare
+                                  ? 'bg-accent border-accent'
+                                  : 'bg-desk border-hairline-strong'
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-3 w-3 rounded-full transition-transform ${
+                                  includeCommentsInShare
+                                    ? 'translate-x-3 bg-paper'
+                                    : 'translate-x-0.5 bg-ink-muted'
+                                }`}
+                              />
+                            </span>
+                          </button>
+                        )}
+
+                        {advancedTab === 'share' && onOpenProtocol && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onOpenProtocol();
+                            }}
+                            data-testid="export-open-protocol-btn"
+                            className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-recessed transition-colors"
+                          >
+                            <div className="min-w-0 flex items-center gap-2">
+                              <ScrollText
+                                className="w-3.5 h-3.5 text-ink-muted shrink-0"
+                                aria-hidden="true"
+                              />
+                              <div className="min-w-0">
+                                <div className="text-[12px] font-medium text-ink leading-tight">
+                                  Research Protocol
+                                </div>
+                                <div className="text-[10.5px] text-ink-muted leading-snug truncate">
+                                  View criteria &amp; SHA-256 verification
+                                </div>
+                              </div>
+                            </div>
+                            <ChevronRight
+                              className="w-3.5 h-3.5 text-ink-muted shrink-0"
+                              aria-hidden="true"
+                            />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
-            {onOpenProtocol && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onClose();
-                  onOpenProtocol();
-                }}
-                data-testid="export-open-protocol-btn"
-                className="w-full text-left flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-recessed transition-colors"
-              >
-                <div className="min-w-0 flex items-start gap-2">
-                  <ScrollText className="w-3.5 h-3.5 text-accent shrink-0 mt-0.5" aria-hidden="true" />
-                  <div className="min-w-0">
-                    <div className="text-[12.5px] font-medium text-ink leading-snug">
-                      Research Protocol
-                    </div>
-                    <div className="text-[11px] text-ink-muted leading-snug">
-                      View SHA-256 protocol, edit criteria &amp; diff re-runs
-                    </div>
-                  </div>
-                </div>
-              </button>
-            )}
-            {dossierItems.map((item) => (
-              <button
-                key={item.kind}
-                type="button"
-                role="menuitem"
-                disabled={Boolean(exportingFormat)}
-                onClick={() => onExportFormat(item.kind, item.filename)}
-                data-testid={`export-format-${item.kind}`}
-                className="w-full text-left flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-recessed transition-colors disabled:opacity-50"
-              >
-                <div className="min-w-0">
-                  <div className="text-[12.5px] font-medium text-ink leading-snug">
-                    {item.label}
-                  </div>
-                  <div className="text-[11px] text-ink-muted leading-snug">{item.desc}</div>
-                </div>
-                <span className="font-mono text-[11px] text-ink-secondary shrink-0 pt-0.5">
-                  {item.ext}
-                </span>
-              </button>
-            ))}
           </motion.div>
         )}
       </AnimatePresence>

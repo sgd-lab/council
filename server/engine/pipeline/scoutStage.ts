@@ -519,8 +519,8 @@ export async function runScoutStage(
       items: validBranches.map((branch, idx) => ({ branch, idx })),
       getItemId: ({ idx }) => `${topicBranches[idx]?.id ?? `branch-${idx + 1}`}-r${round}-critique`,
       getInitialModel: ({ idx }) => scoutByBranchId.get(topicBranches[idx]?.id ?? '')?.model ?? model,
-      concurrency: 6,
-      timeoutMs: 26_000,
+      concurrency: 3,
+      timeoutMs: 42_000,
       maxRetries: 1,
       signal: critiqueWaveController.signal,
       execute: async ({ item: { branch, idx }, signal: waveSignal }) => {
@@ -876,8 +876,8 @@ export async function runScoutStage(
     items: validBranches.map((branch, idx) => ({ branch, idx })),
     getItemId: ({ idx }) => `${topicBranches[idx]?.id ?? `branch-${idx + 1}`}-brief`,
     getInitialModel: ({ idx }) => scoutByBranchId.get(topicBranches[idx]?.id ?? '')?.model ?? model,
-    concurrency: 6,
-    timeoutMs: 32_000,
+    concurrency: 3,
+    timeoutMs: 48_000,
     maxRetries: 1,
     signal: briefWaveController.signal,
     execute: async ({ item: { branch, idx }, signal: waveSignal }) => {

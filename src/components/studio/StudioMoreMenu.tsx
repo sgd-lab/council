@@ -5,7 +5,9 @@ import {
   ChevronDown,
   ListTree,
   Loader2,
+  Maximize2,
   MoreHorizontal,
+  Search,
   ShieldAlert,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -36,6 +38,8 @@ interface StudioMoreMenuProps {
   showOutline: boolean;
   onToggleOutline: () => void;
   onEnterReadingMode: () => void;
+  onEnterFocusMode?: () => void;
+  onToggleFindReplace?: () => void;
   onOpenCitationsDossier: () => void;
   showStyleSection: boolean;
   onToggleStyleSection: () => void;
@@ -66,6 +70,8 @@ export function StudioMoreMenu({
   showOutline,
   onToggleOutline,
   onEnterReadingMode,
+  onEnterFocusMode,
+  onToggleFindReplace,
   onOpenCitationsDossier,
   showStyleSection,
   onToggleStyleSection,
@@ -227,6 +233,42 @@ export function StudioMoreMenu({
               </button>
             )}
 
+            {surfaceMode === 'document' && onToggleFindReplace && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onClose();
+                  onToggleFindReplace();
+                }}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Search className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                  <span>Find &amp; Replace</span>
+                </span>
+                <span className="font-mono text-[10.5px] text-ink-muted">⌘F</span>
+              </button>
+            )}
+
+            {surfaceMode === 'document' && onEnterFocusMode && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onClose();
+                  onEnterFocusMode();
+                }}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Maximize2 className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                  <span>Focus Writing Mode</span>
+                </span>
+                <span className="font-mono text-[10.5px] text-ink-muted">⌘⇧F</span>
+              </button>
+            )}
+
             {surfaceMode === 'document' && (
               <button
                 type="button"
@@ -242,7 +284,7 @@ export function StudioMoreMenu({
                   <BookOpenCheck className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
                   <span>Reading Mode</span>
                 </span>
-                <span className="font-mono text-[10.5px] text-ink-muted">Focus</span>
+                <span className="font-mono text-[10.5px] text-ink-muted">Alt+R</span>
               </button>
             )}
 

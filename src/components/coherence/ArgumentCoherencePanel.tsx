@@ -28,6 +28,7 @@ import {
   notifyProjectsChanged,
   type StudioFeatureComponentProps,
 } from '../studio/featurePanelRegistry';
+import { OptionSelect } from '../ui';
 import { CoherenceFlowGraph } from './CoherenceFlowGraph';
 import { requestJumpToChapterParagraph } from './coherenceJumpBus';
 import { CoherenceTraceMatrix } from './CoherenceTraceMatrix';
@@ -400,19 +401,21 @@ export default function ArgumentCoherencePanel({
 
         <div className="flex items-center gap-2 flex-wrap">
           {projects.length > 0 && (
-            <select
-              aria-label="Select multi-chapter project"
+            <OptionSelect
+              ariaLabel="Select multi-chapter project"
               value={selectedProjectId}
-              onChange={(e) => setSelectedProjectId(e.target.value)}
+              onChange={setSelectedProjectId}
               disabled={analyzing}
-              className="text-[12px] bg-desk border border-hairline rounded-md px-2.5 py-1.5 text-ink max-w-[240px] truncate focus:outline-none focus:border-ink/40"
-            >
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.title} ({p.chapters.length} ch.)
-                </option>
-              ))}
-            </select>
+              options={projects.map((p) => ({
+                value: p.id,
+                label: p.title,
+                meta: `${p.chapters.length} ch.`,
+              }))}
+              align="right"
+              size="xs"
+              minMenuWidth="w-[260px]"
+              className="max-w-[240px] bg-desk"
+            />
           )}
 
           {analyzing ? (
@@ -675,17 +678,21 @@ export default function ArgumentCoherencePanel({
                       })}
                     </div>
 
-                    <select
-                      aria-label="Filter issues by status"
+                    <OptionSelect<IssueStatusFilter>
+                      ariaLabel="Filter issues by status"
                       value={issueStatusFilter}
-                      onChange={(e) => setIssueStatusFilter(e.target.value as IssueStatusFilter)}
-                      className="text-[11.5px] bg-surface border border-hairline rounded px-2 py-1 text-ink focus:outline-none focus:border-ink/40"
-                    >
-                      <option value="open">Open ({issueCounts.open})</option>
-                      <option value="all">All statuses ({issueCounts.total})</option>
-                      <option value="resolved">Resolved ({issueCounts.resolved})</option>
-                      <option value="ignored">Ignored ({issueCounts.ignored})</option>
-                    </select>
+                      onChange={setIssueStatusFilter}
+                      options={[
+                        { value: 'open', label: 'Open', meta: `${issueCounts.open}` },
+                        { value: 'all', label: 'All statuses', meta: `${issueCounts.total}` },
+                        { value: 'resolved', label: 'Resolved', meta: `${issueCounts.resolved}` },
+                        { value: 'ignored', label: 'Ignored', meta: `${issueCounts.ignored}` },
+                      ]}
+                      align="right"
+                      size="xs"
+                      minMenuWidth="w-[180px]"
+                      className="bg-surface"
+                    />
                   </div>
                 </div>
 

@@ -27,6 +27,7 @@ import { cn } from '../../lib/utils';
 import {
   Button,
   Input,
+  OptionSelect,
   Popover,
   PopoverPopup,
   PopoverTrigger,
@@ -269,18 +270,20 @@ export const ProjectChapterSwitcher = memo(function ProjectChapterSwitcher({
           ) : (
             <>
               {projects.length > 1 && (
-                <select
+                <OptionSelect
+                  ariaLabel="Switch active project"
                   value={activeProject?.id ?? ''}
-                  onChange={(e) => setSelectedProjectId(e.target.value)}
-                  aria-label="Switch active project"
-                  className="w-full h-7 rounded-md border border-hairline bg-desk px-2 text-xs font-medium text-ink focus:outline-none focus:ring-2 focus:ring-accent"
-                >
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.title}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSelectedProjectId}
+                  options={projects.map((p) => ({
+                    value: p.id,
+                    label: p.title,
+                    meta: `${p.chapters.length}ch`,
+                  }))}
+                  size="xs"
+                  fullWidth
+                  minMenuWidth="w-[256px]"
+                  className="bg-desk"
+                />
               )}
 
               {activeProject && (
@@ -403,19 +406,17 @@ export const ProjectChapterSwitcher = memo(function ProjectChapterSwitcher({
                   autoFocus
                 />
                 <div className="flex items-center gap-1">
-                  <select
+                  <OptionSelect<ProjectKind>
+                    testId="rail-project-kind-select"
+                    ariaLabel="Project kind"
                     value={newProjectKind}
-                    onChange={(e) => setNewProjectKind(e.target.value as ProjectKind)}
-                    aria-label="Project kind"
-                    data-testid="rail-project-kind-select"
-                    className="flex-1 h-6 rounded border border-hairline bg-desk px-1.5 text-[11px] text-ink focus:outline-none focus:ring-1 focus:ring-accent"
-                  >
-                    {PROJECT_KINDS.map((k) => (
-                      <option key={k.value} value={k.value}>
-                        {k.label}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setNewProjectKind}
+                    options={PROJECT_KINDS.map((k) => ({ value: k.value, label: k.label }))}
+                    size="xs"
+                    fullWidth
+                    minMenuWidth="w-[180px]"
+                    className="flex-1 h-6 px-1.5 text-[11px] bg-desk"
+                  />
                   <Button
                     type="submit"
                     variant="default"
@@ -442,19 +443,21 @@ export const ProjectChapterSwitcher = memo(function ProjectChapterSwitcher({
             ) : (
               <>
                 {projects.length > 1 && (
-                  <select
+                  <OptionSelect
+                    testId="rail-project-select"
+                    ariaLabel="Select project"
                     value={activeProject?.id ?? ''}
-                    onChange={(e) => setSelectedProjectId(e.target.value)}
-                    aria-label="Select project"
-                    data-testid="rail-project-select"
-                    className="w-full h-6 rounded border border-hairline bg-surface px-1.5 text-[11px] font-medium text-ink focus:outline-none focus:ring-1 focus:ring-accent"
-                  >
-                    {projects.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.title}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setSelectedProjectId}
+                    options={projects.map((p) => ({
+                      value: p.id,
+                      label: p.title,
+                      meta: `${p.chapters.length}ch`,
+                    }))}
+                    size="xs"
+                    fullWidth
+                    minMenuWidth="w-[228px]"
+                    className="h-6 px-1.5 text-[11px] bg-surface"
+                  />
                 )}
 
                 {activeProject && (

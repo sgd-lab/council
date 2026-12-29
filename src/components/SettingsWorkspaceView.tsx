@@ -1,4 +1,5 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { motion } from 'motion/react';
 import {
   ArrowLeft,
   Check,
@@ -13,18 +14,35 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { ApiAppIcon, BooksMethodIcon, BrainResearchIcon, BridgeIcon, KeyboardGridIcon, ReceiptLedgerIcon, SealCheckIcon } from './icons';
+import { ApiAppIcon, BooksMethodIcon, BrainResearchIcon, BridgeIcon, ReceiptLedgerIcon, SealCheckIcon } from './icons';
 import type {
   AirGapStatus, CouncilSession, CouncilSummary, LlmProviderStatus, ModelCatalogEntry, ModelCatalogMeta,
   ProviderKeySummary, ProviderRoutingPolicy, ResearchProviderStatus, SessionUsageSummary, WipeProjectReport,
 } from '../council/types';
 import type { CouncilUsage, ProvidersSnapshotResponse } from '../council/client';
 import { filterResearchSkills, type ResearchSkill, type ResearchSkillCategory } from '../council/researchSkills';
+import { COUNCIL_MOTION } from '../design/motion';
 import { COUNCIL_THEMES, type CouncilTheme } from '../design/theme';
 import { SETTINGS_SHORTCUTS, formatShortcutKeys } from '../design/keyboard';
+import {
+  validateBudgetCapField,
+  validateRequiredTextField,
+  validateSkillSlugField,
+} from '../design/statusAndOptimisticHelpers';
 import { formatUsd } from '../lib/utils';
 import type { SettingsSectionId } from './WorkspaceTabBar';
-import { Button, Input, Kbd, Spinner, Switch } from './ui';
+import {
+  Button,
+  CrossfadePanel,
+  DisclosurePanel,
+  EmptyState,
+  FormField,
+  Input,
+  Kbd,
+  Skeleton,
+  Spinner,
+  Switch,
+} from './ui';
 
 const ProvidersView = lazy(() => import('./ProvidersView').then((m) => ({ default: m.ProvidersView })));
 const CostRoutingPanel = lazy(() =>
@@ -124,9 +142,29 @@ const SectionHeading = ({ title, subtitle }: { title: string; subtitle: ReactNod
 );
 
 const PanelFallback = ({ label }: { label: string }) => (
-  <div className="py-10 flex items-center justify-center gap-2 text-[12.5px] text-muted-foreground" aria-busy="true">
-    <Spinner size="xs" />
-    <span>Loading {label}…</span>
+  <div
+    role="status"
+    aria-busy="true"
+    aria-label={`Loading ${label}`}
+    data-testid="settings-panel-skeleton"
+    className="space-y-3 py-1"
+  >
+    <div className="rounded-xl border border-border bg-surface p-5 space-y-3">
+      <div className="flex items-center justify-between gap-3">
+        <Skeleton className="h-4 w-44" />
+        <Skeleton className="h-7 w-24 rounded-lg" />
+      </div>
+      <Skeleton className="h-3.5 w-[78%]" />
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+        <Skeleton className="h-16 rounded-xl" />
+        <Skeleton className="h-16 rounded-xl" />
+      </div>
+    </div>
+    <div className="rounded-xl border border-border bg-surface p-5 space-y-2.5">
+      <Skeleton className="h-4 w-36" />
+      <Skeleton className="h-10 w-full rounded-lg" />
+      <Skeleton className="h-10 w-full rounded-lg" />
+    </div>
   </div>
 );
 
@@ -188,12 +226,21 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
   libraryDocCount, onOpenImportModal, onOpenLibrary, summaries, onAirGapChanged, onProjectWiped,
 }: SettingsWorkspaceViewProps) {
   const [budgetDraft, setBudgetDraft] = useState(budgetUsd != null ? String(budgetUsd) : '');
+  const [budgetError, setBudgetError] = useState<string | null>(null);
   const [savingBudget, setSavingBudget] = useState(false);
   const [skillQuery, setSkillQuery] = useState('');
   const [editingSkill, setEditingSkill] = useState<EditingSkillState | null>(null);
+  const [skillFieldErrors, setSkillFieldErrors] = useState<{
+    title?: string | null;
+    slug?: string | null;
+    promptTemplate?: string | null;
+  }>({});
   const budgetInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => setBudgetDraft(budgetUsd != null ? String(budgetUsd) : ''), [budgetUsd]);
+  useEffect(() => {
+    setBudgetDraft(budgetUsd != null ? String(budgetUsd) : '');
+    setBudgetError(null);
+  }, [budgetUsd]);
 
   const filteredSkills = useMemo(() => filterResearchSkills(skillQuery, skills), [skillQuery, skills]);
   const activeProviderCount = useMemo(() => providers.filter((p) => p.configured || p.builtIn).length, [providers]);
@@ -207,6 +254,7 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
   }, [usage]);
 
   const handleEditSkill = useCallback((skill: ResearchSkill) => {
+    setSkillFieldErrors({});
     setEditingSkill({
       id: skill.builtIn ? undefined : skill.id,
       title: skill.builtIn ? `${skill.title} (Custom)` : skill.title,
@@ -219,19 +267,37 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
 
   const handleSaveBudget = async (e: FormEvent) => {
     e.preventDefault();
+    const check = validateBudgetCapField(budgetDraft);
+    if (!check.valid) {
+      setBudgetError(check.error);
+      budgetInputRef.current?.focus();
+      return;
+    }
+    setBudgetError(null);
     const trimmed = budgetDraft.trim();
     const parsed = trimmed === '' ? null : Number(trimmed);
-    if (parsed !== null && (!Number.isFinite(parsed) || parsed < 0)) return;
     setSavingBudget(true);
     try { await onSetBudget(parsed); } finally { setSavingBudget(false); }
   };
 
   const handleSaveSkillForm = (e: FormEvent) => {
     e.preventDefault();
-    if (!editingSkill || !editingSkill.title.trim() || !editingSkill.promptTemplate.trim()) return;
+    if (!editingSkill) return;
+    const titleRes = validateRequiredTextField(editingSkill.title, 'Skill Name', { minLength: 2 });
+    const slugRes = validateSkillSlugField(editingSkill.slug);
+    const promptRes = validateRequiredTextField(editingSkill.promptTemplate, 'Prompt Template', { minLength: 8 });
+    if (!titleRes.valid || !slugRes.valid || !promptRes.valid) {
+      setSkillFieldErrors({
+        title: titleRes.error,
+        slug: slugRes.error,
+        promptTemplate: promptRes.error,
+      });
+      return;
+    }
+    setSkillFieldErrors({});
     onSaveCustomSkill({
-      id: editingSkill.id, title: editingSkill.title, slug: editingSkill.slug,
-      description: editingSkill.description, promptTemplate: editingSkill.promptTemplate,
+      id: editingSkill.id, title: editingSkill.title.trim(), slug: editingSkill.slug.trim(),
+      description: editingSkill.description.trim(), promptTemplate: editingSkill.promptTemplate.trim(),
       badge: editingSkill.badge || 'Custom', category: 'custom',
     });
     setEditingSkill(null);
@@ -277,33 +343,43 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
         )}
         <nav
           aria-label="Settings sections"
-          className="px-5 sm:px-8 py-1.5 flex items-center gap-1 overflow-x-auto no-scrollbar"
+          role="tablist"
+          className="px-5 sm:px-8 flex items-center gap-1 overflow-x-auto no-scrollbar"
         >
           {SETTINGS_SECTIONS.map((item) => {
             const active = section === item.id;
             return (
-              <Button
+              <button
                 key={item.id}
-                variant="ghost"
-                size="xs"
+                type="button"
+                role="tab"
+                aria-selected={active}
                 aria-current={active ? 'page' : undefined}
                 data-testid={`settings-nav-${item.id}`}
                 onClick={() => onChangeSection(item.id)}
-                className={
+                className={`relative shrink-0 h-9 px-3 inline-flex items-center text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background rounded-t-md ${
                   active
-                    ? 'shrink-0 bg-recessed text-foreground font-medium'
-                    : 'shrink-0 text-muted-foreground hover:text-foreground'
-                }
+                    ? 'text-foreground'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
               >
-                {item.label}
-              </Button>
+                <span>{item.label}</span>
+                {active && (
+                  <motion.span
+                    layoutId="settings-section-underline"
+                    transition={COUNCIL_MOTION.springSnappy}
+                    aria-hidden="true"
+                    className="absolute left-1.5 right-1.5 bottom-0 h-[2px] rounded-full bg-accent"
+                  />
+                )}
+              </button>
             );
           })}
         </nav>
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto">
-        <div className="max-w-4xl mx-auto px-5 sm:px-8 py-7 space-y-6">
+        <CrossfadePanel activeKey={section} className="max-w-4xl mx-auto px-5 sm:px-8 py-7 space-y-6">
           {section === 'providers' ? (
             <div className="space-y-5">
               <SectionHeading
@@ -397,23 +473,28 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                 ))}
               </section>
 
-              <section className={`${SECTION_BOX_CLS} p-5 space-y-3.5`}>
-                <div className="flex items-center gap-2">
-                  <KeyboardGridIcon className="w-4 h-4 text-accent" aria-hidden="true" />
-                  <h2 className="text-[13.5px] font-semibold text-foreground">Keyboard Shortcuts</h2>
-                </div>
+              <DisclosurePanel
+                title="Keyboard Shortcuts"
+                subtitle="Power-user navigation, tab management, and command palette bindings"
+                badge={
+                  <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                    {SETTINGS_SHORTCUTS.length} bindings
+                  </span>
+                }
+                data-testid="preferences-shortcuts-disclosure"
+              >
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {SETTINGS_SHORTCUTS.map((s) => (
                     <div
                       key={s.id}
-                      className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-surface border border-border"
+                      className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-desk/65 border border-border"
                     >
                       <span className="text-[12.5px] text-foreground">{s.label}</span>
                       <Kbd className="shrink-0">{formatShortcutKeys(s.keys)}</Kbd>
                     </div>
                   ))}
                 </div>
-              </section>
+              </DisclosurePanel>
             </div>
           ) : section === 'skills' ? (
             <div className="space-y-5">
@@ -467,7 +548,9 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
 
               {editingSkill && (
                 <form
+                  noValidate
                   onSubmit={handleSaveSkillForm}
+                  data-testid="skills-editor-form"
                   className="rounded-xl border border-accent/50 bg-surface-raised/70 p-5 space-y-3.5"
                 >
                   <div className="flex items-center justify-between">
@@ -477,7 +560,10 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                     <Button
                       variant="ghost"
                       size="icon-xs"
-                      onClick={() => setEditingSkill(null)}
+                      onClick={() => {
+                        setEditingSkill(null);
+                        setSkillFieldErrors({});
+                      }}
                       aria-label="Close skill form"
                     >
                       <X className="w-4 h-4" aria-hidden="true" />
@@ -485,55 +571,119 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <label className="space-y-1 block">
-                      <span className={LABEL_CLS}>Skill Name</span>
-                      <Input
-                        type="text"
-                        required
-                        value={editingSkill.title}
-                        onChange={(e) => setEditingSkill((p) => (p ? { ...p, title: e.target.value } : p))}
-                        placeholder="e.g. Grant Proposal Critique"
-                      />
-                    </label>
-                    <label className="space-y-1 block">
-                      <span className={LABEL_CLS}>Slash Command</span>
-                      <Input
-                        type="text"
-                        value={editingSkill.slug}
-                        onChange={(e) => setEditingSkill((p) => (p ? { ...p, slug: e.target.value } : p))}
-                        placeholder="grant-critique"
-                        className="font-mono text-[12.5px]"
-                      />
-                    </label>
+                    <FormField
+                      label="Skill Name"
+                      htmlFor="skill-title-input"
+                      required
+                      error={skillFieldErrors.title}
+                    >
+                      {(binding) => (
+                        <Input
+                          {...binding}
+                          type="text"
+                          value={editingSkill.title}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setEditingSkill((p) => (p ? { ...p, title: val } : p));
+                            if (skillFieldErrors.title && validateRequiredTextField(val, 'Skill Name', { minLength: 2 }).valid) {
+                              setSkillFieldErrors((prev) => ({ ...prev, title: null }));
+                            }
+                          }}
+                          onBlur={() => {
+                            const res = validateRequiredTextField(editingSkill.title, 'Skill Name', { minLength: 2 });
+                            setSkillFieldErrors((prev) => ({ ...prev, title: res.error }));
+                          }}
+                          placeholder="e.g. Grant Proposal Critique"
+                          className={skillFieldErrors.title ? 'border-signal-error focus-visible:ring-signal-error' : undefined}
+                        />
+                      )}
+                    </FormField>
+
+                    <FormField
+                      label="Slash Command"
+                      htmlFor="skill-slug-input"
+                      hint="Optional lowercase trigger invoked via / in chat"
+                      error={skillFieldErrors.slug}
+                    >
+                      {(binding) => (
+                        <Input
+                          {...binding}
+                          type="text"
+                          value={editingSkill.slug}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setEditingSkill((p) => (p ? { ...p, slug: val } : p));
+                            if (skillFieldErrors.slug && validateSkillSlugField(val).valid) {
+                              setSkillFieldErrors((prev) => ({ ...prev, slug: null }));
+                            }
+                          }}
+                          onBlur={() => {
+                            const res = validateSkillSlugField(editingSkill.slug);
+                            setSkillFieldErrors((prev) => ({ ...prev, slug: res.error }));
+                          }}
+                          placeholder="grant-critique"
+                          className={`font-mono text-[12.5px] ${skillFieldErrors.slug ? 'border-signal-error focus-visible:ring-signal-error' : ''}`}
+                        />
+                      )}
+                    </FormField>
                   </div>
 
-                  <label className="block space-y-1">
-                    <span className={LABEL_CLS}>Short Description</span>
-                    <Input
-                      type="text"
-                      value={editingSkill.description}
-                      onChange={(e) => setEditingSkill((p) => (p ? { ...p, description: e.target.value } : p))}
-                      placeholder="What this workflow produces…"
-                    />
-                  </label>
+                  <FormField label="Short Description" htmlFor="skill-desc-input">
+                    {(binding) => (
+                      <Input
+                        {...binding}
+                        type="text"
+                        value={editingSkill.description}
+                        onChange={(e) => setEditingSkill((p) => (p ? { ...p, description: e.target.value } : p))}
+                        placeholder="What this workflow produces…"
+                      />
+                    )}
+                  </FormField>
 
-                  <label className="block space-y-1">
-                    <span className={LABEL_CLS}>Prompt Template</span>
-                    <textarea
-                      required
-                      rows={4}
-                      value={editingSkill.promptTemplate}
-                      onChange={(e) => setEditingSkill((p) => (p ? { ...p, promptTemplate: e.target.value } : p))}
-                      placeholder="Instructions sent to the research council when invoked…"
-                      className="w-full p-2.5 rounded-lg bg-surface border border-input text-[13px] text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
-                    />
-                  </label>
+                  <FormField
+                    label="Prompt Template"
+                    htmlFor="skill-prompt-input"
+                    required
+                    error={skillFieldErrors.promptTemplate}
+                  >
+                    {(binding) => (
+                      <textarea
+                        {...binding}
+                        rows={4}
+                        value={editingSkill.promptTemplate}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setEditingSkill((p) => (p ? { ...p, promptTemplate: val } : p));
+                          if (skillFieldErrors.promptTemplate && validateRequiredTextField(val, 'Prompt Template', { minLength: 8 }).valid) {
+                            setSkillFieldErrors((prev) => ({ ...prev, promptTemplate: null }));
+                          }
+                        }}
+                        onBlur={() => {
+                          const res = validateRequiredTextField(editingSkill.promptTemplate, 'Prompt Template', { minLength: 8 });
+                          setSkillFieldErrors((prev) => ({ ...prev, promptTemplate: res.error }));
+                        }}
+                        placeholder="Instructions sent to the research council when invoked…"
+                        className={`w-full p-2.5 rounded-lg bg-surface border text-[13px] text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${
+                          skillFieldErrors.promptTemplate
+                            ? 'border-signal-error focus-visible:ring-signal-error'
+                            : 'border-input focus-visible:ring-accent'
+                        }`}
+                      />
+                    )}
+                  </FormField>
 
                   <div className="flex items-center justify-end gap-2">
-                    <Button variant="outline" size="sm" onClick={() => setEditingSkill(null)}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setEditingSkill(null);
+                        setSkillFieldErrors({});
+                      }}
+                    >
                       Cancel
                     </Button>
-                    <Button type="submit" size="sm">
+                    <Button type="submit" size="sm" data-testid="skills-save-btn">
                       Save Skill
                     </Button>
                   </div>
@@ -541,20 +691,30 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
               )}
 
               {filteredSkills.length === 0 ? (
-                <div
+                <EmptyState
+                  bordered
                   data-testid="skills-empty-state"
-                  className={`${SECTION_BOX_CLS} p-8 text-center space-y-2.5`}
-                >
-                  <div className="text-[13.5px] font-medium text-foreground">No matching skills</div>
-                  <p className="text-[12.5px] text-muted-foreground">
-                    No built-in or custom skills match “{skillQuery}”.
-                  </p>
-                  <div className="pt-1">
+                  icon={<Search className="size-5" />}
+                  title="No matching skills"
+                  description={`No built-in or custom research skills match “${skillQuery}”.`}
+                  action={
                     <Button variant="outline" size="sm" onClick={() => setSkillQuery('')}>
                       Clear search
                     </Button>
-                  </div>
-                </div>
+                  }
+                  secondaryAction={
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setSkillFieldErrors({});
+                        setEditingSkill({ title: skillQuery.trim(), slug: '', description: '', promptTemplate: '', badge: 'Custom' });
+                      }}
+                    >
+                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Create custom skill</span>
+                    </Button>
+                  }
+                />
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {filteredSkills.map((skill) => (
@@ -654,37 +814,64 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                 <p className="text-[12.5px] text-muted-foreground">
                   Automatically pause agent runs if estimated session spend reaches your cap. Leave empty for no limit.
                 </p>
-                <form onSubmit={handleSaveBudget} className="flex flex-wrap items-center gap-2 pt-1">
-                  <div className="relative w-40">
-                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[12.5px] font-mono text-muted-foreground z-10 pointer-events-none">
-                      $
-                    </span>
-                    <Input
-                      ref={budgetInputRef}
-                      type="number"
-                      step="0.05"
-                      min="0"
-                      value={budgetDraft}
-                      onChange={(e) => setBudgetDraft(e.target.value)}
-                      placeholder="No cap"
-                      data-testid="settings-budget-input"
-                      className="pl-6 font-mono tabular-nums"
-                    />
-                  </div>
-                  <Button type="submit" size="sm" disabled={savingBudget || !session}>
-                    {savingBudget && <Spinner size="xs" />}
-                    <span>Save cap</span>
-                  </Button>
-                  {budgetUsd != null && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={savingBudget || !session}
-                      onClick={() => { setBudgetDraft(''); void onSetBudget(null); }}
-                    >
-                      Clear cap
-                    </Button>
-                  )}
+                <form noValidate onSubmit={handleSaveBudget} className="space-y-2.5 pt-1">
+                  <FormField
+                    label="Session Limit (USD)"
+                    htmlFor="settings-budget-input"
+                    hint="Leave empty for unlimited session spend."
+                    error={budgetError}
+                  >
+                    {(binding) => (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="relative w-44">
+                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[12.5px] font-mono text-muted-foreground z-10 pointer-events-none">
+                            $
+                          </span>
+                          <Input
+                            {...binding}
+                            ref={budgetInputRef}
+                            type="text"
+                            inputMode="decimal"
+                            value={budgetDraft}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              setBudgetDraft(next);
+                              if (budgetError && validateBudgetCapField(next).valid) {
+                                setBudgetError(null);
+                              }
+                            }}
+                            onBlur={() => {
+                              const res = validateBudgetCapField(budgetDraft);
+                              setBudgetError(res.error);
+                            }}
+                            placeholder="No cap"
+                            data-testid="settings-budget-input"
+                            className={`pl-6 font-mono tabular-nums ${
+                              budgetError ? 'border-signal-error focus-visible:ring-signal-error' : ''
+                            }`}
+                          />
+                        </div>
+                        <Button type="submit" size="sm" disabled={savingBudget || !session || Boolean(budgetError)}>
+                          {savingBudget && <Spinner size="xs" />}
+                          <span>Save cap</span>
+                        </Button>
+                        {budgetUsd != null && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={savingBudget || !session}
+                            onClick={() => {
+                              setBudgetDraft('');
+                              setBudgetError(null);
+                              void onSetBudget(null);
+                            }}
+                          >
+                            Clear cap
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </FormField>
                 </form>
               </section>
 
@@ -704,9 +891,16 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                 </section>
               )}
 
-              <Suspense fallback={<PanelFallback label="Cost & Routing" />}>
-                <CostRoutingPanel models={models} councilId={session?.id} />
-              </Suspense>
+              <DisclosurePanel
+                title="Advanced Cost & Model Routing"
+                subtitle="Configure per-tier fallbacks, budget escalation rules, and model cost caps"
+                defaultOpen
+                data-testid="usage-cost-routing-disclosure"
+              >
+                <Suspense fallback={<PanelFallback label="Cost & Routing" />}>
+                  <CostRoutingPanel models={models} councilId={session?.id} />
+                </Suspense>
+              </DisclosurePanel>
             </div>
           ) : section === 'privacy' ? (
             <div className="space-y-5">
@@ -855,7 +1049,7 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
               </Suspense>
             </div>
           )}
-        </div>
+        </CrossfadePanel>
       </div>
     </div>
   );

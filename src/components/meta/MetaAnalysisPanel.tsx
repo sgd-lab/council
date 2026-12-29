@@ -38,7 +38,7 @@ import {
   type ForestPdfCellClickPayload,
   type InteractiveForestPlotHandle,
 } from './InteractiveForestPlot';
-import { Button, Spinner } from '../ui';
+import { Button, OptionSelect, Spinner } from '../ui';
 
 const METRIC_LABELS: Record<MetaEffectMetric, string> = {
   SMD: "Hedges' g (SMD)",
@@ -665,35 +665,33 @@ export default function MetaAnalysisPanel({
 
         <div className="flex items-center gap-1.5">
           {availableAnalyses.length > 1 && (
-            <select
+            <OptionSelect
+              ariaLabel="Select meta-analysis outcome"
               value={analysisName}
-              onChange={(e) => {
-                setAnalysisName(e.target.value);
-                void loadAnalysis(e.target.value);
+              onChange={(nextName) => {
+                setAnalysisName(nextName);
+                void loadAnalysis(nextName);
               }}
-              aria-label="Select meta-analysis outcome"
-              className="text-xs px-2 py-1 rounded border border-hairline bg-paper text-ink"
-            >
-              {availableAnalyses.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
+              options={availableAnalyses.map((name) => ({ value: name, label: name }))}
+              size="xs"
+              minMenuWidth="w-[220px]"
+              className="max-w-[180px] bg-paper"
+            />
           )}
-          <select
+          <OptionSelect<MetaEffectMetric>
+            testId="meta-metric-select"
+            ariaLabel="Effect size metric"
             value={seedMetric}
-            onChange={(e) => setSeedMetric(e.target.value as MetaEffectMetric)}
-            aria-label="Effect size metric"
-            data-testid="meta-metric-select"
-            className="text-[11px] px-2 py-1 rounded border border-hairline bg-paper text-ink"
-          >
-            {META_EFFECT_METRICS.map((m) => (
-              <option key={m} value={m}>
-                {METRIC_LABELS[m]}
-              </option>
-            ))}
-          </select>
+            onChange={setSeedMetric}
+            options={META_EFFECT_METRICS.map((m) => ({
+              value: m,
+              label: METRIC_LABELS[m],
+              meta: m,
+            }))}
+            size="xs"
+            minMenuWidth="w-[240px]"
+            className="bg-paper"
+          />
           <Button
             variant="outline"
             size="xs"
@@ -963,18 +961,21 @@ export default function MetaAnalysisPanel({
                 data-testid="meta-new-year"
                 className="px-2.5 py-1.5 text-xs font-mono bg-surface border border-hairline rounded text-ink focus:outline-none focus:border-accent"
               />
-              <select
+              <OptionSelect<MetaEffectMetric>
+                testId="meta-new-metric"
+                ariaLabel="New study effect size metric"
                 value={newMetric}
-                onChange={(e) => setNewMetric(e.target.value as MetaEffectMetric)}
-                data-testid="meta-new-metric"
-                className="px-2 py-1.5 text-xs bg-surface border border-hairline rounded text-ink"
-              >
-                {META_EFFECT_METRICS.map((m) => (
-                  <option key={m} value={m}>
-                    {METRIC_LABELS[m]}
-                  </option>
-                ))}
-              </select>
+                onChange={setNewMetric}
+                options={META_EFFECT_METRICS.map((m) => ({
+                  value: m,
+                  label: METRIC_LABELS[m],
+                  meta: m,
+                }))}
+                size="xs"
+                fullWidth
+                minMenuWidth="w-[240px]"
+                className="bg-surface"
+              />
             </div>
             <RawInputsEditor metric={newMetric} raw={newRaw} onChange={setNewRaw} />
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -1152,17 +1153,20 @@ export default function MetaAnalysisPanel({
                                 placeholder="Year"
                                 className="px-2 py-1 text-xs font-mono bg-surface border border-hairline rounded text-ink"
                               />
-                              <select
+                              <OptionSelect<MetaEffectMetric>
+                                ariaLabel="Edit study effect size metric"
                                 value={editMetric}
-                                onChange={(e) => setEditMetric(e.target.value as MetaEffectMetric)}
-                                className="px-2 py-1 text-xs bg-surface border border-hairline rounded text-ink"
-                              >
-                                {META_EFFECT_METRICS.map((m) => (
-                                  <option key={m} value={m}>
-                                    {METRIC_LABELS[m]}
-                                  </option>
-                                ))}
-                              </select>
+                                onChange={setEditMetric}
+                                options={META_EFFECT_METRICS.map((m) => ({
+                                  value: m,
+                                  label: METRIC_LABELS[m],
+                                  meta: m,
+                                }))}
+                                size="xs"
+                                fullWidth
+                                minMenuWidth="w-[240px]"
+                                className="bg-surface"
+                              />
                             </div>
                             <RawInputsEditor
                               metric={editMetric}

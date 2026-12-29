@@ -35,13 +35,26 @@ import { resolveComposerReasoningState } from '../council/reasoningSupport';
 import { VAULT_ACCEPT_ATTRIBUTE } from '../council/ragCore';
 import { COUNCIL_MOTION } from '../design/motion';
 import { formatUsd } from '../lib/utils';
-import { Button, OptionSelect, Spinner, type SelectOption } from './ui';
+import {
+  Badge,
+  Button,
+  CursorGlowSurface,
+  EdgeFadeRow,
+  InteractiveSurfaceCard,
+  OptionSelect,
+  ScrollReveal,
+  Spinner,
+  StaggerGroup,
+  StaggerItem,
+  type SelectOption,
+} from './ui';
 import { ModelPicker } from './ui/ModelPicker';
 import {
   detectSmartIdentifier, findActiveAtMention, formatDocBadge, InlineLibraryScopePopover,
   loadComposerDraft, matchesDocumentQuery, saveComposerDraft,
 } from './InlineLibraryScopePopover';
 import { validatePromptSize, validateUploadBatch } from './chat/longChatHelpers';
+import { requestPastePreview } from './pastePreviewEvents';
 import { OnboardingChecklistCard } from './OnboardingChecklistCard';
 import { generatePersonalizedComposerPrompts } from '../council/personalizedSuggestions';
 import {
@@ -83,6 +96,8 @@ export interface HomeLaunchpadViewProps {
   hasProviderConfigured?: boolean;
   onOpenAudit?: () => void;
   onOpenNoveltyCheck?: () => void;
+  onCreateBlankDocument?: () => void;
+  onOpenImportManuscript?: () => void;
 }
 
 export type SearchScopeMode = 'local_library' | 'scholarly' | 'scholarly_web';
@@ -292,6 +307,7 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
     onOpenModelSettings, scopedDocIds, onScopedDocIdsChange, vaultUploading = false, submitting,
     onLaunchPrompt, onSelectSession, onUploadFiles, onOpenLibrary, onOpenImportModal, onStartNewResearch,
     onOpenDocument, onQuickImportIdentifier, hasProviderConfigured, onOpenAudit, onOpenNoveltyCheck,
+    onCreateBlankDocument, onOpenImportManuscript,
   } = props;
 
   const [prompt, setPrompt] = useState<string>(() => loadComposerDraft('home'));
@@ -545,14 +561,7 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
         return;
       }
       setPasteError(check.errors.length > 0 ? check.errors.join(' · ') : null);
-      setPastingUploadLabel(
-        check.validFiles.length === 1
-          ? `Uploading pasted file (${check.validFiles[0].name})…`
-          : `Uploading ${check.validFiles.length} pasted files…`,
-      );
-      void onUploadFiles(check.validFiles)
-        .catch((err) => setPasteError(err instanceof Error ? err.message : 'Unable to upload pasted file.'))
-        .finally(() => setPastingUploadLabel(null));
+      requestPastePreview(check.validFiles, 'Home Launchpad');
       return;
     }
     const pastedText = e.clipboardData?.getData('text/plain') ?? '';
@@ -654,42 +663,50 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
       onDragOver={handleDrag('over')}
       onDragLeave={handleDrag('leave')}
       onDrop={handleDrag('drop')}
-      className="flex-1 min-h-0 overflow-y-auto bg-surface relative"
+      className="flex-1 min-h-0 overflow-y-auto bg-background relative"
     >
-      <AnimatePresence>
-        {isDraggingFiles && (
-          <motion.div
-            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.14 }}
-            data-testid="home-drop-overlay"
-            className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center bg-surface/80 backdrop-blur-[2px]"
-          >
-            <div className="rounded-xl border-2 border-dashed border-accent bg-surface px-8 py-6 shadow-[var(--shadow-popover)] text-center space-y-2 max-w-sm">
-              <div className="w-10 h-10 rounded-full bg-accent-tint text-accent flex items-center justify-center mx-auto">
-                <Upload className="w-5 h-5" aria-hidden="true" />
+      <CursorGlowSurface
+        variant="smoke"
+        grain
+        dotGrid
+        cursorGlow
+        glowRadiusPx={580}
+        className="min-h-full w-full"
+      >
+        <AnimatePresence>
+          {isDraggingFiles && (
+            <motion.div
+              initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.14 }}
+              data-testid="home-drop-overlay"
+              className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center surface-scrim"
+            >
+              <div className="rounded-2xl border-2 border-dashed border-accent surface-glass-strong px-8 py-6 text-center space-y-2 max-w-sm">
+                <div className="w-10 h-10 rounded-full bg-accent-tint text-accent flex items-center justify-center mx-auto">
+                  <Upload className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <div className="text-[14px] font-semibold text-foreground">Drop files to upload &amp; scope to this chat</div>
+                <p className="text-[12px] text-muted-foreground">PDF, DOCX, XLSX, CSV, or Markdown indexed to Library immediately</p>
               </div>
-              <div className="text-[14px] font-semibold text-foreground">Drop files to upload &amp; scope to this chat</div>
-              <p className="text-[12px] text-muted-foreground">PDF, DOCX, XLSX, CSV, or Markdown indexed to Library immediately</p>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <input
+          ref={fileInputRef} type="file" multiple accept={VAULT_ACCEPT_ATTRIBUTE} className="hidden"
+          onChange={(e) => {
+            const files = e.target.files ? Array.from(e.target.files) : [];
+            e.target.value = '';
+            if (files.length > 0) void onUploadFiles(files);
+          }}
+        />
+
+        <div className="max-w-3xl mx-auto w-full px-4 sm:px-8 py-10 sm:py-14 space-y-8">
+          <section className="space-y-4">
+            <div className="text-center space-y-1.5">
+              <h1 className="font-editorial text-[26px] sm:text-[34px] font-medium tracking-[-0.028em] text-foreground leading-tight">
+                What are we investigating?
+              </h1>
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <input
-        ref={fileInputRef} type="file" multiple accept={VAULT_ACCEPT_ATTRIBUTE} className="hidden"
-        onChange={(e) => {
-          const files = e.target.files ? Array.from(e.target.files) : [];
-          e.target.value = '';
-          if (files.length > 0) void onUploadFiles(files);
-        }}
-      />
-
-      <div className="max-w-3xl mx-auto px-5 sm:px-8 py-10 sm:py-14 space-y-8">
-        <section className="space-y-4">
-          <div className="text-center">
-            <h1 className="font-editorial text-[26px] sm:text-[32px] font-medium tracking-[-0.025em] text-foreground leading-tight">
-              What are we investigating?
-            </h1>
-          </div>
 
           <div className="relative space-y-2">
             {pasteError && <div role="alert" className="text-[12px] text-signal-error px-1">{pasteError}</div>}
@@ -818,10 +835,13 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
             <form
               onSubmit={handleSubmit}
               onPaste={handleComposerPaste}
-              className="rounded-xl bg-surface-raised/60 border border-border-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-inset focus-within:ring-accent/20 transition-[border-color,box-shadow]"
+              className="rounded-2xl surface-glass focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/25 focus-within:ring-offset-2 focus-within:ring-offset-background transition-[border-color,box-shadow]"
             >
               {scopedDocIds.length > 0 && (
-                <div data-testid="home-scoped-docs-strip" className="px-3 pt-2.5 pb-0.5 flex flex-wrap items-center gap-1.5">
+                <EdgeFadeRow
+                  data-testid="home-scoped-docs-strip"
+                  className="px-3 pt-2.5 pb-0.5 flex items-center gap-1.5"
+                >
                   {visibleScopedIds.map((docId) => {
                     const doc = docsById.get(docId);
                     const label = doc ? doc.title || doc.filename : 'Library doc';
@@ -871,12 +891,12 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
                       variant="ghost"
                       size="micro"
                       onClick={() => onScopedDocIdsChange([])}
-                      className="text-muted-foreground hover:text-signal-error"
+                      className="text-muted-foreground hover:text-signal-error shrink-0"
                     >
                       Clear
                     </Button>
                   )}
-                </div>
+                </EdgeFadeRow>
               )}
 
               <div className="flex items-start gap-2 px-3 pt-3 pb-1.5">
@@ -964,8 +984,8 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
                 />
               </div>
 
-              <div className="px-3 pb-2.5 pt-1.5 border-t border-border/70 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <div className="px-3.5 pb-3 pt-2 border-t border-border/70 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
                   <ModelPicker
                     id="home-model-select"
                     ariaLabel="Research model"
@@ -975,14 +995,25 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
                     direction="down"
                     onChange={onChangeModel}
                     onManageModels={onOpenModelSettings}
-                    thinkingLevel={reasoningState.effectiveValue as ThinkingLevelOption}
-                    thinkingLevels={thinkingOptions.map((o) => ({
-                      value: o.value,
-                      label: o.label,
-                      description: o.description,
-                    }))}
-                    onThinkingLevelChange={onChangeThinking}
                   />
+
+                  {reasoningState.visible && reasoningState.interactive ? (
+                    <OptionSelect
+                      id="home-thinking-select" ariaLabel="Thinking level" prefix="Think:"
+                      value={reasoningState.effectiveValue as ThinkingLevelOption} options={thinkingOptions}
+                      direction="down" minMenuWidth="w-56" onChange={onChangeThinking}
+                    />
+                  ) : reasoningState.mode === 'fixed' && reasoningState.badgeLabel ? (
+                    <Badge
+                      variant="default"
+                      dot
+                      data-testid="home-fixed-thinking-badge"
+                      title="This model uses fixed internal reasoning that cannot be overridden"
+                      className="font-mono"
+                    >
+                      {reasoningState.badgeLabel}
+                    </Badge>
+                  ) : null}
 
                   <OptionSelect
                     id="home-routing-preset-select"
@@ -1001,24 +1032,22 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
 
                 <div className="flex items-center gap-1.5 ml-auto shrink-0">
                   {costEstimateLoading ? (
-                    <span
+                    <Badge
+                      variant="default"
                       data-testid="home-cost-estimate-loading"
-                      className="font-mono text-[10.5px] tabular-nums text-muted-foreground select-none px-1.5 py-0.5 rounded border border-border bg-surface hidden sm:inline"
+                      className="font-mono text-[10.5px] hidden sm:inline-flex"
                     >
                       Est. …
-                    </span>
+                    </Badge>
                   ) : costEstimate ? (
-                    <span
+                    <Badge
+                      variant={costEstimate.exceedsCap ? 'error' : 'default'}
                       data-testid="home-cost-estimate-pill"
                       title={`Estimated ${costEstimate.estimatedInputTokens.toLocaleString()} in / ${costEstimate.estimatedOutputTokens.toLocaleString()} out tokens · ~${costEstimate.estimatedDurationSec.low}–${costEstimate.estimatedDurationSec.high}s · ${costEstimate.disclaimer}`}
-                      className={`font-mono text-[10.5px] tabular-nums select-none px-2 py-0.5 rounded border hidden sm:inline ${
-                        costEstimate.exceedsCap
-                          ? 'border-error-border bg-error-tint text-signal-error'
-                          : 'border-border bg-surface text-muted-foreground'
-                      }`}
+                      className="font-mono text-[10.5px] hidden sm:inline-flex"
                     >
                       ~{formatUsd(costEstimate.lowUsd)}–{formatUsd(costEstimate.highUsd)}
-                    </span>
+                    </Badge>
                   ) : null}
 
                   {promptWordCount >= 20 && (
@@ -1059,6 +1088,7 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
                   <Button
                     type="submit"
                     size="icon-sm"
+                    guidedFocus={Boolean(prompt.trim() && !submitting)}
                     disabled={submitting || !prompt.trim()}
                     data-testid="home-prompt-submit"
                     aria-label="Start research"
@@ -1102,108 +1132,158 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
             </form>
           </div>
 
-          <div className="space-y-2" data-testid="home-personalized-prompts">
-            <div className="flex flex-wrap items-center justify-center gap-1.5">
-              {personalizedComposer.suggestions.map((item) => (
-                <Button
-                  key={item.id}
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  data-testid="home-prompt-suggestion-chip"
-                  onClick={() => {
-                    setPrompt(item.prompt);
-                    window.requestAnimationFrame(() => textareaRef.current?.focus());
-                  }}
-                  title={item.prompt}
-                  className="font-normal text-muted-foreground hover:text-foreground max-w-[260px]"
-                >
-                  <span className="truncate">{item.label}</span>
-                </Button>
-              ))}
-              <ResearchTopicPrefsPopover
-                preferences={topicPrefs}
-                onUpdatePreferences={updateTopicPrefs}
-                testIdPrefix="home-topic-prefs"
-                align="right"
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-micro"
-                onClick={() => setPromptSuggestionSeed((s) => s + 1)}
-                aria-label="Refresh prompt suggestions"
-                title="Refresh prompt suggestions"
-                data-testid="home-refresh-prompts-btn"
-                className="text-muted-foreground hover:text-foreground"
+            {(onCreateBlankDocument || onOpenImportManuscript) && (
+              <div
+                data-testid="home-direct-authoring-bar"
+                className="flex flex-wrap items-center justify-center gap-2 pt-1"
               >
-                <RotateCw className="size-3" aria-hidden="true" />
-              </Button>
-            </div>
-          </div>
-        </section>
-
-        {onOpenNoveltyCheck && (
-          <section
-            data-testid="home-novelty-quick-action"
-            className="rounded-xl border border-border bg-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:border-accent/40 transition-colors"
-          >
-            <div className="flex items-start gap-3 min-w-0 flex-1">
-              <div className="size-8 rounded-lg bg-accent-tint text-accent flex items-center justify-center shrink-0 mt-0.5">
-                <TelescopeIcon className="size-4" aria-hidden="true" />
+                <span className="text-[11.5px] text-muted-foreground mr-0.5">
+                  Or start writing directly:
+                </span>
+                {onCreateBlankDocument && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    data-testid="home-new-document-btn"
+                    onClick={onCreateBlankDocument}
+                    className="gap-1.5"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+                    <span>New Document</span>
+                  </Button>
+                )}
+                {onOpenImportManuscript && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    data-testid="home-import-manuscript-btn"
+                    onClick={onOpenImportManuscript}
+                    className="gap-1.5"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-muted-foreground" aria-hidden="true" />
+                    <span>Import Manuscript</span>
+                  </Button>
+                )}
               </div>
-              <div className="min-w-0 space-y-0.5">
-                <div className="text-[13px] font-medium text-foreground leading-snug">
-                  Has my idea already been done?
+            )}
+
+            <div className="space-y-2" data-testid="home-personalized-prompts">
+              <EdgeFadeRow className="flex items-center sm:flex-wrap sm:justify-center gap-1.5 py-0.5">
+                {personalizedComposer.suggestions.map((item) => (
+                  <Button
+                    key={item.id}
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    data-testid="home-prompt-suggestion-chip"
+                    onClick={() => {
+                      setPrompt(item.prompt);
+                      window.requestAnimationFrame(() => textareaRef.current?.focus());
+                    }}
+                    title={item.prompt}
+                    className="font-normal text-muted-foreground hover:text-foreground max-w-[260px] shrink-0"
+                  >
+                    <span className="truncate">{item.label}</span>
+                  </Button>
+                ))}
+                <ResearchTopicPrefsPopover
+                  preferences={topicPrefs}
+                  onUpdatePreferences={updateTopicPrefs}
+                  testIdPrefix="home-topic-prefs"
+                  align="right"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-micro"
+                  onClick={() => setPromptSuggestionSeed((s) => s + 1)}
+                  aria-label="Refresh prompt suggestions"
+                  title="Refresh prompt suggestions"
+                  data-testid="home-refresh-prompts-btn"
+                  className="text-muted-foreground hover:text-foreground shrink-0"
+                >
+                  <RotateCw className="size-3" aria-hidden="true" />
+                </Button>
+              </EdgeFadeRow>
+            </div>
+          </section>
+
+          {onOpenNoveltyCheck && (
+            <ScrollReveal>
+              <InteractiveSurfaceCard
+                surface="riddle-glass"
+                spotlight
+                data-testid="home-novelty-quick-action"
+                className="px-4 py-3.5"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    <div className="size-8 rounded-lg bg-accent-tint text-accent flex items-center justify-center shrink-0 mt-0.5 border border-accent/15">
+                      <TelescopeIcon className="size-4" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-[13px] font-medium text-foreground leading-snug">
+                        Has my idea already been done?
+                      </div>
+                      <p className="text-[12px] text-muted-foreground leading-snug">
+                        Check 5-facet overlap against your local Library and scholarly citation graphs with verbatim quotes.
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={onOpenNoveltyCheck}
+                    data-testid="home-open-novelty-btn"
+                    className="whitespace-nowrap shrink-0 self-start sm:self-center ml-11 sm:ml-0"
+                  >
+                    <span>Open Novelty Grid</span>
+                    <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                  </Button>
                 </div>
-                <p className="text-[12px] text-muted-foreground leading-snug">
-                  Check 5-facet overlap against your local Library and scholarly citation graphs with verbatim quotes.
-                </p>
-              </div>
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={onOpenNoveltyCheck}
-              data-testid="home-open-novelty-btn"
-              className="whitespace-nowrap shrink-0"
-            >
-              <span>Open Novelty Grid</span>
-              <ArrowUpRight className="size-3.5" aria-hidden="true" />
-            </Button>
-          </section>
-        )}
+              </InteractiveSurfaceCard>
+            </ScrollReveal>
+          )}
 
-        <OnboardingChecklistCard
-          hasProvider={Boolean(hasProviderConfigured)}
-          docCount={documents.length}
-          sessionCount={summaries.length}
-          hasAuditedClaim={summaries.some((s) => (s.verifiedCitations ?? 0) > 0 || (s.totalCitations ?? 0) > 0)}
-          onOpenProviders={onOpenModelSettings}
-          onOpenImport={onOpenImportModal}
-          onStartResearch={onStartNewResearch}
-          onOpenAudit={onOpenAudit ?? onStartNewResearch}
-        />
+          <ScrollReveal delaySec={0.04}>
+            <OnboardingChecklistCard
+              hasProvider={Boolean(hasProviderConfigured)}
+              docCount={documents.length}
+              sessionCount={summaries.length}
+              hasAuditedClaim={summaries.some((s) => (s.verifiedCitations ?? 0) > 0 || (s.totalCitations ?? 0) > 0)}
+              onOpenProviders={onOpenModelSettings}
+              onOpenImport={onOpenImportModal}
+              onStartResearch={onStartNewResearch}
+              onOpenAudit={onOpenAudit ?? onStartNewResearch}
+            />
+          </ScrollReveal>
 
-        {recentSummaries.length > 0 && (
-          <section className="space-y-2">
-            <div className="flex items-center justify-between px-0.5">
-              <h2 className="text-xs font-medium text-muted-foreground">
-                Recent sessions
-              </h2>
-              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                {recentSummaries.length} of {summaries.length}
-              </span>
-            </div>
-            <div className="rounded-xl border border-border bg-surface divide-y divide-border overflow-hidden">
-              {recentSummaries.map((item) => (
-                <RecentSessionRow key={item.id} item={item} onSelect={onSelectSession} />
-              ))}
-            </div>
-          </section>
-        )}
-      </div>
+          {recentSummaries.length > 0 && (
+            <ScrollReveal delaySec={0.08}>
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between px-0.5">
+                  <h2 className="text-xs font-medium text-muted-foreground">
+                    Recent sessions
+                  </h2>
+                  <Badge variant="count">
+                    {recentSummaries.length} / {summaries.length}
+                  </Badge>
+                </div>
+                <StaggerGroup className="rounded-xl surface-glass divide-y divide-border/80 overflow-hidden">
+                  {recentSummaries.map((item, idx) => (
+                    <StaggerItem key={item.id} index={idx}>
+                      <RecentSessionRow item={item} onSelect={onSelectSession} />
+                    </StaggerItem>
+                  ))}
+                </StaggerGroup>
+              </section>
+            </ScrollReveal>
+          )}
+        </div>
+      </CursorGlowSurface>
     </div>
   );
 });

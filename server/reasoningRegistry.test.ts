@@ -168,7 +168,24 @@ test('resolveReasoningSupport obeys 4-step cascade, day-0 overlay, and offline s
       modelId: 'gemini-4-hydrogen',
     });
     assert.equal(hydrogen.mode, 'effort');
-    assert.deepEqual(hydrogen.levels, ['minimal', 'low', 'medium', 'high', 'xhigh']);
+    assert.deepEqual(hydrogen.levels, ['low', 'medium', 'high', 'xhigh']);
+    assert.equal(hydrogen.default, 'high');
+
+    const carbon = resolveReasoningSupport({
+      providerId: 'gemini',
+      modelId: 'gemini-4-carbon',
+    });
+    assert.equal(carbon.mode, 'effort');
+    assert.deepEqual(carbon.levels, ['low', 'medium', 'high']);
+    assert.equal(carbon.default, 'medium');
+
+    const argon = resolveReasoningSupport({
+      providerId: 'gemini',
+      modelId: 'gemini-4-argon',
+    });
+    assert.equal(argon.mode, 'effort');
+    assert.deepEqual(argon.levels, ['low', 'medium', 'high']);
+    assert.equal(argon.default, 'medium');
 
     const savant = resolveReasoningSupport({
       providerId: 'subq',

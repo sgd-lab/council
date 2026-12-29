@@ -15,7 +15,8 @@
     "arrive": 0.2,
     "exit": 0.14,
     "snap": 0.22,
-    "squash": 0.24
+    "squash": 0.24,
+    "crossfade": 0.15
   },
   "springs": {
     "tabUnderline": { "type": "spring", "stiffness": 520, "damping": 38, "mass": 0.7 },
@@ -25,6 +26,10 @@
   "stagger": {
     "stepSec": 0.022,
     "maxSec": 0.13
+  },
+  "staggerCard": {
+    "stepSec": 0.05,
+    "maxSec": 0.4
   },
   "squash": {
     "scaleX": [1, 1.07, 0.97, 1],

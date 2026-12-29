@@ -27,19 +27,36 @@ import {
   Redo2,
   Rows2,
   Search,
+  Superscript,
   Table2,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
 import { BrainResearchIcon, BridgeIcon, MathFunctionIcon } from './icons';
-import type { CitationCheck, CitationVerdict, CopilotActionKind, EvidenceRecord } from '../council/types';
+import type { CitationCheck, CitationVerdict, CopilotActionKind, CslStyleId, EvidenceRecord } from '../council/types';
 import { extractCitationOrdinal, extractSourceLabel, markdownToTiptapHtml, tiptapJsonToMarkdown, type TiptapNodeJSON } from '../council/markdownBridge';
-import { councilClient, type LibraryHit } from '../council/client';
+import {
+  allocateNextFootnoteId,
+  allocateNextObjectLabel,
+  buildScholarlyRegistry,
+  composeMarkdownWithFootnotes,
+  removeFootnoteFromMarkdown,
+  splitFootnoteDefinitions,
+  upsertFootnoteDefinitionInMarkdown,
+} from '../council/scholarlyNodes';
+import { councilClient, type LibraryDocument, type LibraryHit } from '../council/client';
+import { detectAtCiteTrigger, rankCiteCandidates, type CiteCandidate } from '../council/liveBibliography';
 import { isSafeExternalUrl } from '../council/protocol';
 import { openExternalUrlInNewTab } from '../council/referenceVisibility';
 import { COUNCIL_MOTION } from '../design/motion';
 import { EvidenceCitationExtension, EvidenceRegistryContext } from './EvidenceCitationExtension';
+import {
+  CrossRefExtension,
+  FootnoteRefExtension,
+  ScholarlyRegistryContext,
+} from './editor/ScholarlyNodesExtension';
+import { StudioFootnoteTray } from './studio/StudioFootnoteTray';
 import { CouncilFigureExtension, CouncilVisualExtension } from './ReportVisualExtensions';
 import { ReportBlockMath, ReportCalloutBlockquote, ReportInlineMath } from './ReportMathExtension';
 import { ReportHeadingExtension } from './ReportHeadingExtension';
@@ -104,6 +121,9 @@ interface RichReportEditorProps {
   revision: number;
   markdown: string;
   evidence: EvidenceRecord[];
+  cslStyle?: CslStyleId;
+  libraryDocuments?: LibraryDocument[];
+  onLinkLibraryDoc?: (docId: string) => Promise<EvidenceRecord | null>;
   verdictMap: Map<string, CitationVerdict>;
   citationMap: Map<string, CitationCheck>;
   activeEvidenceId: string | null;
@@ -122,7 +142,7 @@ interface RichReportEditorProps {
 }
 
 type IconComp = ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
-type SlashCommandId = 'cite' | 'matrix' | 'figure' | 'equation' | 'callout';
+type SlashCommandId = 'cite' | 'footnote' | 'table-caption' | 'figure-caption' | 'matrix' | 'figure' | 'equation' | 'callout';
 
 interface EvidenceEntry {
   ev: EvidenceRecord;
@@ -150,6 +170,9 @@ const COPILOT_ACTIONS: ReadonlyArray<{ id: CopilotActionKind; label: string }> =
 
 const SLASH_COMMANDS: ReadonlyArray<{ id: SlashCommandId; command: string; label: string; desc: string; Icon: IconComp }> = [
   { id: 'cite', command: '/cite', label: 'Cite Source', desc: 'Fuzzy search session evidence, DOI, or Global Library', Icon: BookMarked },
+  { id: 'footnote', command: '/footnote', label: 'Insert Footnote', desc: 'Insert superscript footnote synced to bottom footnote tray', Icon: Superscript },
+  { id: 'table-caption', command: '/table-caption', label: 'Captioned Table', desc: 'Insert table with auto-numbered caption anchor {#tbl:...}', Icon: Table2 },
+  { id: 'figure-caption', command: '/figure-caption', label: 'Captioned Figure', desc: 'Insert figure block with auto-numbered caption anchor {#fig:...}', Icon: BarChart3 },
   { id: 'matrix', command: '/matrix', label: 'Extraction Matrix', desc: 'Insert structured Extraction Matrix table', Icon: Table2 },
   { id: 'figure', command: '/figure', label: 'Data-Bound Figure', desc: 'Insert ECharts publication chart template', Icon: BarChart3 },
   { id: 'equation', command: '/equation', label: 'KaTeX Equation', desc: 'Insert display mathematical formula block', Icon: MathFunctionIcon },
@@ -221,7 +244,7 @@ const PROSE_SCALE_CLASSES: Record<'compact' | 'standard' | 'large', string> = {
   large: 'text-[17px] leading-[1.82]',
 };
 
-const HIDDEN_BUBBLE_NODES = ['codeBlock', 'evidenceCitation', 'reportBlockMath', 'reportInlineMath', 'councilVisual', 'councilFigure'] as const;
+const HIDDEN_BUBBLE_NODES = ['codeBlock', 'evidenceCitation', 'footnoteRef', 'crossRef', 'reportBlockMath', 'reportInlineMath', 'councilVisual', 'councilFigure'] as const;
 
 function findNearestPrecedingHeading(
   doc: { nodesBetween: (from: number, to: number, f: (node: { type: { name: string }; attrs?: Record<string, unknown>; textContent: string }) => boolean | void) => void },
@@ -308,13 +331,19 @@ const SlashLibraryHitRow = memo(function SlashLibraryHitRow({ hit, onSelect }: {
 });
 
 export const RichReportEditor = memo(function RichReportEditor({
-  sessionId, revision, markdown, evidence, verdictMap, citationMap, activeEvidenceId,
+  sessionId, revision, markdown, evidence, cslStyle = 'apa', libraryDocuments, onLinkLibraryDoc, verdictMap, citationMap, activeEvidenceId,
   fontStyle, textScale, hideToolbar = false, hideInlineCitations = false, scopedDocIds, onChangeMarkdown,
   onInspectEvidence, onOpenLibraryPassage, onSaveShortcut, onRequestInsertMatrix, onAskChatWithExcerpt, editorContainerRef,
 }: RichReportEditorProps) {
   const [showCitePicker, setShowCitePicker] = useState(false);
   const [citePickerQuery, setCitePickerQuery] = useState('');
   const [citePopoverPos, setCitePopoverPos] = useState<{ left: number; top: number; width: number; flipAbove: boolean } | null>(null);
+  const [cachedLibraryDocs, setCachedLibraryDocs] = useState<LibraryDocument[]>([]);
+  const [linkingCandidateKey, setLinkingCandidateKey] = useState<string | null>(null);
+  const [atCiteError, setAtCiteError] = useState<string | null>(null);
+  const [atCiteMenu, setAtCiteMenu] = useState<{
+    open: boolean; top: number; left: number; query: string; rangeFrom: number; rangeTo: number; selectedIndex: number;
+  }>({ open: false, top: 0, left: 0, query: '', rangeFrom: 0, rangeTo: 0, selectedIndex: 0 });
   const [bubbleState, setBubbleState] = useState<{
     visible: boolean; top: number; left: number; flipBelow: boolean; from: number; to: number; selectedText: string; sectionHeading?: string;
   }>({ visible: false, top: 0, left: 0, flipBelow: false, from: 0, to: 0, selectedText: '' });
@@ -331,6 +360,38 @@ export const RichReportEditor = memo(function RichReportEditor({
   const [citeSearch, setCiteSearch] = useState('');
   const [libraryHits, setLibraryHits] = useState<LibraryHit[]>([]);
   const [searchingLibrary, setSearchingLibrary] = useState(false);
+
+  const resolvedLibraryDocs = libraryDocuments ?? cachedLibraryDocs;
+  const atCiteCandidates = useMemo(
+    () => rankCiteCandidates(atCiteMenu.query, evidence, resolvedLibraryDocs, cslStyle, 14),
+    [atCiteMenu.query, evidence, resolvedLibraryDocs, cslStyle],
+  );
+  const toolbarCiteCandidates = useMemo(
+    () => rankCiteCandidates(citePickerQuery, evidence, resolvedLibraryDocs, cslStyle, 24),
+    [citePickerQuery, evidence, resolvedLibraryDocs, cslStyle],
+  );
+  const atCiteMenuRef = useRef(atCiteMenu);
+  atCiteMenuRef.current = atCiteMenu;
+  const atCiteCandidatesRef = useRef(atCiteCandidates);
+  atCiteCandidatesRef.current = atCiteCandidates;
+  const selectAtCiteCandidateRef = useRef<(candidate: CiteCandidate) => void>(() => {});
+
+  useEffect(() => {
+    if (libraryDocuments !== undefined) return;
+    if (!atCiteMenu.open && !showCitePicker) return;
+    const controller = new AbortController();
+    councilClient
+      .getLibrary()
+      .then((snap) => {
+        if (!controller.signal.aborted && Array.isArray(snap?.documents)) {
+          setCachedLibraryDocs(snap.documents);
+        }
+      })
+      .catch(() => {
+        // Non-fatal: session evidence remains searchable
+      });
+    return () => controller.abort();
+  }, [libraryDocuments, atCiteMenu.open, showCitePicker]);
 
   // Feature 3: Same Word, Different Meaning — tracked terms + live drift popover state
   const [trackedTerms, setTrackedTerms] = useState<TrackedTermWithSources[]>([]);
@@ -365,7 +426,20 @@ export const RichReportEditor = memo(function RichReportEditor({
   }>({ alteredQuotes: [], borrowedSpans: [] });
   const quoteGuardFirstScanForSessionRef = useRef<string | null>(null);
 
+  const initialSplit = useMemo(() => splitFootnoteDefinitions(markdown), [markdown]);
+  const scholarlyRegistry = useMemo(() => buildScholarlyRegistry(markdown), [markdown]);
+  const footnoteDefsRef = useRef<Map<string, string>>(initialSplit.definitions);
+  footnoteDefsRef.current = initialSplit.definitions;
+  const markdownRef = useRef<string>(markdown);
+  markdownRef.current = markdown;
+
+  const [activeFootnoteId, setActiveFootnoteId] = useState<string | null>(null);
+  const [footnoteFocusSeq, setFootnoteFocusSeq] = useState(0);
+  const [showXrefPopover, setShowXrefPopover] = useState(false);
+  const xrefPopoverRef = useRef<HTMLDivElement>(null);
+
   const lastEmittedMarkdownRef = useRef<string>(markdown);
+  const lastEmittedBodyRef = useRef<string>(initialSplit.bodyMarkdown);
   const baselineSerializedRef = useRef<string | null>(null);
   const lastSyncKeyRef = useRef<string>(`${sessionId}:${revision}`);
   const pendingEmitTimerRef = useRef<number | null>(null);
@@ -383,6 +457,7 @@ export const RichReportEditor = memo(function RichReportEditor({
     setCopilotBusyAction(null);
     setCopilotDiff(null);
     setCopilotError(null);
+    setShowXrefPopover(false);
     return () => {
       copilotSeqRef.current += 1;
     };
@@ -390,6 +465,24 @@ export const RichReportEditor = memo(function RichReportEditor({
   slashRangeRef.current = { from: slashMenu.rangeFrom, to: slashMenu.rangeTo };
   onChangeRef.current = onChangeMarkdown;
   onSaveRef.current = onSaveShortcut;
+
+  useEffect(() => {
+    if (!showXrefPopover) return;
+    const onDown = (e: MouseEvent) => {
+      if (xrefPopoverRef.current && !xrefPopoverRef.current.contains(e.target as Node)) {
+        setShowXrefPopover(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowXrefPopover(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [showXrefPopover]);
 
   const flushPendingMarkdownEmit = useCallback((ed?: Editor | null) => {
     if (pendingEmitTimerRef.current !== null) {
@@ -399,12 +492,14 @@ export const RichReportEditor = memo(function RichReportEditor({
     const target = ed ?? pendingEditorRef.current;
     pendingEditorRef.current = null;
     if (!target || target.isDestroyed) return;
-    const serialized = tiptapJsonToMarkdown(target.getJSON() as TiptapNodeJSON);
-    if (serialized !== baselineSerializedRef.current) {
+    const serializedBody = tiptapJsonToMarkdown(target.getJSON() as TiptapNodeJSON);
+    if (serializedBody !== baselineSerializedRef.current) {
       baselineSerializedRef.current = null;
-      if (serialized !== lastEmittedMarkdownRef.current) {
-        lastEmittedMarkdownRef.current = serialized;
-        onChangeRef.current(serialized);
+      const fullMarkdown = composeMarkdownWithFootnotes(serializedBody, footnoteDefsRef.current);
+      lastEmittedBodyRef.current = serializedBody;
+      if (fullMarkdown !== lastEmittedMarkdownRef.current) {
+        lastEmittedMarkdownRef.current = fullMarkdown;
+        onChangeRef.current(fullMarkdown);
       }
     }
   }, []);
@@ -435,8 +530,8 @@ export const RichReportEditor = memo(function RichReportEditor({
     [evidence],
   );
 
-  // Lazy-init TipTap HTML once on mount: TipTap ignores `content` on subsequent renders.
-  const [initialContent] = useState(() => markdownToTiptapHtml(markdown));
+  // Lazy-init TipTap HTML once on mount: strip bottom footnote definitions so they live cleanly in StudioFootnoteTray.
+  const [initialContent] = useState(() => markdownToTiptapHtml(splitFootnoteDefinitions(markdown).bodyMarkdown));
 
   const extensions = useMemo(
     () => [
@@ -455,6 +550,8 @@ export const RichReportEditor = memo(function RichReportEditor({
       Placeholder.configure({ placeholder: 'Click anywhere to begin writing, or type / for commands…' }),
       Typography,
       EvidenceCitationExtension,
+      FootnoteRefExtension,
+      CrossRefExtension,
       CouncilVisualExtension,
       CouncilFigureExtension,
       TermDriftExtension.configure({
@@ -509,6 +606,43 @@ export const RichReportEditor = memo(function RichReportEditor({
         return openExternalUrlInNewTab(href);
       },
       handleKeyDown: (_view, event) => {
+        if (atCiteMenuRef.current.open) {
+          const items = atCiteCandidatesRef.current;
+          if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            event.stopPropagation();
+            setAtCiteMenu((prev) => ({
+              ...prev,
+              selectedIndex: items.length > 0 ? (prev.selectedIndex + 1) % items.length : 0,
+            }));
+            return true;
+          }
+          if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            event.stopPropagation();
+            setAtCiteMenu((prev) => ({
+              ...prev,
+              selectedIndex: items.length > 0 ? (prev.selectedIndex - 1 + items.length) % items.length : 0,
+            }));
+            return true;
+          }
+          if (event.key === 'Enter' || event.key === 'Tab') {
+            const chosen = items[atCiteMenuRef.current.selectedIndex] ?? items[0];
+            if (chosen) {
+              event.preventDefault();
+              event.stopPropagation();
+              selectAtCiteCandidateRef.current(chosen);
+              return true;
+            }
+          }
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            setAtCiteMenu((prev) => ({ ...prev, open: false }));
+            setAtCiteError(null);
+            return true;
+          }
+        }
         if (event.key === 'Escape') {
           let closed = false;
           setSlashMenu((prev) => {
@@ -546,10 +680,28 @@ export const RichReportEditor = memo(function RichReportEditor({
       const { from, empty } = ed.state.selection;
       if (empty && !ed.isActive('codeBlock')) {
         const $pos = ed.state.doc.resolve(from);
-        const match = $pos.parent.textBetween(0, $pos.parentOffset, undefined, '\ufffc').match(/(?:^|\s)(\/[a-zA-Z0-9_-]*)$/);
+        const textBefore = $pos.parent.textBetween(0, $pos.parentOffset, undefined, '\ufffc');
+        const atMatch = detectAtCiteTrigger(textBefore);
+        if (atMatch) {
+          const coords = ed.view.coordsAtPos(from);
+          setAtCiteError(null);
+          setAtCiteMenu({
+            open: true,
+            top: Math.min(window.innerHeight - 310, coords.bottom + 6),
+            left: Math.max(16, Math.min(window.innerWidth - 364, coords.left)),
+            query: atMatch.query,
+            rangeFrom: from - atMatch.tokenLength,
+            rangeTo: from,
+            selectedIndex: 0,
+          });
+          setSlashMenu((prev) => (prev.open ? { ...prev, open: false, mode: 'commands' } : prev));
+          return;
+        }
+        const match = textBefore.match(/(?:^|\s)(\/[a-zA-Z0-9_-]*)$/);
         if (match) {
           const token = match[1];
           const coords = ed.view.coordsAtPos(from);
+          setAtCiteMenu((prev) => (prev.open ? { ...prev, open: false } : prev));
           setSlashMenu((prev) => ({
             open: true,
             top: Math.min(window.innerHeight - 280, coords.bottom + 6),
@@ -563,6 +715,7 @@ export const RichReportEditor = memo(function RichReportEditor({
           return;
         }
       }
+      setAtCiteMenu((prev) => (prev.open ? { ...prev, open: false } : prev));
       setSlashMenu((prev) => (prev.open ? { ...prev, open: false, mode: 'commands' } : prev));
     },
     onSelectionUpdate: ({ editor: ed }) => {
@@ -592,9 +745,10 @@ export const RichReportEditor = memo(function RichReportEditor({
     },
     onBlur: ({ editor: ed, event }) => {
       flushPendingMarkdownEmit(ed);
-      if ((event.relatedTarget as HTMLElement | null)?.closest('[data-bubble-toolbar="true"], [data-slash-menu="true"]')) return;
+      if ((event.relatedTarget as HTMLElement | null)?.closest('[data-bubble-toolbar="true"], [data-slash-menu="true"], [data-at-cite-menu="true"]')) return;
       setBubbleState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
       setSlashMenu((prev) => (prev.open ? { ...prev, open: false, mode: 'commands' } : prev));
+      setAtCiteMenu((prev) => (prev.open ? { ...prev, open: false } : prev));
     },
   });
 
@@ -606,15 +760,22 @@ export const RichReportEditor = memo(function RichReportEditor({
     }
     const nextSyncKey = `${sessionId}:${revision}`;
     if (nextSyncKey !== lastSyncKeyRef.current || markdown !== lastEmittedMarkdownRef.current) {
-      if (pendingEmitTimerRef.current !== null) {
-        window.clearTimeout(pendingEmitTimerRef.current);
-        pendingEmitTimerRef.current = null;
-      }
-      pendingEditorRef.current = null;
+      const splitNext = splitFootnoteDefinitions(markdown);
+      footnoteDefsRef.current = splitNext.definitions;
+      const bodyChanged =
+        nextSyncKey !== lastSyncKeyRef.current || splitNext.bodyMarkdown !== lastEmittedBodyRef.current;
       lastSyncKeyRef.current = nextSyncKey;
       lastEmittedMarkdownRef.current = markdown;
-      editor.commands.setContent(markdownToTiptapHtml(markdown), { emitUpdate: false });
-      baselineSerializedRef.current = tiptapJsonToMarkdown(editor.getJSON() as TiptapNodeJSON);
+      if (bodyChanged) {
+        if (pendingEmitTimerRef.current !== null) {
+          window.clearTimeout(pendingEmitTimerRef.current);
+          pendingEmitTimerRef.current = null;
+        }
+        pendingEditorRef.current = null;
+        lastEmittedBodyRef.current = splitNext.bodyMarkdown;
+        editor.commands.setContent(markdownToTiptapHtml(splitNext.bodyMarkdown), { emitUpdate: false });
+        baselineSerializedRef.current = tiptapJsonToMarkdown(editor.getJSON() as TiptapNodeJSON);
+      }
     }
   }, [editor, sessionId, revision, markdown]);
 
@@ -1273,6 +1434,126 @@ export const RichReportEditor = memo(function RichReportEditor({
     return (q ? evidenceIndex.filter((e) => e.slashHay.includes(q)) : evidenceIndex).slice(0, 8);
   }, [evidenceIndex, citeSearch]);
 
+  const insertFootnoteAtCursor = useCallback(
+    (deleteRange?: { from: number; to: number }) => {
+      if (!editor) return;
+      const nextId = allocateNextFootnoteId(markdownRef.current);
+      const nextDefs = new Map(footnoteDefsRef.current);
+      nextDefs.set(nextId, '');
+      footnoteDefsRef.current = nextDefs;
+
+      const chain = editor.chain().focus();
+      if (deleteRange) {
+        chain.deleteRange(deleteRange);
+      }
+      chain.insertContent({ type: 'footnoteRef', attrs: { footnoteId: nextId } }).run();
+      flushPendingMarkdownEmit(editor);
+      setActiveFootnoteId(nextId);
+      setFootnoteFocusSeq((n) => n + 1);
+    },
+    [editor, flushPendingMarkdownEmit],
+  );
+
+  const handleUpdateFootnoteText = useCallback((footnoteId: string, nextText: string) => {
+    const updated = upsertFootnoteDefinitionInMarkdown(markdownRef.current, footnoteId, nextText);
+    const splitUpdated = splitFootnoteDefinitions(updated);
+    footnoteDefsRef.current = splitUpdated.definitions;
+    lastEmittedMarkdownRef.current = updated;
+    onChangeRef.current(updated);
+  }, []);
+
+  const handleDeleteFootnote = useCallback((footnoteId: string) => {
+    const updated = removeFootnoteFromMarkdown(markdownRef.current, footnoteId);
+    const splitUpdated = splitFootnoteDefinitions(updated);
+    footnoteDefsRef.current = splitUpdated.definitions;
+    setActiveFootnoteId((prev) => (prev === footnoteId ? null : prev));
+    onChangeRef.current(updated);
+  }, []);
+
+  const handleJumpToFootnoteRef = useCallback((footnoteId: string) => {
+    setActiveFootnoteId(footnoteId);
+    const el = wrapperRef.current?.querySelector(
+      `[data-footnote-ref-anchor="${CSS.escape(footnoteId)}"]`,
+    ) as HTMLElement | null;
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, []);
+
+  const handleInspectFootnote = useCallback((footnoteId: string) => {
+    setActiveFootnoteId(footnoteId);
+    setFootnoteFocusSeq((n) => n + 1);
+  }, []);
+
+  const handleInspectObject = useCallback((refLabel: string) => {
+    const root = wrapperRef.current;
+    if (!root) return;
+    const token = `{#${refLabel}}`;
+    const candidates = root.querySelectorAll('p, figcaption, h2, h3, h4, blockquote');
+    for (const el of Array.from(candidates)) {
+      if (el.textContent?.includes(token)) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+    }
+  }, []);
+
+  const insertCaptionedTable = useCallback(
+    (deleteRange?: { from: number; to: number }) => {
+      if (!editor) return;
+      const label = allocateNextObjectLabel(markdownRef.current, 'tbl', 'summary');
+      const md = `\n\n| Variable | Baseline | Treatment |\n| :--- | :--- | :--- |\n| Metric A | 1.00 | 1.24 |\n| Metric B | 0.82 | 0.95 |\n\n*Table: Comparison of primary empirical outcomes. {#${label}}*\n\n`;
+      const chain = editor.chain().focus();
+      if (deleteRange) chain.deleteRange(deleteRange);
+      chain.insertContent(markdownToTiptapHtml(md)).run();
+      flushPendingMarkdownEmit(editor);
+      setShowXrefPopover(false);
+    },
+    [editor, flushPendingMarkdownEmit],
+  );
+
+  const insertCaptionedFigure = useCallback(
+    (deleteRange?: { from: number; to: number }) => {
+      if (!editor) return;
+      const label = allocateNextObjectLabel(markdownRef.current, 'fig', 'diagram');
+      const spec = {
+        kind: 'echarts',
+        title: 'Primary Quantitative Comparison',
+        subtitle: 'Edit series values directly in Markdown or visual editor',
+        sourceIds: evidence.slice(0, 2).map((e) => e.id),
+        option: {
+          xAxis: { type: 'category', data: ['Baseline', 'Phase 1', 'Phase 2'] },
+          yAxis: { type: 'value' },
+          series: [{ name: 'Observed Metric', type: 'bar', data: [12, 21, 31] }],
+        },
+      };
+      const md = `\n\n\`\`\`council-visual\n${JSON.stringify(spec, null, 2)}\n\`\`\`\n\n*Figure: Quantitative comparison across evaluation phases. {#${label}}*\n\n`;
+      const chain = editor.chain().focus();
+      if (deleteRange) chain.deleteRange(deleteRange);
+      chain.insertContent(markdownToTiptapHtml(md)).run();
+      flushPendingMarkdownEmit(editor);
+      setShowXrefPopover(false);
+    },
+    [editor, evidence, flushPendingMarkdownEmit],
+  );
+
+  const insertCrossRefAtCursor = useCallback(
+    (refLabel: string) => {
+      if (!editor) return;
+      editor
+        .chain()
+        .focus()
+        .insertContent([
+          { type: 'crossRef', attrs: { refLabel } },
+          { type: 'text', text: ' ' },
+        ])
+        .run();
+      flushPendingMarkdownEmit(editor);
+      setShowXrefPopover(false);
+    },
+    [editor, flushPendingMarkdownEmit],
+  );
+
   const executeSlashCommand = (cmdId: SlashCommandId) => {
     if (!editor) return;
     if (cmdId === 'cite') {
@@ -1280,8 +1561,21 @@ export const RichReportEditor = memo(function RichReportEditor({
       setSlashMenu((prev) => ({ ...prev, mode: 'cite' }));
       return;
     }
-    const chain = editor.chain().focus().deleteRange(slashRangeRef.current);
+    const range = slashRangeRef.current;
     setSlashMenu((prev) => ({ ...prev, open: false, mode: 'commands' }));
+    if (cmdId === 'footnote') {
+      insertFootnoteAtCursor(range);
+      return;
+    }
+    if (cmdId === 'table-caption') {
+      insertCaptionedTable(range);
+      return;
+    }
+    if (cmdId === 'figure-caption') {
+      insertCaptionedFigure(range);
+      return;
+    }
+    const chain = editor.chain().focus().deleteRange(range);
     if (cmdId === 'equation') {
       chain.insertContent({ type: 'reportBlockMath', attrs: { latex: '\\Delta E = \\sum_{i=1}^{n} w_i x_i' } }).run();
     } else if (cmdId === 'callout') {
@@ -1326,6 +1620,74 @@ export const RichReportEditor = memo(function RichReportEditor({
     editor.chain().focus().insertContent([{ type: 'text', text: ' ' }, { type: 'evidenceCitation', attrs: { evId } }]).run();
     setShowCitePicker(false);
   }, [editor]);
+
+  const resolveAndInsertCandidate = useCallback(
+    async (candidate: CiteCandidate, replaceRange?: { from: number; to: number }) => {
+      if (!editor) return;
+      setAtCiteError(null);
+      let targetEvId = candidate.evidenceId;
+
+      if (candidate.sourceKind === 'library' && candidate.docId) {
+        setLinkingCandidateKey(candidate.key);
+        try {
+          let linked: EvidenceRecord | null = null;
+          if (onLinkLibraryDoc) {
+            linked = await onLinkLibraryDoc(candidate.docId);
+          } else {
+            const res = await councilClient.linkLibraryDocToEvidence(sessionId, {
+              docId: candidate.docId,
+            });
+            linked = res.evidence;
+          }
+          if (!linked) {
+            setAtCiteError('Could not link Library paper to this manuscript.');
+            return;
+          }
+          targetEvId = linked.id;
+        } catch (err) {
+          setAtCiteError(err instanceof Error ? err.message : 'Unable to link Library paper.');
+          return;
+        } finally {
+          setLinkingCandidateKey(null);
+        }
+      }
+
+      if (!targetEvId) return;
+
+      const chain = editor.chain().focus();
+      if (replaceRange) {
+        const docSize = editor.state.doc.content.size;
+        const safeFrom = Math.max(0, Math.min(replaceRange.from, docSize));
+        const safeTo = Math.max(safeFrom, Math.min(replaceRange.to, docSize));
+        chain
+          .deleteRange({ from: safeFrom, to: safeTo })
+          .insertContent([
+            { type: 'evidenceCitation', attrs: { evId: targetEvId } },
+            { type: 'text', text: ' ' },
+          ])
+          .run();
+        setAtCiteMenu((prev) => ({ ...prev, open: false }));
+      } else {
+        chain
+          .insertContent([
+            { type: 'text', text: ' ' },
+            { type: 'evidenceCitation', attrs: { evId: targetEvId } },
+            { type: 'text', text: ' ' },
+          ])
+          .run();
+        setShowCitePicker(false);
+      }
+      flushPendingMarkdownEmit(editor);
+    },
+    [editor, onLinkLibraryDoc, sessionId, flushPendingMarkdownEmit],
+  );
+
+  selectAtCiteCandidateRef.current = (candidate: CiteCandidate) => {
+    void resolveAndInsertCandidate(candidate, {
+      from: atCiteMenuRef.current.rangeFrom,
+      to: atCiteMenuRef.current.rangeTo,
+    });
+  };
 
   const applyLink = () => {
     if (!editor) return;
@@ -1439,12 +1801,23 @@ export const RichReportEditor = memo(function RichReportEditor({
     [evidenceMap, verdictMap, citationMap, activeEvidenceId, hideInlineCitations, onInspectEvidence],
   );
 
+  const scholarlyContextValue = useMemo(
+    () => ({
+      registry: scholarlyRegistry,
+      activeFootnoteId,
+      onInspectFootnote: handleInspectFootnote,
+      onInspectObject: handleInspectObject,
+    }),
+    [scholarlyRegistry, activeFootnoteId, handleInspectFootnote, handleInspectObject],
+  );
+
   if (!editor) return null;
 
   const inTable = editor.isActive('table');
 
   return (
     <EvidenceRegistryContext.Provider value={registryValue}>
+      <ScholarlyRegistryContext.Provider value={scholarlyContextValue}>
       <div ref={wrapperRef} className="relative">
         {!hideToolbar && (
           <div aria-label="Direct formatting tools" className="print-hide mb-4 pb-3 border-b border-hairline flex flex-wrap items-center justify-between gap-2">
@@ -1461,26 +1834,124 @@ export const RichReportEditor = memo(function RichReportEditor({
               ))}
             </div>
 
-            <div className="flex items-center gap-2">
-              {evidence.length > 0 && (
-                <div className="relative">
-                  <button
-                    ref={citeBtnRef}
-                    type="button"
-                    data-testid="cite-source-trigger"
-                    onClick={() => setShowCitePicker((v) => !v)}
-                    aria-expanded={showCitePicker}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-medium border transition-colors whitespace-nowrap ${
-                      showCitePicker ? 'bg-ink text-paper border-ink' : 'bg-recessed text-ink-secondary border-hairline hover:bg-elevated hover:border-hairline-strong hover:text-ink'
-                    }`}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                data-testid="editor-insert-footnote-btn"
+                onClick={() => insertFootnoteAtCursor()}
+                title="Insert inline footnote (synced to bottom footnote tray)"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11.5px] font-medium border border-hairline bg-recessed text-ink-secondary hover:bg-elevated hover:border-hairline-strong hover:text-ink transition-colors whitespace-nowrap"
+              >
+                <Superscript className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Footnote</span>
+              </button>
+
+              <div className="relative" ref={xrefPopoverRef}>
+                <button
+                  type="button"
+                  data-testid="editor-insert-xref-btn"
+                  aria-expanded={showXrefPopover}
+                  onClick={() => setShowXrefPopover((v) => !v)}
+                  title="Insert captioned Figure/Table or auto-numbered cross-reference"
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11.5px] font-medium border transition-colors whitespace-nowrap ${
+                    showXrefPopover
+                      ? 'bg-ink text-paper border-ink'
+                      : 'bg-recessed text-ink-secondary border-hairline hover:bg-elevated hover:border-hairline-strong hover:text-ink'
+                  }`}
+                >
+                  <Table2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Fig / Table</span>
+                </button>
+
+                {showXrefPopover && (
+                  <div
+                    data-testid="editor-xref-popover"
+                    className="popover-surface absolute right-0 top-full mt-1.5 z-50 w-72 rounded-xl border border-hairline-strong p-2 shadow-xl space-y-2"
                   >
-                    <BookMarked className="w-3.5 h-3.5" aria-hidden="true" />
-                    Cite source
-                  </button>
-                </div>
-              )}
-              <span className="hidden sm:inline text-[11px] text-ink-faint whitespace-nowrap">
-                Select text to Ask AI or Edit · Type <kbd className="kbd-keycap">/</kbd>
+                    <div className="px-1 text-[10px] font-semibold uppercase tracking-[0.1em] text-ink-muted">
+                      Insert Captioned Object
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="insert-captioned-table-btn"
+                        onClick={() => insertCaptionedTable()}
+                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-hairline bg-desk hover:bg-recessed text-[11.5px] font-medium text-ink transition-colors"
+                      >
+                        <Table2 className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
+                        <span>Table</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="insert-captioned-figure-btn"
+                        onClick={() => insertCaptionedFigure()}
+                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-hairline bg-desk hover:bg-recessed text-[11.5px] font-medium text-ink transition-colors"
+                      >
+                        <BarChart3 className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
+                        <span>Figure</span>
+                      </button>
+                    </div>
+
+                    <div className="pt-1.5 border-t border-hairline">
+                      {(() => {
+                        const allObjects = [...scholarlyRegistry.figures, ...scholarlyRegistry.tables].sort(
+                          (a, b) => a.lineIndex - b.lineIndex,
+                        );
+                        return (
+                          <>
+                            <div className="px-1 mb-1 text-[10px] font-semibold uppercase tracking-[0.1em] text-ink-muted">
+                              Cross-Reference ({allObjects.length})
+                            </div>
+                            {allObjects.length === 0 ? (
+                              <p className="px-1.5 py-2 text-[11.5px] text-ink-faint leading-snug">
+                                Insert a captioned figure or table above, then click it here to insert an auto-numbered reference.
+                              </p>
+                            ) : (
+                              <div className="max-h-44 overflow-y-auto space-y-0.5">
+                                {allObjects.map((obj) => (
+                                  <button
+                                    key={obj.label}
+                                    type="button"
+                                    data-testid={`xref-pick-${obj.label}`}
+                                    onClick={() => insertCrossRefAtCursor(obj.label)}
+                                    className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-recessed transition-colors flex items-baseline gap-2"
+                                  >
+                                    <span className="shrink-0 font-mono text-[11px] font-semibold text-accent tabular-nums">
+                                      {obj.kind === 'fig' ? `Figure ${obj.number}` : `Table ${obj.number}`}
+                                    </span>
+                                    <span className="truncate text-[11.5px] text-ink-secondary">
+                                      {obj.caption}
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="relative">
+                <button
+                  ref={citeBtnRef}
+                  type="button"
+                  data-testid="cite-source-trigger"
+                  onClick={() => setShowCitePicker((v) => !v)}
+                  aria-expanded={showCitePicker}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-medium border transition-colors whitespace-nowrap ${
+                    showCitePicker ? 'bg-ink text-paper border-ink' : 'bg-recessed text-ink-secondary border-hairline hover:bg-elevated hover:border-hairline-strong hover:text-ink'
+                  }`}
+                >
+                  <BookMarked className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Cite</span>
+                  <kbd className="font-mono text-[10px] opacity-75">@</kbd>
+                </button>
+              </div>
+              <span className="hidden lg:inline text-[11px] text-ink-faint whitespace-nowrap">
+                <kbd className="kbd-keycap">@</kbd> cite · <kbd className="kbd-keycap">/</kbd> blocks
               </span>
             </div>
           </div>
@@ -1560,6 +2031,16 @@ export const RichReportEditor = memo(function RichReportEditor({
           <EditorContent editor={editor} />
         </div>
 
+        <StudioFootnoteTray
+          footnotes={scholarlyRegistry.footnotes}
+          activeFootnoteId={activeFootnoteId}
+          focusRequestId={footnoteFocusSeq}
+          onUpdateFootnote={handleUpdateFootnoteText}
+          onDeleteFootnote={handleDeleteFootnote}
+          onJumpToReference={handleJumpToFootnoteRef}
+          onInsertNewFootnote={() => insertFootnoteAtCursor()}
+        />
+
         {typeof document !== 'undefined' && createPortal(
           <AnimatePresence>
             {showCitePicker && citePopoverPos && (
@@ -1579,9 +2060,11 @@ export const RichReportEditor = memo(function RichReportEditor({
                   className="popover-surface rounded-xl border border-hairline-strong p-1.5 flex flex-col gap-1"
                 >
                   <div className="px-2 pt-1 pb-0.5 flex items-center justify-between gap-2 text-[11px] font-medium text-ink-muted">
-                    <span>Insert inline citation</span>
+                    <span>Cite from Draft &amp; Library</span>
                     <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-[10px] tabular-nums text-ink-faint">{filteredCitePickerEvidence.length} of {evidence.length} sources</span>
+                      <span className="font-mono text-[10px] tabular-nums text-ink-faint">
+                        {toolbarCiteCandidates.length} available
+                      </span>
                       <button type="button" onClick={() => setShowCitePicker(false)} aria-label="Close citation picker" className="p-0.5 rounded hover:text-ink hover:bg-recessed transition-colors">
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -1596,8 +2079,8 @@ export const RichReportEditor = memo(function RichReportEditor({
                         type="text"
                         value={citePickerQuery}
                         onChange={(e) => setCitePickerQuery(e.target.value)}
-                        placeholder="Search sources…"
-                        aria-label="Search sources"
+                        placeholder="Search by author, title, year, or DOI…"
+                        aria-label="Search sources and Library"
                         data-testid="cite-source-search-input"
                         className="w-full pl-8 pr-7 py-1.5 text-[12px] bg-desk border border-hairline rounded-lg text-ink placeholder:text-ink-faint focus:outline-none focus:border-accent transition-colors"
                       />
@@ -1609,11 +2092,139 @@ export const RichReportEditor = memo(function RichReportEditor({
                     </div>
                   </div>
 
-                  <div className="max-h-60 overflow-y-auto space-y-0.5">
-                    {filteredCitePickerEvidence.length === 0 ? (
-                      <div className="px-2.5 py-4 text-center text-[11.5px] text-ink-muted">No sources match &ldquo;{citePickerQuery.trim()}&rdquo;.</div>
+                  {atCiteError && (
+                    <div className="mx-1 px-2 py-1 rounded-md bg-error-tint border border-error-border text-[11px] text-signal-error">
+                      {atCiteError}
+                    </div>
+                  )}
+
+                  <div className="max-h-64 overflow-y-auto space-y-0.5">
+                    {toolbarCiteCandidates.length === 0 ? (
+                      <div className="px-2.5 py-4 text-center text-[11.5px] text-ink-muted">
+                        {citePickerQuery.trim()
+                          ? `No papers match "${citePickerQuery.trim()}".`
+                          : 'Upload PDFs or DOIs to your Library to cite them here with @.'}
+                      </div>
                     ) : (
-                      filteredCitePickerEvidence.map((entry) => <CiteSourceRow key={entry.ev.id} entry={entry} onSelect={insertCitation} />)
+                      toolbarCiteCandidates.map((cand) => {
+                        const isLinking = linkingCandidateKey === cand.key;
+                        return (
+                          <button
+                            key={cand.key}
+                            type="button"
+                            disabled={Boolean(linkingCandidateKey)}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => void resolveAndInsertCandidate(cand)}
+                            className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-recessed transition-colors flex items-start justify-between gap-2 disabled:opacity-60"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[12px] font-medium text-ink line-clamp-1">{cand.title}</div>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10.5px] text-ink-muted">
+                                {cand.authors.length > 0 && (
+                                  <span className="truncate max-w-[160px]">{cand.authors.slice(0, 2).join(', ')}</span>
+                                )}
+                                {cand.year && <span className="font-mono tabular-nums">{cand.year}</span>}
+                                <span className="font-mono text-[10px] text-accent">
+                                  {cand.sourceKind === 'session' ? 'In Draft' : 'Library'}
+                                </span>
+                              </div>
+                            </div>
+                            <span className="font-mono text-[10.5px] text-ink-muted shrink-0 mt-0.5">
+                              {isLinking ? 'Linking…' : cand.inlinePreview}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>,
+          document.body,
+        )}
+
+        {typeof document !== 'undefined' && createPortal(
+          <AnimatePresence>
+            {atCiteMenu.open && (
+              <div
+                data-at-cite-menu="true"
+                data-testid="at-cite-popover"
+                role="listbox"
+                aria-label="Cite paper from draft or Library"
+                style={{
+                  position: 'fixed',
+                  left: atCiteMenu.left,
+                  top: atCiteMenu.top,
+                  width: 348,
+                  zIndex: 65,
+                }}
+              >
+                <motion.div
+                  initial={COUNCIL_MOTION.popoverSpring.initial}
+                  animate={COUNCIL_MOTION.popoverSpring.animate}
+                  exit={COUNCIL_MOTION.popoverSpring.exit}
+                  transition={COUNCIL_MOTION.popoverSpring.transition}
+                  className="popover-surface rounded-xl border border-hairline-strong p-1.5 flex flex-col gap-1"
+                >
+                  <div className="px-2 pt-1 pb-0.5 flex items-center justify-between gap-2 text-[11px] font-medium text-ink-muted">
+                    <span className="inline-flex items-center gap-1.5">
+                      <BookMarked className="w-3 h-3 text-accent" aria-hidden="true" />
+                      <span>Cite paper{atCiteMenu.query ? ` matching “${atCiteMenu.query}”` : ''}</span>
+                    </span>
+                    <span className="font-mono text-[10px] text-ink-faint">↑↓ · Enter</span>
+                  </div>
+
+                  {atCiteError && (
+                    <div className="mx-1 px-2 py-1 rounded-md bg-error-tint border border-error-border text-[11px] text-signal-error">
+                      {atCiteError}
+                    </div>
+                  )}
+
+                  <div className="max-h-60 overflow-y-auto space-y-0.5">
+                    {atCiteCandidates.length === 0 ? (
+                      <div className="px-2.5 py-3 text-[11.5px] text-ink-muted">
+                        {atCiteMenu.query
+                          ? `No sources or Library papers match "${atCiteMenu.query}".`
+                          : 'Add papers to your Library or run research to cite with @.'}
+                      </div>
+                    ) : (
+                      atCiteCandidates.map((cand, idx) => {
+                        const isSelected = idx === atCiteMenu.selectedIndex;
+                        const isLinking = linkingCandidateKey === cand.key;
+                        return (
+                          <button
+                            key={cand.key}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            data-testid={`at-cite-option-${idx}`}
+                            disabled={Boolean(linkingCandidateKey)}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onMouseEnter={() => setAtCiteMenu((prev) => ({ ...prev, selectedIndex: idx }))}
+                            onClick={() => void resolveAndInsertCandidate(cand, { from: atCiteMenu.rangeFrom, to: atCiteMenu.rangeTo })}
+                            className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors flex items-start justify-between gap-2 ${
+                              isSelected ? 'bg-accent-tint text-ink' : 'hover:bg-recessed text-ink'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[12px] font-medium text-ink line-clamp-1">{cand.title}</div>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10.5px] text-ink-muted">
+                                {cand.authors.length > 0 && (
+                                  <span className="truncate max-w-[155px]">{cand.authors.slice(0, 2).join(', ')}</span>
+                                )}
+                                {cand.year && <span className="font-mono tabular-nums">{cand.year}</span>}
+                                <span className="font-mono text-[10px] text-accent">
+                                  {cand.sourceKind === 'session' ? 'Session' : 'Library'}
+                                </span>
+                              </div>
+                            </div>
+                            <span className="font-mono text-[10.5px] text-ink-muted shrink-0 mt-0.5">
+                              {isLinking ? 'Linking…' : cand.inlinePreview}
+                            </span>
+                          </button>
+                        );
+                      })
                     )}
                   </div>
                 </motion.div>
@@ -1854,6 +2465,7 @@ export const RichReportEditor = memo(function RichReportEditor({
           />
         )}
       </div>
+      </ScholarlyRegistryContext.Provider>
     </EvidenceRegistryContext.Provider>
   );
 });

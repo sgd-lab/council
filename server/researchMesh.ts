@@ -66,7 +66,7 @@ const exhaustedGeminiModels = new Map<string, number>();
 
 export function isDailyQuotaErrorMessage(msg: string): boolean {
   if (
-    /PerDay|GenerateRequestsPerDay|daily.?quota|free_tier_requests.*limit:\s*20|exceeded your current quota|check your plan and billing|billing details|limit:\s*0/i.test(
+    /PerDay|GenerateRequestsPerDay|daily.?quota|free_tier_requests.*limit:\s*20|limit:\s*0/i.test(
       msg,
     )
   ) {
@@ -79,12 +79,26 @@ export function isDailyQuotaErrorMessage(msg: string): boolean {
     if (unit.startsWith('h')) return true;
     if (unit.startsWith('m') && val >= 5) return true;
     if (unit.startsWith('s') && val >= 300) return true;
+    // Explicit short retry window (< 5 min) without PerDay/limit:0 signals is an RPM/TPM
+    // burst rather than daily exhaustion — do not ban the model for 30 minutes.
+    return false;
+  }
+  if (/exceeded your current quota|check your plan and billing|billing details/i.test(msg)) {
+    return true;
   }
   return false;
 }
 
 export function markGeminiModelExhausted(model: string, cooldownMs = 30 * 60_000): void {
   exhaustedGeminiModels.set(model, Date.now() + cooldownMs);
+}
+
+export function clearGeminiModelExhausted(model?: string): void {
+  if (model) {
+    exhaustedGeminiModels.delete(model);
+  } else {
+    exhaustedGeminiModels.clear();
+  }
 }
 
 export function isGeminiModelExhausted(model: string): boolean {

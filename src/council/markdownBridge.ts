@@ -150,6 +150,8 @@ const CALLOUT_LABELS: Record<string, { type: string; title: string }> = {
 
 const INLINE_IMG_RE = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/y;
 const INLINE_EV_RE = /\[((?:ev-\d+)(?:\s*[,;]\s*ev-\d+)*)\]/iy;
+const INLINE_FOOTNOTE_REF_RE = /\[\^([a-zA-Z0-9_-]{1,32})\]/y;
+const INLINE_CROSS_REF_RE = /\[@(fig|tbl|figure|table):([a-zA-Z0-9_-]{1,48})\]/iy;
 const INLINE_LINK_RE = /\[([^\]]+)\]\(([^)]+)\)/y;
 const INLINE_URL_RE = /https?:\/\/[^\s<>"'`]+/iy;
 const INLINE_DOI_RE = /doi:\s*(10\.\d{4,9}\/[^\s<>"'`]+)/iy;
@@ -309,7 +311,7 @@ function renderInlineMarkdownToHtml(text: string): string {
       continue;
     }
 
-    // Citation [ev-N] or Markdown link [label](url)
+    // Citation [ev-N], Footnote [^id], Cross-ref [@fig:id]/[@tbl:id], or Markdown link [label](url)
     if (code === 91) {
       const next = text.charCodeAt(i + 1);
       if (next === 101 || next === 69) {
@@ -325,6 +327,36 @@ function renderInlineMarkdownToHtml(text: string): string {
             .map((id) => `<span data-type="evidence-citation" data-ev-id="${escapeHtml(id)}"></span>`)
             .join('');
           i += evMatch[0].length;
+          plainStart = i;
+          continue;
+        }
+      }
+
+      // Inline Footnote reference [^fn-1] (exclude definitions followed by ':')
+      if (next === 94) {
+        INLINE_FOOTNOTE_REF_RE.lastIndex = i;
+        const fnMatch = INLINE_FOOTNOTE_REF_RE.exec(text);
+        if (fnMatch && text.charCodeAt(i + fnMatch[0].length) !== 58) {
+          if (i > plainStart) out += escapeHtml(text.slice(plainStart, i));
+          const fnId = fnMatch[1];
+          out += `<sup data-type="footnote-ref" data-footnote-id="${escapeHtml(fnId)}"></sup>`;
+          i += fnMatch[0].length;
+          plainStart = i;
+          continue;
+        }
+      }
+
+      // Inline Cross-reference [@fig:slug] or [@tbl:slug]
+      if (next === 64) {
+        INLINE_CROSS_REF_RE.lastIndex = i;
+        const xrefMatch = INLINE_CROSS_REF_RE.exec(text);
+        if (xrefMatch) {
+          if (i > plainStart) out += escapeHtml(text.slice(plainStart, i));
+          const rawPrefix = xrefMatch[1].toLowerCase();
+          const normPrefix = rawPrefix === 'table' || rawPrefix === 'tbl' ? 'tbl' : 'fig';
+          const refLabel = `${normPrefix}:${xrefMatch[2]}`;
+          out += `<span data-type="cross-ref" data-ref-label="${escapeHtml(refLabel)}"></span>`;
+          i += xrefMatch[0].length;
           plainStart = i;
           continue;
         }
@@ -868,6 +900,16 @@ function serializeInlineNodes(nodes: TiptapNodeJSON[] | undefined): string {
       if (node.type === 'evidenceCitation') {
         const evId = String(node.attrs?.evId ?? '').trim();
         return evId ? `[${evId}]` : '';
+      }
+
+      if (node.type === 'footnoteRef') {
+        const fnId = String(node.attrs?.footnoteId ?? '').trim();
+        return fnId ? `[^${fnId}]` : '';
+      }
+
+      if (node.type === 'crossRef') {
+        const refLabel = String(node.attrs?.refLabel ?? '').trim();
+        return refLabel ? `[@${refLabel}]` : '';
       }
 
       if (node.type === 'reportInlineMath') {

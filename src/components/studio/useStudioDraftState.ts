@@ -246,7 +246,10 @@ export function useStudioDraftState({
           pendingChatAction.sectionHeading,
         ),
       );
-      if (insertedWords > 0) {
+      const isLibraryQuoteInsert =
+        typeof pendingChatAction.title === 'string' &&
+        /^(Quote|Citation) from /i.test(pendingChatAction.title);
+      if (insertedWords > 0 && !isLibraryQuoteInsert) {
         recordExternalWritingOriginEvent({
           sessionId: session.id,
           origin: 'ai_drafted',
@@ -257,7 +260,9 @@ export function useStudioDraftState({
         });
       }
       setSurfaceMode('document');
-      showToast('Inserted response into active manuscript draft.', 3000);
+      if (!isLibraryQuoteInsert) {
+        showToast('Inserted response into active manuscript draft.', 3000);
+      }
     } else {
       const patch = buildManuscriptPatchProposal(draftMarkdownRef.current, pendingChatAction);
       setPendingChatPatch({

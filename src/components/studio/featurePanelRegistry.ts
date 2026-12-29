@@ -38,6 +38,7 @@ export interface StudioFeatureComponentProps {
   onInsertMarkdown?: (markdown: string) => void;
   onOpenLibraryPassage?: (focus: LibraryPassageFocus) => void;
   onShowToast?: (message: string, durationMs?: number) => void;
+  onOpenWholeThesisExport?: (projectId?: string) => void;
   initialClaimText?: string;
 }
 

@@ -1,6 +1,7 @@
-import type { RetryAttemptSummary, ThinkingLevelOption } from '../../src/council/types';
+import type { LlmProviderId, RetryAttemptSummary, ThinkingLevelOption } from '../../src/council/types';
 import { normalizeThinkingLevel } from '../../src/council/protocol';
 import {
+  clearGeminiModelExhausted,
   getGeminiClient,
   isDailyQuotaErrorMessage,
   isGeminiModelExhausted,
@@ -164,6 +165,14 @@ const DEFAULT_SUBAGENT_TIMEOUT_MS = 45_000;
 const DEFAULT_TRANSIENT_RETRIES = 2;
 const DEFAULT_RETRY_BASE_DELAY_MS = 600;
 const MAX_RETRY_DELAY_MS = 8_000;
+
+/**
+ * Gemini 4 & Helium models reject legacy sampling parameters (`temperature`, `topP`, `topK`)
+ * with HTTP 400 INVALID_ARGUMENT. Only attach `temperature` for older Gemini models.
+ */
+export function supportsGeminiSamplingParams(modelId: string): boolean {
+  return !/^(?:gemini-4|gemini-helium)/i.test(modelId.trim());
+}
 
 export function parseJsonObjectSafely<
   T extends object = Record<string, unknown>,
@@ -1012,12 +1021,34 @@ async function executeUpstreamModelCall(
         ? sameProviderFallbacks[0]
         : params.model;
     const catalog = getCachedModelCatalog().models.filter((m) => !isKnownNonChatModelId(m.id));
+    const providerFlags = getAllProviderConfiguredFlags();
     const autoCandidates = allowAutoFallback
       ? buildFallbackModelCandidates({
           primaryModel: effectivePrimary,
           catalog,
           policy: activePolicy,
-          ...getAllProviderConfiguredFlags(),
+          ...providerFlags,
+          maxCandidates: 4,
+        }).filter((id) => !isKnownNonChatModelId(id))
+      : [];
+    // Explicitly gather cross-provider fallback candidates so a provider-wide outage /
+    // OPEN circuit breaker (e.g. Coarena HTTP 429) seamlessly fails over to a healthy
+    // configured provider (such as Gemini) instead of burning all slots on the same provider.
+    const crossProviderAutoCandidates = allowAutoFallback
+      ? buildFallbackModelCandidates({
+          primaryModel: effectivePrimary,
+          catalog,
+          policy: {
+            ...(activePolicy ?? {}),
+            blockedProviders: Array.from(
+              new Set([...(activePolicy?.blockedProviders ?? []), primaryProv]),
+            ),
+            preferredProvider:
+              activePolicy?.preferredProvider && activePolicy.preferredProvider !== primaryProv
+                ? activePolicy.preferredProvider
+                : undefined,
+          },
+          ...providerFlags,
           maxCandidates: 3,
         }).filter((id) => !isKnownNonChatModelId(id))
       : [];
@@ -1034,6 +1065,7 @@ async function executeUpstreamModelCall(
       if (allowedSet && !allowedSet.has(id)) return;
       candidates.push(id);
     };
+    const primaryCircuitReady = cb.canExecute(primaryProv);
     const primaryAllowed =
       (isLlmProviderConfigured(primaryProv) || !allowAutoFallback) && !blockedProviders.has(primaryProv);
     if (primaryAllowed) {
@@ -1043,19 +1075,77 @@ async function executeUpstreamModelCall(
       const fbProv = isNonGeminiModelId(fb) ? getProviderFromModelId(fb) : 'gemini';
       if (isLlmProviderConfigured(fbProv)) pushCand(fb);
     }
-    for (const c of autoCandidates) pushCand(c);
-    if (allowAutoFallback && isLlmProviderConfigured(primaryProv) && !blockedProviders.has(primaryProv)) {
-      for (const fb of sameProviderFallbacks) {
-        if (candidates.length >= 4) break;
-        pushCand(fb);
+    // Keep at most 1 extra same-provider alternate when the primary provider circuit is healthy;
+    // reserve remaining slots for healthy cross-provider failover.
+    if (primaryCircuitReady) {
+      let extraSameProv = 0;
+      for (const c of autoCandidates) {
+        const cProv = isNonGeminiModelId(c) ? getProviderFromModelId(c) : 'gemini';
+        if (cProv === primaryProv) {
+          if (c !== effectivePrimary && extraSameProv < 1) {
+            pushCand(c);
+            extraSameProv += 1;
+          }
+        } else {
+          pushCand(c);
+        }
+      }
+      if (allowAutoFallback && isLlmProviderConfigured(primaryProv) && !blockedProviders.has(primaryProv)) {
+        for (const fb of sameProviderFallbacks) {
+          if (extraSameProv >= 1) break;
+          if (!candidates.includes(fb)) {
+            pushCand(fb);
+            extraSameProv += 1;
+          }
+        }
       }
     }
-    const maxNonGemCandidates = Math.max(3, configuredFallbacks.length + 1);
+    for (const c of crossProviderAutoCandidates) {
+      pushCand(c);
+    }
+    if (allowAutoFallback && providerFlags.geminiConfigured && !blockedProviders.has('gemini')) {
+      for (const gemFallback of [FAST_MODEL, DEFAULT_MODEL]) {
+        if (!isGeminiModelExhausted(gemFallback)) {
+          pushCand(gemFallback);
+        }
+      }
+      pushCand(FAST_MODEL);
+    }
+    const maxNonGemCandidates = Math.max(4, configuredFallbacks.length + 2);
     const boundedCandidates = candidates.slice(0, Math.min(6, maxNonGemCandidates));
 
     let lastErr: unknown;
+    const openCircuitProviders = new Set<LlmProviderId>();
     for (const candidate of boundedCandidates) {
       const candProv = isNonGeminiModelId(candidate) ? getProviderFromModelId(candidate) : 'gemini';
+      if (openCircuitProviders.has(candProv)) {
+        continue;
+      }
+      if (!cb.canExecute(candProv)) {
+        const snap = cb.getSnapshot(candProv);
+        const retryAfterMs = snap.openedUntilMs
+          ? Math.max(0, snap.openedUntilMs - Date.now())
+          : 15_000;
+        const openErr = new CircuitBreakerOpenError(
+          candProv,
+          retryAfterMs,
+          snap.state === 'HALF_OPEN' ? 'HALF_OPEN' : 'OPEN',
+          snap.lastFailureKind,
+        );
+        openCircuitProviders.add(candProv);
+        lastErr = openErr;
+        pushAttempt({
+          model: candidate,
+          provider: candProv,
+          attempt: attempts.length + 1,
+          outcome: 'skipped_circuit',
+          failureKind: openErr.lastFailureKind,
+          errorCode: 'PROVIDER_CIRCUIT_OPEN',
+          durationMs: 0,
+          error: openErr.message.slice(0, 220),
+        });
+        continue;
+      }
       const candStartedAt = Date.now();
       if (params.signal?.aborted) {
         throw createAbortError();
@@ -1185,7 +1275,9 @@ async function executeUpstreamModelCall(
                   abortSignal: attemptSignal,
                   ...(sdkLvl ? { thinkingConfig: { thinkingLevel: sdkLvl } } : {}),
                   ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
-                  ...(typeof params.temperature === 'number' ? { temperature: params.temperature } : {}),
+                  ...(typeof params.temperature === 'number' && supportsGeminiSamplingParams(candidate)
+                    ? { temperature: params.temperature }
+                    : {}),
                   ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
                   ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
                 },
@@ -1224,6 +1316,7 @@ async function executeUpstreamModelCall(
           );
           probeConsumed = true;
           cb.recordSuccess('gemini');
+          clearGeminiModelExhausted(candidate);
           providerTelemetry.record('gemini', { durationMs: Date.now() - candStartedAt, ok: true });
         } catch (gemErr) {
           const gemMsg = gemErr instanceof Error ? gemErr.message : String(gemErr ?? '');
@@ -1332,6 +1425,7 @@ async function executeUpstreamModelCall(
           error: errMsg.slice(0, 220),
         });
         if (err instanceof CircuitBreakerOpenError) {
+          openCircuitProviders.add(candProv);
           continue;
         }
         if (isUnsupportedCompletionsErrorMessage(errMsg)) {
@@ -1347,8 +1441,9 @@ async function executeUpstreamModelCall(
         settleActiveBudgetReservation(reservation);
       }
     }
+    const errProvider = lastErr instanceof CircuitBreakerOpenError ? lastErr.provider : primaryProv;
     const formatted = formatActionableProviderError(lastErr ?? new Error('Model generation failed.'), {
-      provider: primaryProv,
+      provider: errProvider,
       model: params.model,
       attempts,
     });
@@ -1356,7 +1451,7 @@ async function executeUpstreamModelCall(
       code: formatted.code,
       message: formatted.message,
       fixHint: formatted.fixHint,
-      provider: primaryProv,
+      provider: errProvider,
       model: params.model,
       attempts: formatted.attempts,
       originalError: lastErr,
@@ -1405,7 +1500,9 @@ async function executeUpstreamModelCall(
           }
         : {}),
       ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
-      ...(typeof params.temperature === 'number' ? { temperature: params.temperature } : {}),
+      ...(typeof params.temperature === 'number' && supportsGeminiSamplingParams(modelId)
+        ? { temperature: params.temperature }
+        : {}),
       ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
       ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
     };
@@ -1418,13 +1515,22 @@ async function executeUpstreamModelCall(
   const rawCascade = Array.from(
     new Set([params.model, DEFAULT_MODEL, FAST_MODEL, 'gemini-2.5-flash']),
   ).filter((m, idx) => idx === 0 || !allowedGeminiSet || allowedGeminiSet.has(m));
-  const cascade = rawCascade.filter((m) => !isGeminiModelExhausted(m));
-  const candidates =
-    cascade.length > 0
-      ? cascade
-      : allowedGeminiSet && !allowedGeminiSet.has(FAST_MODEL)
-        ? [params.model]
-        : [params.model, FAST_MODEL];
+  const nonExhaustedCascade = rawCascade.filter((m) => !isGeminiModelExhausted(m));
+  const candidates: string[] = [...nonExhaustedCascade];
+  // Always keep FAST_MODEL & DEFAULT_MODEL as a final Gemini safety net so a single
+  // unexhausted paid model (e.g. gemini-4-argon) cannot strand the cascade without trying
+  // FAST_MODEL if earlier models had a temporary cooldown.
+  for (const safetyModel of [FAST_MODEL, DEFAULT_MODEL]) {
+    if (
+      !candidates.includes(safetyModel) &&
+      (!allowedGeminiSet || allowedGeminiSet.has(safetyModel))
+    ) {
+      candidates.push(safetyModel);
+    }
+  }
+  if (candidates.length === 0) {
+    candidates.push(params.model);
+  }
 
   const geminiContents = toGeminiContents(primaryGemParams);
   let lastErr: unknown;
@@ -1517,6 +1623,7 @@ async function executeUpstreamModelCall(
       );
       probeConsumed = true;
       cb.recordSuccess('gemini');
+      clearGeminiModelExhausted(candidate);
       const thinkingText = extractThoughtsFromResponse(
         resp as unknown as {
           candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
@@ -1713,8 +1820,38 @@ async function executeUpstreamModelCall(
     }
   }
 
+  const openCrossProviders = new Set<LlmProviderId>();
+  const primaryGeminiErr = lastErr;
   for (const fallbackId of crossCandidates) {
     const fbProv = getProviderFromModelId(fallbackId);
+    if (openCrossProviders.has(fbProv)) {
+      continue;
+    }
+    if (!cb.canExecute(fbProv)) {
+      const snap = cb.getSnapshot(fbProv);
+      const retryAfterMs = snap.openedUntilMs
+        ? Math.max(0, snap.openedUntilMs - Date.now())
+        : 15_000;
+      const openErr = new CircuitBreakerOpenError(
+        fbProv,
+        retryAfterMs,
+        snap.state === 'HALF_OPEN' ? 'HALF_OPEN' : 'OPEN',
+        snap.lastFailureKind,
+      );
+      openCrossProviders.add(fbProv);
+      pushAttempt({
+        model: fallbackId,
+        provider: fbProv,
+        attempt: attempts.length + 1,
+        outcome: 'skipped_circuit',
+        failureKind: openErr.lastFailureKind,
+        errorCode: 'PROVIDER_CIRCUIT_OPEN',
+        durationMs: 0,
+        error: openErr.message.slice(0, 220),
+      });
+      if (!lastErr) lastErr = openErr;
+      continue;
+    }
     const fbStartedAt = Date.now();
     const fbTimeoutMs = resolveEffectiveTimeoutMs(fbProv, params.timeoutMs, params.isSubAgent, reliabilitySettings);
     if (params.signal?.aborted) {
@@ -1804,7 +1941,12 @@ async function executeUpstreamModelCall(
         if (recovered) return recovered;
         throw err;
       }
-      lastErr = err;
+      if (err instanceof CircuitBreakerOpenError) {
+        openCrossProviders.add(fbProv);
+        if (!primaryGeminiErr) lastErr = err;
+      } else {
+        lastErr = err;
+      }
       pushAttempt({
         model: fallbackId,
         provider: fbProv,
@@ -1820,8 +1962,11 @@ async function executeUpstreamModelCall(
     }
   }
 
-  const formatted = formatActionableProviderError(lastErr ?? new Error('Model generation failed.'), {
-    provider: 'gemini',
+  const finalErr = lastErr ?? primaryGeminiErr ?? new Error('Model generation failed.');
+  const finalProvider: LlmProviderId =
+    finalErr instanceof CircuitBreakerOpenError ? finalErr.provider : 'gemini';
+  const formatted = formatActionableProviderError(finalErr, {
+    provider: finalProvider,
     model: params.model,
     attempts,
   });
@@ -1829,10 +1974,10 @@ async function executeUpstreamModelCall(
     code: formatted.code,
     message: formatted.message,
     fixHint: formatted.fixHint,
-    provider: 'gemini',
+    provider: finalProvider,
     model: params.model,
     attempts: formatted.attempts,
-    originalError: lastErr,
+    originalError: finalErr,
   });
 }
 
@@ -2271,6 +2416,7 @@ export async function streamUniversalModelCompletion(
 
       probeConsumed = true;
       cb.recordSuccess('gemini');
+      clearGeminiModelExhausted(params.model);
       const finalText = accumulatedText.trim();
       const truncated = isTruncatedFinishReason(finishReason);
       const durationMs = Date.now() - startedAt;

@@ -40,8 +40,13 @@ import {
   type SubagentEntry,
 } from '../chat/SubagentsPanel.logic';
 import { useOrchestrationStreamStore } from '../../stores/orchestrationStreamStore';
-import { useResearchPanelsStore } from '../../stores/researchPanelsStore';
+import {
+  DEFAULT_BESIDE_DRAFT_WIDTH_PCT,
+  useResearchPanelsStore,
+} from '../../stores/researchPanelsStore';
 import { DEFAULT_CHAT_WIDTH_PCT, useUiLayoutStore } from '../../stores/uiLayoutStore';
+import type { CitedPdfQuotePayload } from '../pdf/annotations';
+import type { LibraryReadingStatus } from '../../council/types';
 import { Button, Spinner } from '../ui';
 import { WorkspaceViewFallback } from './WorkspaceViewFallback';
 
@@ -52,6 +57,9 @@ const loadReportStudioView = () =>
 
 const ChatPane = lazy(loadChatPane);
 const ReportStudioView = lazy(loadReportStudioView);
+const PdfBesideDraftPane = lazy(() =>
+  import('../studio/PdfBesideDraftPane').then((m) => ({ default: m.PdfBesideDraftPane })),
+);
 const SubagentsPanel = lazy(() =>
   import('../chat/SubagentsPanel').then((m) => ({ default: m.SubagentsPanel })),
 );
@@ -156,6 +164,11 @@ export interface SessionSplitWorkspaceProps {
   }) => void;
   pendingManuscriptAction: ChatManuscriptActionPayload | null;
   onConsumePendingChatAction: () => void;
+  onOpenImportManuscript?: () => void;
+  onOpenWholeThesisExport?: (projectId?: string) => void;
+  onOpenPdfBesideDraft?: (doc: LibraryDocument, page?: number) => void;
+  onInsertCitedQuote?: (payload: CitedPdfQuotePayload) => void;
+  onLibraryReadingStatusUpdated?: (docId: string, status: LibraryReadingStatus) => void;
 }
 
 export function SessionSplitWorkspace({
@@ -239,6 +252,11 @@ export function SessionSplitWorkspace({
   onAskChatWithExcerpt,
   pendingManuscriptAction,
   onConsumePendingChatAction,
+  onOpenImportManuscript,
+  onOpenWholeThesisExport,
+  onOpenPdfBesideDraft,
+  onInsertCitedQuote,
+  onLibraryReadingStatusUpdated,
 }: SessionSplitWorkspaceProps) {
   useEffect(() => {
     const prefetch = () => {
@@ -276,8 +294,73 @@ export function SessionSplitWorkspace({
   const activePdfPage = useResearchPanelsStore((s) => s.activePdfPage);
   const activePdfHighlight = useResearchPanelsStore((s) => s.activePdfHighlight);
   const activePdfTextFallback = useResearchPanelsStore((s) => s.activePdfTextFallback);
+  const besideDraftOpen = useResearchPanelsStore((s) => s.besideDraftOpen);
+  const besideDraftWidthPct = useResearchPanelsStore((s) => s.besideDraftWidthPct);
   const openPdfInRightPanel = useResearchPanelsStore((s) => s.openPdfInRightPanel);
+  const openPdfBesideDraftStore = useResearchPanelsStore((s) => s.openPdfBesideDraft);
+  const closePdfBesideDraft = useResearchPanelsStore((s) => s.closePdfBesideDraft);
+  const setBesideDraftWidthPct = useResearchPanelsStore((s) => s.setBesideDraftWidthPct);
   const clearActivePdf = useResearchPanelsStore((s) => s.clearActivePdf);
+
+  const [isDraggingPdfSplit, setIsDraggingPdfSplit] = useState(false);
+  const [mobilePdfPane, setMobilePdfPane] = useState<'pdf' | 'draft'>('pdf');
+
+  const isPdfBesideDraftActive = Boolean(besideDraftOpen && activePdfDoc && !readingMode);
+
+  // When a new PDF opens beside draft on mobile, focus the PDF pane initially
+  useEffect(() => {
+    if (isPdfBesideDraftActive) {
+      setMobilePdfPane('pdf');
+    }
+  }, [isPdfBesideDraftActive, activePdfDoc?.id]);
+
+  useEffect(() => {
+    if (!isDraggingPdfSplit) return;
+    const handlePointerMove = (e: PointerEvent) => {
+      const container = splitContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const rawPct = ((e.clientX - rect.left) / rect.width) * 100;
+      setBesideDraftWidthPct(rawPct);
+    };
+    const handlePointerUp = () => setIsDraggingPdfSplit(false);
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+    };
+  }, [isDraggingPdfSplit, splitContainerRef, setBesideDraftWidthPct]);
+
+  const handleOpenDocBesideDraft = useCallback(
+    (doc: LibraryDocument, page = 1) => {
+      if (onOpenPdfBesideDraft) {
+        onOpenPdfBesideDraft(doc, page);
+        return;
+      }
+      openPdfBesideDraftStore({ doc, page });
+      setStudioOpen(true);
+      setRightPanelTab('report');
+      setStudioPanelMode('document');
+      setReportSurfaceMode('document');
+    },
+    [
+      onOpenPdfBesideDraft,
+      openPdfBesideDraftStore,
+      setStudioOpen,
+      setRightPanelTab,
+      setStudioPanelMode,
+      setReportSurfaceMode,
+    ],
+  );
+
+  const handleSwitchPdfPaneToChat = useCallback(() => {
+    closePdfBesideDraft();
+    if (layoutSize === 'full') {
+      onChangeLayoutSize('split');
+    }
+  }, [closePdfBesideDraft, layoutSize, onChangeLayoutSize]);
 
   const wsThreadsById = useOrchestrationStreamStore((s) => s.threadsById);
   const wsSubagentsByThread = useOrchestrationStreamStore((s) => s.subagentsByThread);
@@ -574,28 +657,164 @@ export function SessionSplitWorkspace({
     <div
       ref={splitContainerRef}
       data-testid="session-split-container"
-      className={`flex-1 min-h-0 flex relative overflow-hidden ${
-        !readingMode ? 'z-0' : ''
-      } ${
-        isDraggingSplit ? 'select-none cursor-col-resize' : ''
+      data-pdf-beside-draft={isPdfBesideDraftActive ? 'true' : 'false'}
+      className={`flex-1 min-h-0 flex flex-col lg:flex-row relative overflow-hidden ${
+        isDraggingSplit || isDraggingPdfSplit ? 'select-none cursor-col-resize' : ''
       }`}
     >
-      {!effectiveFullWidth && (
+      {isPdfBesideDraftActive && activePdfDoc && (
         <div
-          style={
-            studioOpen ? { ['--chat-w' as string]: `${chatWidthPct}%` } : undefined
-          }
-          className={`print:hidden h-full min-w-0 shrink-0 ${
-            studioOpen
-              ? `w-full lg:w-[clamp(310px,var(--chat-w),58%)] ${
-                  mobileFocus === 'chat' ? 'flex' : 'hidden lg:flex'
-                }`
-              : 'flex-1 flex'
-          }`}
-          data-testid="left-chat-pane"
+          role="tablist"
+          aria-label="Mobile paper and draft switcher"
+          data-testid="mobile-beside-draft-switcher"
+          className="print:hidden flex lg:hidden shrink-0 items-center justify-between gap-2 px-3 py-1.5 border-b border-border bg-desk/80"
         >
-          <div className="w-full h-full min-w-0">
-            <Suspense fallback={<WorkspaceViewFallback label="Research Chat" />}>
+          <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-recessed border border-border">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobilePdfPane === 'pdf'}
+              data-testid="mobile-switch-pdf-btn"
+              onClick={() => setMobilePdfPane('pdf')}
+              className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                mobilePdfPane === 'pdf'
+                  ? 'bg-surface text-ink shadow-2xs'
+                  : 'text-ink-muted hover:text-ink'
+              }`}
+            >
+              PDF
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobilePdfPane === 'draft'}
+              data-testid="mobile-switch-draft-btn"
+              onClick={() => setMobilePdfPane('draft')}
+              className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                mobilePdfPane === 'draft'
+                  ? 'bg-surface text-ink shadow-2xs'
+                  : 'text-ink-muted hover:text-ink'
+              }`}
+            >
+              Draft
+            </button>
+          </div>
+          <div className="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={handleSwitchPdfPaneToChat}
+              className="text-ink-muted hover:text-ink"
+            >
+              Chat
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={closePdfBesideDraft}
+              className="text-ink-muted hover:text-ink"
+            >
+              Close
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {isPdfBesideDraftActive && activePdfDoc ? (
+        <>
+          <div
+            style={{ ['--pdf-w' as string]: `${besideDraftWidthPct}%` }}
+            className={`print:hidden h-full min-w-0 shrink-0 ${
+              mobilePdfPane === 'pdf' ? 'flex flex-1 lg:flex-none' : 'hidden lg:flex'
+            } w-full lg:w-[clamp(340px,var(--pdf-w),62%)]`}
+          >
+            <Suspense fallback={<WorkspaceViewFallback label="Reference Paper" compact />}>
+              <PdfBesideDraftPane
+                doc={activePdfDoc}
+                page={activePdfPage}
+                highlight={activePdfHighlight}
+                textFallback={activePdfTextFallback}
+                libraryDocuments={libraryDocuments}
+                onSelectDoc={(nextDoc) => handleOpenDocBesideDraft(nextDoc, 1)}
+                onShowChat={handleSwitchPdfPaneToChat}
+                onClose={closePdfBesideDraft}
+                onInsertCitedQuote={(payload) => {
+                  onInsertCitedQuote?.(payload);
+                  if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                    setMobilePdfPane('draft');
+                  }
+                }}
+                onAskAboutSelection={(excerpt, docTitle) => {
+                  closePdfBesideDraft();
+                  onAskChatWithExcerpt({
+                    text: excerpt,
+                    sectionHeading: docTitle,
+                    mode: 'ask',
+                  });
+                }}
+                onReadingStatusUpdated={onLibraryReadingStatusUpdated}
+              />
+            </Suspense>
+          </div>
+
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize PDF reader and draft editor (double-click to reset)"
+            aria-valuenow={Math.round(besideDraftWidthPct)}
+            aria-valuemin={30}
+            aria-valuemax={62}
+            tabIndex={0}
+            data-testid="pdf-beside-split-handle"
+            title="Drag to resize · Double-click to reset split"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              setIsDraggingPdfSplit(true);
+            }}
+            onDoubleClick={(e) => {
+              e.preventDefault();
+              setBesideDraftWidthPct(DEFAULT_BESIDE_DRAFT_WIDTH_PCT);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                setBesideDraftWidthPct(besideDraftWidthPct - 3);
+              } else if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                setBesideDraftWidthPct(besideDraftWidthPct + 3);
+              } else if (e.key === 'Home') {
+                e.preventDefault();
+                setBesideDraftWidthPct(DEFAULT_BESIDE_DRAFT_WIDTH_PCT);
+              }
+            }}
+            className="print:hidden hidden lg:flex w-1 pointer-coarse:w-2 -mx-0.5 z-20 shrink-0 cursor-col-resize items-center justify-center group focus:outline-none"
+          >
+            <span
+              className={`w-px h-full transition-colors ${
+                isDraggingPdfSplit
+                  ? 'bg-accent'
+                  : 'bg-border group-hover:bg-accent/70 group-focus-visible:bg-accent'
+              }`}
+            />
+          </div>
+        </>
+      ) : (
+        !effectiveFullWidth && (
+          <div
+            style={
+              studioOpen ? { ['--chat-w' as string]: `${chatWidthPct}%` } : undefined
+            }
+            className={`print:hidden h-full min-w-0 shrink-0 ${
+              studioOpen
+                ? `w-full lg:w-[clamp(310px,var(--chat-w),58%)] ${
+                    mobileFocus === 'chat' ? 'flex' : 'hidden lg:flex'
+                  }`
+                : 'flex-1 flex'
+            }`}
+            data-testid="left-chat-pane"
+          >
+            <div className="w-full h-full min-w-0">
+              <Suspense fallback={<WorkspaceViewFallback label="Research Chat" />}>
               <ChatPane
                 session={session}
                 isDraftNewChat={isDraftNewChat}
@@ -665,9 +884,9 @@ export function SessionSplitWorkspace({
             </Suspense>
           </div>
         </div>
-      )}
+      ))}
 
-      {studioOpen && !effectiveFullWidth && (
+      {studioOpen && !effectiveFullWidth && !isPdfBesideDraftActive && (
         <div
           role="separator"
           aria-orientation="vertical"
@@ -712,16 +931,18 @@ export function SessionSplitWorkspace({
 
       <section
         aria-label="Research Studio Workspace"
-        inert={!studioOpen || undefined}
+        inert={(!studioOpen && !isPdfBesideDraftActive) || undefined}
         className={`min-w-0 h-full flex-col bg-surface relative print:block ${
-          !studioOpen
+          !studioOpen && !isPdfBesideDraftActive
             ? 'w-0 flex-none overflow-hidden border-0 hidden lg:flex'
-            : `flex-1 ${mobileFocus === 'workspace' ? 'flex' : 'hidden lg:flex'}`
+            : isPdfBesideDraftActive
+              ? `flex-1 ${mobilePdfPane === 'draft' ? 'flex' : 'hidden lg:flex'}`
+              : `flex-1 ${mobileFocus === 'workspace' ? 'flex' : 'hidden lg:flex'}`
         }`}
         data-testid="right-workspace-pane"
-        data-collapsed={!studioOpen ? 'true' : 'false'}
+        data-collapsed={!studioOpen && !isPdfBesideDraftActive ? 'true' : 'false'}
       >
-        {layoutSize === 'full' && !readingMode && studioOpen && (
+        {layoutSize === 'full' && !readingMode && studioOpen && !isPdfBesideDraftActive && (
           <div className="print:hidden hidden lg:flex items-center justify-between px-4 h-9 border-b border-border bg-surface">
             <Button
               variant="ghost"
@@ -846,6 +1067,8 @@ export function SessionSplitWorkspace({
               clearActivePdf();
               setRightPanelTab('report');
             }}
+            onOpenPdfBesideDraft={handleOpenDocBesideDraft}
+            onInsertCitedQuote={onInsertCitedQuote}
             libraryDocuments={libraryDocuments}
             onSelectPdfDoc={(doc) => {
               openPdfInRightPanel({ doc, page: 1 });
@@ -976,6 +1199,12 @@ export function SessionSplitWorkspace({
                       onConsumePendingChatAction={onConsumePendingChatAction}
                       summaries={summaries}
                       onSelectSession={onSelectSession}
+                      libraryDocuments={libraryDocuments}
+                      onOpenImportManuscript={onOpenImportManuscript}
+                      onOpenWholeThesisExport={onOpenWholeThesisExport}
+                      onOpenPdfBesideDraft={handleOpenDocBesideDraft}
+                      besideDraftOpen={isPdfBesideDraftActive}
+                      onClosePdfBesideDraft={closePdfBesideDraft}
                     />
                   </Suspense>
                 )}

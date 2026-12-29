@@ -112,6 +112,7 @@ export function StudioFeatureHost({
   onInsertMarkdown,
   onOpenLibraryPassage,
   onShowToast,
+  onOpenWholeThesisExport,
   initialClaimText,
 }: StudioFeatureHostProps) {
   const feature = useStudioFeature(featureId);
@@ -175,6 +176,7 @@ export function StudioFeatureHost({
           onInsertMarkdown={onInsertMarkdown}
           onOpenLibraryPassage={onOpenLibraryPassage}
           onShowToast={onShowToast}
+          onOpenWholeThesisExport={onOpenWholeThesisExport}
           initialClaimText={initialClaimText}
         />
       </Suspense>

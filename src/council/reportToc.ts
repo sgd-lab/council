@@ -27,6 +27,8 @@ export interface ParsedReportToc {
 export function stripInlineMarkdownForHeading(raw: string): string {
   return raw
     .replace(/\s+#+\s*$/, '')
+    .replace(/\[\^[A-Za-z0-9_-]{1,40}\]/g, '')
+    .replace(/\[@(?:fig|tbl):[A-Za-z0-9_-]{1,48}\]/gi, '')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
@@ -202,3 +204,131 @@ export function buildReportToc(
     topLevelCount: tree.length,
   };
 }
+
+export interface MarkdownSectionRange {
+  id: string;
+  level: 1 | 2 | 3 | 4;
+  startLine: number;
+  /** Exclusive end line index covering the heading, its body, and all nested deeper subsections. */
+  endLine: number;
+}
+
+const TRAILING_FOOTNOTE_DEF_RE = /^\[\^[A-Za-z0-9_-]{1,40}\]:/;
+
+/**
+ * Computes line spans `[startLine, endLine)` for every real heading in the document.
+ * Each section includes all child headings with deeper level (`child.level > node.level`),
+ * and stops before any trailing footnote definition block at the bottom of the manuscript.
+ */
+export function computeOutlineSectionRanges(markdown: string): MarkdownSectionRange[] {
+  const normalized = (markdown || '').replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const { flat } = buildReportToc(normalized);
+  const realNodes = flat.filter((n) => !n.isReferences);
+
+  // Locate where trailing footnote definitions begin so we never drag bottom definitions into the middle
+  let contentEndLine = lines.length;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed) continue;
+    if (TRAILING_FOOTNOTE_DEF_RE.test(trimmed)) {
+      contentEndLine = i;
+      continue;
+    }
+    break;
+  }
+  while (contentEndLine > 0 && !lines[contentEndLine - 1]!.trim()) {
+    contentEndLine -= 1;
+  }
+
+  return realNodes.map((node, idx) => {
+    let endLine = contentEndLine;
+    for (let j = idx + 1; j < realNodes.length; j += 1) {
+      if (realNodes[j]!.level <= node.level) {
+        endLine = realNodes[j]!.lineIndex;
+        break;
+      }
+    }
+    return {
+      id: node.id,
+      level: node.level,
+      startLine: node.lineIndex,
+      endLine: Math.max(node.lineIndex + 1, endLine),
+    };
+  });
+}
+
+/**
+ * Moves a heading section (including its body and all nested subsections) before or after
+ * another heading section in Markdown. Rejects moving a parent into one of its own descendants.
+ */
+export function moveOutlineSectionInMarkdown(
+  markdown: string,
+  sourceId: string,
+  targetId: string,
+  position: 'before' | 'after',
+): { markdown: string; moved: boolean } {
+  if (!sourceId || !targetId || sourceId === targetId) {
+    return { markdown, moved: false };
+  }
+
+  const normalized = (markdown || '').replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const ranges = computeOutlineSectionRanges(normalized);
+  const source = ranges.find((r) => r.id === sourceId);
+  const target = ranges.find((r) => r.id === targetId);
+  if (!source || !target) {
+    return { markdown, moved: false };
+  }
+
+  // Prevent dropping a section inside itself or its own nested child section
+  if (target.startLine >= source.startLine && target.startLine < source.endLine) {
+    return { markdown, moved: false };
+  }
+
+  // Trim trailing blank lines inside moved slice and normalize spacing on re-insertion
+  const rawSlice = lines.slice(source.startLine, source.endLine);
+  while (rawSlice.length > 0 && !rawSlice[rawSlice.length - 1]!.trim()) {
+    rawSlice.pop();
+  }
+
+  const insertLineOriginal = position === 'before' ? target.startLine : target.endLine;
+  // No-op check if already at exact destination
+  if (insertLineOriginal === source.startLine || insertLineOriginal === source.endLine) {
+    return { markdown, moved: false };
+  }
+
+  // Remove source lines
+  const withoutSource = [
+    ...lines.slice(0, source.startLine),
+    ...lines.slice(source.endLine),
+  ];
+
+  const removedLen = source.endLine - source.startLine;
+  const adjustedInsert =
+    insertLineOriginal > source.startLine
+      ? insertLineOriginal - removedLen
+      : insertLineOriginal;
+
+  const clampedInsert = Math.max(0, Math.min(withoutSource.length, adjustedInsert));
+  const before = withoutSource.slice(0, clampedInsert);
+  const after = withoutSource.slice(clampedInsert);
+
+  while (before.length > 0 && !before[before.length - 1]!.trim()) {
+    before.pop();
+  }
+  while (after.length > 0 && !after[0]!.trim()) {
+    after.shift();
+  }
+
+  const parts: string[] = [];
+  if (before.length > 0) parts.push(before.join('\n'));
+  parts.push(rawSlice.join('\n'));
+  if (after.length > 0) parts.push(after.join('\n'));
+
+  return {
+    markdown: parts.join('\n\n'),
+    moved: true,
+  };
+}
+

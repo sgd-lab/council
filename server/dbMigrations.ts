@@ -742,6 +742,45 @@ export const PROJECTS_DB_MIGRATIONS: readonly SchemaMigration[] = [
       }
     },
   },
+  {
+    version: 13,
+    name: 'custom_csl_styles_and_word_goals_v13',
+    up(db: DatabaseSync): void {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS custom_csl_styles (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          short_title TEXT NOT NULL,
+          category TEXT NOT NULL DEFAULT 'custom',
+          citation_mode TEXT NOT NULL DEFAULT 'author-date',
+          csl_xml TEXT NOT NULL,
+          parsed_rules_json TEXT NOT NULL DEFAULT '{}',
+          content_hash TEXT NOT NULL UNIQUE,
+          created_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_custom_csl_styles_hash
+          ON custom_csl_styles (content_hash);
+
+        CREATE INDEX IF NOT EXISTS idx_custom_csl_styles_created
+          ON custom_csl_styles (created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS session_writing_goals (
+          session_id TEXT PRIMARY KEY,
+          target_words INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL
+        );
+      `);
+    },
+    down(db: DatabaseSync): void {
+      db.exec(`
+        DROP TABLE IF EXISTS session_writing_goals;
+        DROP INDEX IF EXISTS idx_custom_csl_styles_created;
+        DROP INDEX IF EXISTS idx_custom_csl_styles_hash;
+        DROP TABLE IF EXISTS custom_csl_styles;
+      `);
+    },
+  },
 ];
 
 

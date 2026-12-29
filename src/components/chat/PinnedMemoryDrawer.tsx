@@ -1,10 +1,11 @@
-import { memo, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { memo, useMemo, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Check, Pencil, Pin, Plus, Trash2, X } from 'lucide-react';
 import type { PinnedMemoryItem, PinnedMemoryKind } from '../../council/longChatTypes';
 import { COUNCIL_MOTION } from '../../design/motion';
-import { OptionSelect } from '../ui';
+import { validateRequiredTextField } from '../../design/statusAndOptimisticHelpers';
+import { Button, EmptyState, FormField, OptionSelect, ResponsiveDrawer, Skeleton } from '../ui';
 import { formatTokenCount, LAYER2_PINNED_BUDGET_CAP_TOKENS } from './longChatHelpers';
 
 const MEMORY_KIND_META: Record<PinnedMemoryKind, { label: string; short: string }> = {
@@ -73,24 +74,13 @@ export const PinnedMemoryDrawer = memo(function PinnedMemoryDrawer({
   const [newKind, setNewKind] = useState<PinnedMemoryKind>('decision');
   const [newTitle, setNewTitle] = useState('');
   const [newContent, setNewContent] = useState('');
+  const [newTitleError, setNewTitleError] = useState<string | null>(null);
+  const [newContentError, setNewContentError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editContent, setEditContent] = useState('');
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
 
   const grouped = useMemo(() => {
     const map = new Map<PinnedMemoryKind, PinnedMemoryItem[]>();
@@ -108,18 +98,23 @@ export const PinnedMemoryDrawer = memo(function PinnedMemoryDrawer({
 
   const handleSubmitAdd = async (e: FormEvent) => {
     e.preventDefault();
-    const title = newTitle.trim();
-    const content = newContent.trim();
-    if (!title || !content) {
-      setError('Both title and content are required.');
+    const titleCheck = validateRequiredTextField(newTitle, 'Title', { minLength: 2, maxLength: 140 });
+    const contentCheck = validateRequiredTextField(newContent, 'Memory content', { minLength: 4 });
+    setNewTitleError(titleCheck.error);
+    setNewContentError(contentCheck.error);
+    if (!titleCheck.valid || !contentCheck.valid) {
       return;
     }
+    const title = newTitle.trim();
+    const content = newContent.trim();
     setBusyId('__add__');
     setError(null);
     try {
       await onAdd({ kind: newKind, title, content });
       setNewTitle('');
       setNewContent('');
+      setNewTitleError(null);
+      setNewContentError(null);
       setAdding(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save pinned memory.');
@@ -152,52 +147,36 @@ export const PinnedMemoryDrawer = memo(function PinnedMemoryDrawer({
     Math.round((totalTokens / LAYER2_PINNED_BUDGET_CAP_TOKENS) * 100),
   );
 
-  if (typeof document === 'undefined') return null;
-
-  return createPortal(
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[75] flex justify-end bg-[var(--c-backdrop)]"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) onClose();
-          }}
-        >
-          <motion.aside
-            role="dialog"
-            aria-label="Pinned Memory"
-            data-testid="pinned-memory-drawer"
-            initial={{ x: '100%' }}
-            animate={{ x: 0 }}
-            exit={{ x: '100%' }}
-            transition={COUNCIL_MOTION.springDrawer}
-            className="w-full max-w-md h-full bg-paper border-l border-hairline flex flex-col shadow-[var(--shadow-elevated)]"
-          >
-            <div className="shrink-0 px-5 py-3.5 border-b border-hairline bg-desk flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Pin className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
-                <div className="min-w-0">
-                  <h2 className="font-editorial text-[18px] font-medium text-ink leading-tight">
-                    Pinned Memory
-                  </h2>
-                  <p className="text-[11px] text-ink-muted">
-                    Verbatim Layer 2 context preserved across every compaction
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close pinned memory drawer"
-                className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-recessed transition-colors"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-
+  return (
+    <ResponsiveDrawer
+      open={open}
+      onClose={onClose}
+      size="md"
+      ariaLabel="Pinned Memory"
+      data-testid="pinned-memory-drawer"
+      icon={<Pin className="w-4 h-4 text-accent" aria-hidden="true" />}
+      title="Pinned Memory"
+      subtitle="Verbatim Layer 2 context preserved across every compaction"
+      bodyClassName="flex flex-col"
+      footer={
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between font-mono tabular-nums text-[11px]">
+            <span className="text-ink-muted">Layer 2 Pinned Budget</span>
+            <span className={budgetPct >= 85 ? 'text-signal-warn font-medium' : 'text-ink'}>
+              {formatTokenCount(totalTokens)} / {formatTokenCount(LAYER2_PINNED_BUDGET_CAP_TOKENS)} tok
+            </span>
+          </div>
+          <div className="h-[3px] w-full rounded-full bg-recessed overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all duration-200 ${
+                budgetPct >= 92 ? 'bg-signal-error' : budgetPct >= 75 ? 'bg-signal-warn' : 'bg-accent'
+              }`}
+              style={{ width: `${Math.min(100, budgetPct)}%` }}
+            />
+          </div>
+        </div>
+      }
+    >
             <div className="shrink-0 px-5 py-2.5 border-b border-hairline bg-paper flex items-center justify-between gap-2">
               <span className="font-mono tabular-nums text-[11px] text-ink-muted">
                 {items.filter((i) => i.active).length} active · {items.length} total
@@ -237,43 +216,100 @@ export const PinnedMemoryDrawer = memo(function PinnedMemoryDrawer({
                     transition={COUNCIL_MOTION.springTactile}
                     className="overflow-hidden"
                   >
-                    <div className="rounded-xl border border-hairline-strong bg-desk p-3.5 space-y-2.5">
-                      <div className="flex items-center gap-2">
-                        <label htmlFor="pin-kind-select" className="sr-only">
-                          Memory kind
-                        </label>
-                        <OptionSelect<PinnedMemoryKind>
-                          id="pin-kind-select"
-                          ariaLabel="Memory kind"
-                          value={newKind}
-                          onChange={setNewKind}
-                          size="xs"
-                          minMenuWidth="w-44"
-                          options={KIND_ORDER.map((k) => ({
-                            value: k,
-                            label: MEMORY_KIND_META[k].short,
-                            description: MEMORY_KIND_META[k].label,
-                          }))}
-                        />
-                        <input
-                          type="text"
-                          value={newTitle}
-                          onChange={(e) => setNewTitle(e.target.value)}
-                          placeholder="Short title"
-                          className="flex-1 min-w-0 rounded-lg border border-hairline bg-paper px-2.5 py-1 text-[12px] text-ink placeholder:text-ink-faint focus:outline-none focus:border-accent"
-                        />
+                    <div className="rounded-xl border border-hairline-strong bg-desk p-3.5 space-y-3">
+                      <div className="flex items-start gap-2">
+                        <div className="shrink-0 pt-5">
+                          <label htmlFor="pin-kind-select" className="sr-only">
+                            Memory kind
+                          </label>
+                          <OptionSelect<PinnedMemoryKind>
+                            id="pin-kind-select"
+                            ariaLabel="Memory kind"
+                            value={newKind}
+                            onChange={setNewKind}
+                            size="xs"
+                            minMenuWidth="w-44"
+                            options={KIND_ORDER.map((k) => ({
+                              value: k,
+                              label: MEMORY_KIND_META[k].short,
+                              description: MEMORY_KIND_META[k].label,
+                            }))}
+                          />
+                        </div>
+                        <FormField
+                          htmlFor="pin-new-title"
+                          label="Title"
+                          required
+                          error={newTitleError}
+                          className="flex-1 min-w-0"
+                        >
+                          {(binding) => (
+                            <input
+                              {...binding}
+                              type="text"
+                              value={newTitle}
+                              onChange={(e) => {
+                                const next = e.target.value;
+                                setNewTitle(next);
+                                if (newTitleError) {
+                                  const res = validateRequiredTextField(next, 'Title', { minLength: 2, maxLength: 140 });
+                                  if (res.valid) setNewTitleError(null);
+                                }
+                              }}
+                              onBlur={() =>
+                                setNewTitleError(
+                                  validateRequiredTextField(newTitle, 'Title', { minLength: 2, maxLength: 140 }).error,
+                                )
+                              }
+                              placeholder="Short title"
+                              data-testid="pinned-memory-title-input"
+                              className={`w-full rounded-lg border bg-paper px-2.5 py-1 text-[12px] text-ink placeholder:text-ink-faint focus:outline-none ${
+                                binding['aria-invalid'] ? 'border-signal-error focus:border-signal-error' : 'border-hairline focus:border-accent'
+                              }`}
+                            />
+                          )}
+                        </FormField>
                       </div>
-                      <textarea
-                        rows={3}
-                        value={newContent}
-                        onChange={(e) => setNewContent(e.target.value)}
-                        placeholder="Exact fact, constraint, decision, or preference to keep verbatim…"
-                        className="w-full resize-y rounded-lg border border-hairline bg-paper px-2.5 py-1.5 text-[12.5px] text-ink placeholder:text-ink-faint focus:outline-none focus:border-accent"
-                      />
+                      <FormField
+                        htmlFor="pin-new-content"
+                        label="Verbatim context"
+                        required
+                        error={newContentError}
+                      >
+                        {(binding) => (
+                          <textarea
+                            {...binding}
+                            rows={3}
+                            value={newContent}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              setNewContent(next);
+                              if (newContentError) {
+                                const res = validateRequiredTextField(next, 'Memory content', { minLength: 4 });
+                                if (res.valid) setNewContentError(null);
+                              }
+                            }}
+                            onBlur={() =>
+                              setNewContentError(
+                                validateRequiredTextField(newContent, 'Memory content', { minLength: 4 }).error,
+                              )
+                            }
+                            placeholder="Exact fact, constraint, decision, or preference to keep verbatim…"
+                            data-testid="pinned-memory-content-input"
+                            className={`w-full resize-y rounded-lg border bg-paper px-2.5 py-1.5 text-[12.5px] text-ink placeholder:text-ink-faint focus:outline-none ${
+                              binding['aria-invalid'] ? 'border-signal-error focus:border-signal-error' : 'border-hairline focus:border-accent'
+                            }`}
+                          />
+                        )}
+                      </FormField>
                       <div className="flex items-center justify-end gap-2">
                         <button
                           type="button"
-                          onClick={() => setAdding(false)}
+                          onClick={() => {
+                            setAdding(false);
+                            setNewTitleError(null);
+                            setNewContentError(null);
+                          }}
                           className="px-2.5 py-1 text-[11.5px] text-ink-muted hover:text-ink"
                         >
                           Cancel
@@ -293,16 +329,36 @@ export const PinnedMemoryDrawer = memo(function PinnedMemoryDrawer({
               </AnimatePresence>
 
               {loading && items.length === 0 ? (
-                <div className="py-10 text-center font-mono text-[11.5px] text-ink-muted">
-                  Loading pinned memory…
+                <div role="status" aria-busy="true" aria-label="Loading pinned memory" className="space-y-3 py-2">
+                  {Array.from({ length: 3 }).map((_, idx) => (
+                    <div key={idx} className="rounded-xl border border-hairline bg-desk/60 p-3.5 space-y-2">
+                      <Skeleton className="h-4 w-[58%]" />
+                      <Skeleton className="h-3 w-[36%]" />
+                      <Skeleton className="h-10 w-full rounded-lg" />
+                    </div>
+                  ))}
                 </div>
               ) : grouped.length === 0 ? (
-                <div className="py-10 text-center space-y-2">
-                  <p className="font-editorial text-[16px] text-ink">No pinned memories yet</p>
-                  <p className="text-[12px] text-ink-muted max-w-xs mx-auto leading-relaxed">
-                    Pin key goals, constraints, decisions, or message excerpts so they stay verbatim after 500+ turns.
-                  </p>
-                </div>
+                <EmptyState
+                  data-testid="pinned-memory-empty"
+                  icon={<Pin className="size-4 text-accent" aria-hidden="true" />}
+                  title="No pinned memories yet"
+                  description="Pin key goals, constraints, decisions, or message excerpts so they stay verbatim after 500+ turns."
+                  action={
+                    !adding ? (
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          setAdding(true);
+                          setError(null);
+                        }}
+                      >
+                        <Plus className="size-3.5" aria-hidden="true" />
+                        <span>Add First Memory</span>
+                      </Button>
+                    ) : undefined
+                  }
+                />
               ) : (
                 grouped.map((group) => (
                   <section key={group.kind} className="space-y-2">
@@ -442,28 +498,7 @@ export const PinnedMemoryDrawer = memo(function PinnedMemoryDrawer({
                 ))
               )}
             </div>
-
-            <div className="shrink-0 px-5 py-3 border-t border-hairline bg-desk space-y-1.5">
-              <div className="flex items-center justify-between font-mono tabular-nums text-[11px]">
-                <span className="text-ink-muted">Layer 2 Pinned Budget</span>
-                <span className={budgetPct >= 85 ? 'text-signal-warn font-medium' : 'text-ink'}>
-                  {formatTokenCount(totalTokens)} / {formatTokenCount(LAYER2_PINNED_BUDGET_CAP_TOKENS)} tok
-                </span>
-              </div>
-              <div className="h-[3px] w-full rounded-full bg-recessed overflow-hidden">
-                <div
-                  className={`h-full rounded-full transition-all duration-200 ${
-                    budgetPct >= 92 ? 'bg-signal-error' : budgetPct >= 75 ? 'bg-signal-warn' : 'bg-accent'
-                  }`}
-                  style={{ width: `${Math.min(100, budgetPct)}%` }}
-                />
-              </div>
-            </div>
-          </motion.aside>
-        </motion.div>
-      )}
-    </AnimatePresence>,
-    document.body,
+    </ResponsiveDrawer>
   );
 });
 

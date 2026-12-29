@@ -12,6 +12,7 @@ import type { LibraryPassageFocus } from '../KnowledgeVaultView';
 import type { ReportExcerptPayload } from '../RichReportEditor';
 import type { InlineDiffProposal } from '../InlineDiffBanner';
 import type { ChatManuscriptActionPayload } from '../../council/manuscriptPatch';
+import type { LibraryDocument } from '../../council/client';
 
 export type ReportSurfaceMode = 'document' | 'matrix' | 'review' | 'source';
 export type ReportFontStyle = 'serif' | 'sans';
@@ -69,6 +70,12 @@ export interface ReportStudioViewProps {
   openExportMenuSignal?: number;
   summaries?: ReadonlyArray<CouncilSummary>;
   onSelectSession?: (councilId: string) => void;
+  libraryDocuments?: LibraryDocument[];
+  onOpenImportManuscript?: () => void;
+  onOpenWholeThesisExport?: (projectId?: string) => void;
+  onOpenPdfBesideDraft?: (doc: LibraryDocument, page?: number) => void;
+  besideDraftOpen?: boolean;
+  onClosePdfBesideDraft?: () => void;
 }
 
 export const CSL_STYLE_OPTIONS: Array<{ id: CslStyleId; label: string }> = [

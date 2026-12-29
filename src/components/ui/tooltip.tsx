@@ -24,12 +24,12 @@ export function TooltipPopup({
         side={side}
         align={align}
         collisionPadding={10}
-        className="z-50 pointer-events-none"
+        className="z-[95] pointer-events-none"
       >
         <TooltipPrimitive.Popup
           data-slot="tooltip-popup"
           className={cn(
-            'rounded-lg border border-hairline-strong/80 bg-ink text-paper px-2.5 py-1.5 text-[11px] font-medium leading-snug shadow-[var(--shadow-popover)] outline-none max-w-[232px] origin-[var(--transform-origin)] transition-[opacity,transform] duration-120 ease-out data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.96] data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.96]',
+            'hidden [@media(hover:hover)]:block rounded-lg border border-hairline-strong/80 bg-ink text-paper px-2.5 py-1.5 text-[11px] font-medium leading-snug shadow-[var(--shadow-popover)] outline-none max-w-[248px] origin-[var(--transform-origin)] transition-[opacity,transform] duration-120 ease-out data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.96] data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.96]',
             className,
           )}
           {...props}

@@ -11,6 +11,7 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  Download,
   FolderPlus,
   Link2,
   Pencil,
@@ -32,7 +33,7 @@ import {
   useAbortableQuery,
 } from '../../hooks/useAbortableQuery';
 import { cn } from '../../lib/utils';
-import { Button, Input, Spinner } from '../ui';
+import { Button, Input, OptionSelect, Spinner } from '../ui';
 import {
   notifyProjectsChanged,
   PROJECTS_CHANGED_EVENT,
@@ -69,6 +70,7 @@ const ProjectChaptersDrawer = memo(function ProjectChaptersDrawer({
   onClose,
   onSelectSession,
   onShowToast,
+  onOpenWholeThesisExport,
 }: StudioFeatureComponentProps) {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [showCreateProject, setShowCreateProject] = useState(false);
@@ -416,19 +418,21 @@ const ProjectChaptersDrawer = memo(function ProjectChaptersDrawer({
               <label htmlFor="drawer-project-kind" className="text-[11px] text-ink-muted shrink-0">
                 Type
               </label>
-              <select
+              <OptionSelect<ProjectKind>
                 id="drawer-project-kind"
-                data-testid="drawer-project-kind-select"
+                testId="drawer-project-kind-select"
+                ariaLabel="Project type"
                 value={newProjectKind}
-                onChange={(e) => setNewProjectKind(e.target.value as ProjectKind)}
-                className="flex-1 h-7 rounded-md border border-hairline bg-surface px-2 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-accent"
-              >
-                {PROJECT_KIND_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                onChange={setNewProjectKind}
+                options={PROJECT_KIND_OPTIONS.map((opt) => ({
+                  value: opt.value,
+                  label: opt.label,
+                }))}
+                size="xs"
+                fullWidth
+                minMenuWidth="w-[220px]"
+                className="flex-1 bg-surface"
+              />
             </div>
             <p className="text-[11px] text-ink-muted">
               Current manuscript will be linked as Chapter 1.
@@ -499,22 +503,25 @@ const ProjectChaptersDrawer = memo(function ProjectChaptersDrawer({
                 )}
               </div>
               <div className="flex items-center gap-1.5">
-                <select
+                <OptionSelect
                   id="drawer-active-project"
-                  data-testid="drawer-project-select"
+                  testId="drawer-project-select"
+                  ariaLabel="Active project"
                   value={activeProject?.id ?? ''}
-                  onChange={(e) => {
-                    setSelectedProjectId(e.target.value);
+                  onChange={(nextId) => {
+                    setSelectedProjectId(nextId);
                     setConfirmDeleteProjectId(null);
                   }}
-                  className="flex-1 min-w-0 h-8 rounded-md border border-hairline bg-desk px-2 text-xs font-medium text-ink focus:outline-none focus:ring-2 focus:ring-accent"
-                >
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.title} ({KIND_LABELS[p.kind]})
-                    </option>
-                  ))}
-                </select>
+                  options={projects.map((p) => ({
+                    value: p.id,
+                    label: p.title,
+                    meta: KIND_LABELS[p.kind],
+                  }))}
+                  size="sm"
+                  fullWidth
+                  minMenuWidth="w-[280px]"
+                  className="flex-1 min-w-0 bg-desk"
+                />
                 {activeProject &&
                   (confirmDeleteProjectId === activeProject.id ? (
                     <div className="flex items-center gap-1 shrink-0">
@@ -550,6 +557,19 @@ const ProjectChaptersDrawer = memo(function ProjectChaptersDrawer({
                     </Button>
                   ))}
               </div>
+              {activeProject && onOpenWholeThesisExport && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => onOpenWholeThesisExport(activeProject.id)}
+                  disabled={activeProject.chapters.length === 0}
+                  data-testid="project-export-whole-thesis-btn"
+                  className="w-full justify-center gap-1.5 border-accent/35 bg-accent-tint/40 hover:bg-accent-tint text-ink"
+                >
+                  <Download className="size-3.5 text-accent" aria-hidden="true" />
+                  <span>Export Whole Thesis…</span>
+                </Button>
+              )}
             </div>
 
             {activeProject && (
@@ -646,26 +666,25 @@ const ProjectChaptersDrawer = memo(function ProjectChaptersDrawer({
                     />
 
                     {newChapterMode === 'link' && availableLinkSessions.length > 0 && (
-                      <select
+                      <OptionSelect
+                        ariaLabel="Select existing session to link"
                         value={linkSessionId}
-                        onChange={(e) => {
-                          setLinkSessionId(e.target.value);
+                        onChange={(nextId) => {
+                          setLinkSessionId(nextId);
                           if (!newChapterTitle.trim()) {
-                            const found = availableLinkSessions.find(
-                              (s) => s.id === e.target.value,
-                            );
+                            const found = availableLinkSessions.find((s) => s.id === nextId);
                             if (found) setNewChapterTitle(found.title);
                           }
                         }}
-                        aria-label="Select existing session to link"
-                        className="w-full h-7 rounded-md border border-hairline bg-surface px-2 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-accent"
-                      >
-                        {availableLinkSessions.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.title}
-                          </option>
-                        ))}
-                      </select>
+                        options={availableLinkSessions.map((s) => ({
+                          value: s.id,
+                          label: s.title,
+                        }))}
+                        size="xs"
+                        fullWidth
+                        minMenuWidth="w-[280px]"
+                        className="bg-surface"
+                      />
                     )}
 
                     <div className="flex items-center justify-end gap-1.5">

@@ -171,6 +171,9 @@ import {
   isAirGapEnabled,
   parseAirGapConfig,
 } from './server/airGapGuard';
+import { createAuthoringRouter } from './server/routes/authoringRoutes';
+import { createCslRoutes } from './server/routes/cslRoutes';
+import { hydrateCustomCslStylesIntoFormatter } from './server/customCslStore';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST?.trim() || '127.0.0.1';
@@ -1693,6 +1696,7 @@ async function startServer() {
 
   app.use(createProviderRouter());
   app.use(createLibraryRouter());
+  app.use(createAuthoringRouter());
   app.use(createPhase2Router());
   app.use(createLongChatRouter());
   app.use(createExportRouter());
@@ -1728,6 +1732,12 @@ app.use(createBackupRouter());
   app.use(createOrchestrationRouter(orchestrator));
   app.use(createSpeechRouter());
   app.use('/api/projects', createProjectsRouter());
+  app.use('/api/csl-styles', createCslRoutes());
+  try {
+    hydrateCustomCslStylesIntoFormatter();
+  } catch {
+    // Non-fatal if DB initializes lazily
+  }
   app.use('/api/novelty', createNoveltyRouter());
   app.use('/api/disagreement', createDisagreementRouter());
   app.use('/api/terms', createTermDriftRouter());

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { MessageAiIcon } from './components/icons';
 import type {
@@ -6,6 +6,7 @@ import type {
   ChatMessage,
   CouncilMember,
   CouncilSession,
+  LibraryReadingStatus,
   ModelCatalogEntry,
   ModelCatalogMeta,
   SessionUsageSummary,
@@ -33,7 +34,14 @@ import {
   WorkspaceTabBar,
   type StudioPanelMode,
 } from './components/WorkspaceTabBar';
+import { MobileBottomDock } from './components/MobileBottomDock';
 import { LeftNavigationRail } from './components/LeftNavigationRail';
+import { PastePreviewDrawer } from './components/PastePreviewDrawer';
+import {
+  PASTE_PREVIEW_EVENT,
+  type PastePreviewRequestDetail,
+} from './components/pastePreviewEvents';
+import { extractClipboardFiles } from './components/chat/chatHelpers';
 import { AppSidebarLayout } from './components/layout/AppSidebarLayout';
 import { AppOverlays } from './components/app/AppOverlays';
 import { useCommandPaletteActions } from './components/app/useCommandPaletteActions';
@@ -56,15 +64,23 @@ import {
   type StudioMode,
 } from './components/app/workspaceNavigation';
 import { WorkspaceViewFallback } from './components/app/WorkspaceViewFallback';
+import { Button, StatusBanner } from './components/ui';
+import {
+  dismissPersistentBannerKey,
+  shouldShowPersistentBanner,
+} from './design/statusAndOptimisticHelpers';
 import {
   requestOpenStudioFeature,
   STUDIO_FEATURE_OPEN_EVENT,
 } from './components/studio/featurePanelRegistry';
 import { markWhatsNewSeen } from './council/whatsNew';
+import type { LibraryPassageFocus } from './components/KnowledgeVaultView';
+import type { PdfHighlight } from './components/PdfPassageViewer';
 import {
   mapRawStatusToSubagentDisplay,
   useComposerStore,
   useOrchestrationStreamStore,
+  useResearchPanelsStore,
   useThemeStore,
   useThreadStore,
   useUiLayoutStore,
@@ -83,6 +99,16 @@ const loadSessionSplitWorkspace = () =>
   import('./components/app/SessionSplitWorkspace').then((m) => ({
     default: m.SessionSplitWorkspace,
   }));
+const ImportManuscriptDrawer = lazy(() =>
+  import('./components/studio/ImportManuscriptDrawer').then((m) => ({
+    default: m.ImportManuscriptDrawer,
+  })),
+);
+const WholeThesisExportDrawer = lazy(() =>
+  import('./components/studio/WholeThesisExportDrawer').then((m) => ({
+    default: m.WholeThesisExportDrawer,
+  })),
+);
 
 const HomeLaunchpadView = lazy(loadHomeLaunchpadView);
 const SettingsWorkspaceView = lazy(loadSettingsWorkspaceView);
@@ -133,6 +159,11 @@ export default function App() {
   const setChatWidthPct = useUiLayoutStore((s) => s.setChatWidthPct);
   const layoutSize = useUiLayoutStore((s) => s.layoutSize);
   const setLayoutSize = useUiLayoutStore((s) => s.setLayoutSize);
+  const setRightPanelTab = useUiLayoutStore((s) => s.setRightPanelTab);
+  const openPdfBesideDraftStore = useResearchPanelsStore((s) => s.openPdfBesideDraft);
+  const [importManuscriptOpen, setImportManuscriptOpen] = useState(false);
+  const [wholeThesisExportOpen, setWholeThesisExportOpen] = useState(false);
+  const [wholeThesisProjectId, setWholeThesisProjectId] = useState<string | null>(null);
   const isDraggingSplit = useUiLayoutStore((s) => s.isDraggingSplit);
   const setIsDraggingSplit = useUiLayoutStore((s) => s.setIsDraggingSplit);
   const monitorBusy = useUiLayoutStore((s) => s.monitorBusy);
@@ -227,6 +258,35 @@ export default function App() {
   const activeWsThreadId = useOrchestrationStreamStore((s) => s.activeThreadId);
 
   const prevStageRef = useRef<string | null>(null);
+  const [pasteQueue, setPasteQueue] = useState<PastePreviewRequestDetail | null>(null);
+  const [dismissedBannerKeys, setDismissedBannerKeys] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    const onPastePreviewRequest = (ev: Event) => {
+      const detail = (ev as CustomEvent<PastePreviewRequestDetail>).detail;
+      if (detail?.files && detail.files.length > 0) {
+        setPasteQueue(detail);
+      }
+    };
+
+    const onGlobalWindowPaste = (ev: ClipboardEvent) => {
+      if (ev.defaultPrevented) return;
+      const target = ev.target;
+      if (target instanceof Element && target.closest('[data-testid="paste-preview-drawer"]')) return;
+      if (target instanceof HTMLInputElement && target.type !== 'file') return;
+      const files = extractClipboardFiles(ev.clipboardData);
+      if (files.length === 0) return;
+      ev.preventDefault();
+      setPasteQueue({ files, sourceLabel: 'Workspace' });
+    };
+
+    window.addEventListener(PASTE_PREVIEW_EVENT, onPastePreviewRequest);
+    window.addEventListener('paste', onGlobalWindowPaste);
+    return () => {
+      window.removeEventListener(PASTE_PREVIEW_EVENT, onPastePreviewRequest);
+      window.removeEventListener('paste', onGlobalWindowPaste);
+    };
+  }, []);
   const prevAuditBusyRef = useRef(false);
   const splitContainerRef = useRef<HTMLDivElement>(null);
 
@@ -331,7 +391,7 @@ export default function App() {
     handleOpenSettingsSection,
     handleBackToApp,
     handleOpenDocumentTab,
-    handleOpenLibraryPassage,
+    handleOpenLibraryPassage: openLibraryPassageInTab,
     clearActiveTabFocusCitation,
   } = useWorkspaceTabs({
     initialRoute,
@@ -631,6 +691,7 @@ export default function App() {
     setStudioOpen,
     setStudioPanelMode,
     setReportSurfaceMode,
+    setLayoutSize,
     setSummaries,
     setTabs,
     setActiveTabId,
@@ -882,23 +943,139 @@ export default function App() {
     [readingMode, layoutSize, handleLayoutSizeChange, showToast, actions, selectedChatMode],
   );
 
+  const handleOpenWholeThesisExport = useCallback((projectId?: string) => {
+    setWholeThesisProjectId(projectId ?? null);
+    setWholeThesisExportOpen(true);
+  }, []);
+
+  const handleLibraryReadingStatusUpdated = useCallback(
+    (docId: string, status: LibraryReadingStatus) => {
+      setLibraryDocuments((prev) =>
+        prev.map((d) => (d.id === docId ? { ...d, readingStatus: status } : d)),
+      );
+    },
+    [setLibraryDocuments],
+  );
+
+  const handleOpenPdfBesideDraft = useCallback(
+    (
+      doc: LibraryDocument,
+      page = 1,
+      opts?: { highlight?: PdfHighlight | null; textFallback?: string | null },
+    ) => {
+      setReadingMode(false);
+      openPdfBesideDraftStore({
+        doc,
+        page,
+        highlight: opts?.highlight ?? null,
+        textFallback: opts?.textFallback ?? null,
+      });
+      setStudioOpen(true);
+      setRightPanelTab('report');
+      setStudioPanelMode('document');
+      setReportSurfaceMode('document');
+      setMobileFocus('workspace');
+
+      if (session && !isDraftNewChat) {
+        if (activeTab.kind !== 'session') {
+          openOrFocusTab(makeSessionTab(session.id, session.title));
+        }
+        return;
+      }
+
+      if (summaries.length > 0) {
+        const target = summaries[0]!;
+        setIsDraftNewChat(false);
+        setActiveId(target.id);
+        openOrFocusTab(makeSessionTab(target.id, target.title));
+        return;
+      }
+
+      void actions.handleCreateBlankDocument();
+    },
+    [
+      setReadingMode,
+      openPdfBesideDraftStore,
+      setStudioOpen,
+      setRightPanelTab,
+      setStudioPanelMode,
+      setReportSurfaceMode,
+      setMobileFocus,
+      session,
+      isDraftNewChat,
+      activeTab.kind,
+      openOrFocusTab,
+      summaries,
+      setIsDraftNewChat,
+      setActiveId,
+      actions,
+    ],
+  );
+
+  const handleOpenLibraryPassage = useCallback(
+    (focus: LibraryPassageFocus) => {
+      if (activeTab.kind === 'session' && session && !isDraftNewChat) {
+        const matched = libraryDocuments.find((d) => d.id === focus.docId);
+        if (matched) {
+          const highlight: PdfHighlight | null =
+            focus.text || focus.bbox || focus.bboxes
+              ? {
+                  page: focus.page ?? 1,
+                  bbox: focus.bbox,
+                  bboxes: focus.bboxes,
+                  text: focus.text,
+                }
+              : null;
+          handleOpenPdfBesideDraft(matched, focus.page ?? 1, {
+            highlight,
+            textFallback: focus.text ?? null,
+          });
+          return;
+        }
+      }
+      openLibraryPassageInTab(focus);
+    },
+    [
+      activeTab.kind,
+      session,
+      isDraftNewChat,
+      libraryDocuments,
+      handleOpenPdfBesideDraft,
+      openLibraryPassageInTab,
+    ],
+  );
+
   const handleRouteChatActionToManuscript = useCallback(
-    (payload: ChatManuscriptActionPayload) => {
-      if (!session) {
+    (payload: ChatManuscriptActionPayload, targetSessionOverride?: CouncilSession | null) => {
+      const targetSession = targetSessionOverride ?? session;
+      if (!targetSession) {
         showToast('Open or create a manuscript session first.');
         return;
       }
       if (activeTab.kind !== 'session') {
-        openOrFocusTab(makeSessionTab(session.id, session.title));
+        openOrFocusTab(makeSessionTab(targetSession.id, targetSession.title));
       }
       setReadingMode(false);
       setStudioOpen(true);
+      setRightPanelTab('report');
       setStudioPanelMode('document');
       setReportSurfaceMode('document');
       setMobileFocus('workspace');
       setPendingManuscriptAction(payload);
     },
-    [session, activeTab.kind, openOrFocusTab, showToast],
+    [
+      session,
+      activeTab.kind,
+      openOrFocusTab,
+      setReadingMode,
+      setStudioOpen,
+      setRightPanelTab,
+      setStudioPanelMode,
+      setReportSurfaceMode,
+      setMobileFocus,
+      setPendingManuscriptAction,
+      showToast,
+    ],
   );
 
   const handleInsertIntoManuscript = useCallback(
@@ -916,19 +1093,75 @@ export default function App() {
   );
 
   const handleInsertCitedQuote = useCallback(
-    (payload: CitedPdfQuotePayload) => {
-      const action = formatCitedQuoteAsManuscriptAction(payload);
-      handleRouteChatActionToManuscript(action);
-      showToast(`Inserted cited quote from "${payload.title}" (p. ${payload.page}).`);
+    async (payload: CitedPdfQuotePayload) => {
+      let targetSession: CouncilSession | null =
+        session && !isDraftNewChat ? session : null;
+
+      if (!targetSession) {
+        try {
+          const created = await councilClient.createCouncil({
+            title: 'Untitled Manuscript',
+            researchBrief: '',
+            autoRun: false,
+          });
+          targetSession = created;
+          setIsDraftNewChat(false);
+          setActiveId(created.id);
+          applyServerUpdate(created, created.streamSeq);
+          openOrFocusTab(makeSessionTab(created.id, created.title));
+          void refreshSummaries();
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Unable to create draft for quote.');
+          return;
+        }
+      }
+
+      let resolvedEvidenceId = payload.evidenceId;
+      if (payload.docId) {
+        try {
+          const linked = await councilClient.linkLibraryDocToEvidence(targetSession.id, {
+            docId: payload.docId,
+            pageNumber: payload.page,
+            excerpt: payload.quote,
+          });
+          resolvedEvidenceId = linked.evidence.id;
+          targetSession = linked.session;
+          handleSessionUpdatedFromChild(linked.session);
+        } catch {
+          // Graceful fallback: insert quote with title & page number even if evidence link fails
+        }
+      }
+
+      const action = formatCitedQuoteAsManuscriptAction({
+        ...payload,
+        evidenceId: resolvedEvidenceId,
+      });
+      handleRouteChatActionToManuscript(action, targetSession);
+      const label =
+        payload.mode === 'paraphrase'
+          ? `Inserted citation for "${payload.title}" (p. ${payload.page}).`
+          : `Sent quote from "${payload.title}" (p. ${payload.page}) to Draft.`;
+      showToast(label);
     },
-    [handleRouteChatActionToManuscript, showToast],
+    [
+      session,
+      isDraftNewChat,
+      setIsDraftNewChat,
+      setActiveId,
+      applyServerUpdate,
+      openOrFocusTab,
+      refreshSummaries,
+      handleSessionUpdatedFromChild,
+      handleRouteChatActionToManuscript,
+      showToast,
+    ],
   );
 
   useEffect(() => {
     const onCitedQuoteEvent = (evt: Event) => {
       const detail = (evt as CustomEvent<CitedPdfQuotePayload>).detail;
       if (detail && typeof detail.quote === 'string' && detail.quote.trim()) {
-        handleInsertCitedQuote(detail);
+        void handleInsertCitedQuote(detail);
       }
     };
     window.addEventListener('council:insert-cited-quote', onCitedQuoteEvent);
@@ -1056,11 +1289,60 @@ export default function App() {
     handleReopenClosedTab,
     navigateToMode,
     handleStartNewChat,
+    handleCreateBlankDocument: () => void actions.handleCreateBlankDocument(),
+    onOpenImportManuscript: () => setImportManuscriptOpen(true),
+    onOpenWholeThesisExport: () => handleOpenWholeThesisExport(),
     handleWakeAllPieces: actions.handleWakeAllPieces,
     handleRunCitationAudit: actions.handleRunCitationAudit,
     handleAllocateModels: actions.handleAllocateModels,
     showToast,
   });
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && e.shiftKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        void actions.handleCreateBlankDocument();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [actions]);
+
+  const handleManuscriptImported = useCallback(
+    (result: { session: CouncilSession; mode: 'new' | 'replace'; linkedEvidenceCount: number }) => {
+      setIsDraftNewChat(false);
+      setActiveId(result.session.id);
+      applyServerUpdate(result.session, result.session.streamSeq);
+      setStudioOpen(true);
+      setStudioPanelMode('document');
+      setReportSurfaceMode('document');
+      setLayoutSize('full');
+      openOrFocusTab(makeSessionTab(result.session.id, result.session.title));
+      void refreshSummaries();
+      const linkedSuffix =
+        result.linkedEvidenceCount > 0
+          ? ` (${result.linkedEvidenceCount} Library paper${result.linkedEvidenceCount === 1 ? '' : 's'} linked)`
+          : '';
+      showToast(
+        result.mode === 'replace'
+          ? `Replaced draft with imported manuscript${linkedSuffix}.`
+          : `Imported "${result.session.title}" into Draft Studio${linkedSuffix}.`,
+      );
+    },
+    [
+      setIsDraftNewChat,
+      setActiveId,
+      applyServerUpdate,
+      setStudioOpen,
+      setStudioPanelMode,
+      setReportSurfaceMode,
+      setLayoutSize,
+      openOrFocusTab,
+      refreshSummaries,
+      showToast,
+    ],
+  );
 
   const effectiveFullWidth = layoutSize === 'full' || readingMode;
 
@@ -1191,7 +1473,8 @@ export default function App() {
             onOpenSettings={handleOpenSettingsSection}
             onBackToApp={handleBackToApp}
             onCreateDeepResearch={handleStartNewChat}
-            onCreateBlankReport={() => void actions.handleCreateBlankReport()}
+            onCreateBlankReport={() => void actions.handleCreateBlankDocument()}
+            onOpenImportManuscript={() => setImportManuscriptOpen(true)}
             onCreateCollection={actions.handleCreateCollection}
             onUploadFiles={actions.handleChatVaultUpload}
             onOpenImportModal={() => setImportModalOpen(true)}
@@ -1274,6 +1557,7 @@ export default function App() {
             onResyncStream={resyncNow}
             airGapStatus={airGapStatus}
             onOpenPrivacySettings={() => handleOpenSettingsSection('privacy')}
+            onOpenCommandPalette={() => setCommandOpen(true)}
             theme={theme}
             onChangeTheme={setTheme}
           />
@@ -1319,8 +1603,44 @@ export default function App() {
         <main
           id="main-content"
           tabIndex={-1}
-          className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden focus:outline-none"
+          className={`flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden focus:outline-none ${!readingMode ? 'pb-[76px] lg:pb-0' : ''}`}
         >
+        {!readingMode && (() => {
+          const activeBanner =
+            airGapStatus?.enabled
+              ? {
+                  key: `air-gap:${airGapStatus.source}`,
+                  tone: 'warn' as const,
+                  title: 'Air-Gap Offline Mode is active',
+                  description: `External web search and cloud APIs are blocked (${airGapStatus.blockedCount} blocked). Local Ollama/LM Studio endpoints remain available.`,
+                  actionLabel: 'Privacy settings',
+                  onAction: () => handleOpenSettingsSection('privacy'),
+                }
+              : null;
+
+          if (!activeBanner || !shouldShowPersistentBanner(activeBanner.key, dismissedBannerKeys)) {
+            return null;
+          }
+
+          return (
+            <div className="shrink-0 px-3 lg:px-4 pt-2">
+              <StatusBanner
+                tone={activeBanner.tone}
+                title={activeBanner.title}
+                description={activeBanner.description}
+                data-testid="workspace-persistent-banner"
+                action={
+                  <Button variant="outline" size="xs" onClick={activeBanner.onAction}>
+                    {activeBanner.actionLabel}
+                  </Button>
+                }
+                onDismiss={() =>
+                  setDismissedBannerKeys((prev) => dismissPersistentBannerKey(prev, activeBanner.key))
+                }
+              />
+            </div>
+          );
+        })()}
         {activeTab.kind === 'home' ? (
           <Suspense fallback={<WorkspaceViewFallback label="Home Launchpad" />}>
             <HomeLaunchpadView
@@ -1356,6 +1676,8 @@ export default function App() {
               hasProviderConfigured={hasProviderConfigured}
               onOpenAudit={actions.handleRunCitationAudit}
               onOpenNoveltyCheck={handleOpenNoveltyCheck}
+              onCreateBlankDocument={() => void actions.handleCreateBlankDocument()}
+              onOpenImportManuscript={() => setImportManuscriptOpen(true)}
             />
           </Suspense>
         ) : activeTab.kind === 'settings' ? (
@@ -1411,6 +1733,8 @@ export default function App() {
                 onClearFocusCitation={clearActiveTabFocusCitation}
                 onLibraryChanged={handleLibraryChanged}
                 onNotice={(msg) => showToast(msg)}
+                onOpenBesideDraft={(doc, page) => handleOpenPdfBesideDraft(doc, page)}
+                onInsertCitedQuote={(payload) => void handleInsertCitedQuote(payload)}
               />
             </Suspense>
           </div>
@@ -1504,11 +1828,56 @@ export default function App() {
               onAskChatWithExcerpt={handleAskChatWithExcerpt}
               pendingManuscriptAction={pendingManuscriptAction}
               onConsumePendingChatAction={() => setPendingManuscriptAction(null)}
+              onOpenImportManuscript={() => setImportManuscriptOpen(true)}
+              onOpenWholeThesisExport={handleOpenWholeThesisExport}
+              onOpenPdfBesideDraft={(doc, page) => handleOpenPdfBesideDraft(doc, page)}
+              onInsertCitedQuote={(payload) => void handleInsertCitedQuote(payload)}
+              onLibraryReadingStatusUpdated={handleLibraryReadingStatusUpdated}
             />
           </Suspense>
         )}
         </main>
       </div>
+
+      {!readingMode && (
+        <MobileBottomDock
+          activeKind={activeTab.kind}
+          hasActiveSession={Boolean(session) || tabs.some((t) => t.kind === 'session')}
+          mobileRailOpen={mobileRailOpen}
+          onGoHome={() => {
+            setMobileRailOpen(false);
+            handleOpenHomeTab();
+          }}
+          onToggleSessionsRail={() => setMobileRailOpen((o) => !o)}
+          onOpenLibrary={() => {
+            setMobileRailOpen(false);
+            handleOpenLibraryTab();
+          }}
+          onOpenActiveSessionOrNew={() => {
+            setMobileRailOpen(false);
+            const existingSessionTab = tabs.find((t) => t.kind === 'session');
+            if (existingSessionTab) {
+              setActiveTabId(existingSessionTab.id);
+            } else if (summaries[0]) {
+              handleSelectSession(summaries[0].id);
+            } else {
+              handleStartNewChat();
+            }
+          }}
+          onOpenCommandPalette={() => {
+            setMobileRailOpen(false);
+            setCommandOpen(true);
+          }}
+        />
+      )}
+
+      <PastePreviewDrawer
+        files={pasteQueue?.files ?? []}
+        sourceLabel={pasteQueue?.sourceLabel}
+        onAttachToPrompt={(files) => actions.handleChatVaultUpload(files, { scopeToPrompt: true })}
+        onSaveToLibraryOnly={(files) => actions.handleChatVaultUpload(files, { scopeToPrompt: false })}
+        onDiscard={() => setPasteQueue(null)}
+      />
 
       <AppOverlays
         importModalOpen={importModalOpen}
@@ -1542,6 +1911,33 @@ export default function App() {
         onDismissToast={() => dismissToast()}
         onToastHoverChange={setToastHovered}
       />
+
+      {importManuscriptOpen && (
+        <Suspense fallback={null}>
+          <ImportManuscriptDrawer
+            open={importManuscriptOpen}
+            onClose={() => setImportManuscriptOpen(false)}
+            activeSession={!isDraftNewChat ? session : null}
+            onImported={handleManuscriptImported}
+          />
+        </Suspense>
+      )}
+
+      {wholeThesisExportOpen && (
+        <Suspense fallback={null}>
+          <WholeThesisExportDrawer
+            open={wholeThesisExportOpen}
+            onClose={() => {
+              setWholeThesisExportOpen(false);
+              setWholeThesisProjectId(null);
+            }}
+            activeSessionId={!isDraftNewChat ? session?.id ?? null : null}
+            initialProjectId={wholeThesisProjectId}
+            summaries={summaries}
+            onNotice={(msg) => showToast(msg)}
+          />
+        </Suspense>
+      )}
     </AppSidebarLayout>
   );
 }

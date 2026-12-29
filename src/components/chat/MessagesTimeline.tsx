@@ -9,7 +9,9 @@
  */
 
 import { LegendList, type LegendListRef } from '@legendapp/list/react';
+import { AnimatePresence, motion } from 'motion/react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { COUNCIL_MOTION } from '../../design/motion';
 import {
   ArrowDown,
   ArrowUp,
@@ -417,6 +419,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   hasMoreMessages = false,
   loadingMoreMessages = false,
   onLoadEarlierMessages,
+  isOrchestrating,
   stopping,
   copiedMsgId,
   editingMsgId,
@@ -1146,36 +1149,52 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         />
       )}
 
-      {showScrollToBottom && timelineItems.length > 0 && (() => {
-        const jumpLayout = resolveJumpToLatestLayout({
-          overlaySide: composerOverlaySide,
-          compactPane: compact,
-        });
-        const isIconOnly = jumpLayout.mode === 'icon';
-        return (
-          <Button
-            type="button"
-            variant="outline"
-            size={isIconOnly ? 'icon-sm' : 'xs'}
-            onClick={scrollToBottom}
-            aria-label="Jump to latest message"
-            title="Jump to latest"
-            data-testid="chat-scroll-to-bottom-btn"
-            data-jump-mode={jumpLayout.mode}
-            data-jump-align={jumpLayout.align}
-            className={cn(
-              'absolute z-20 w-auto rounded-full bg-elevated/95 backdrop-blur-sm border-hairline-strong shadow-[var(--shadow-popover)] transition-[left,right,transform,opacity] duration-150',
-              isIconOnly
-                ? 'size-8 p-0 text-ink hover:bg-surface-raised'
-                : 'h-7 px-2.5 gap-1 text-[11px] font-medium text-ink hover:bg-surface-raised',
-              jumpLayout.positionClass,
-            )}
-          >
-            {!isIconOnly && <span>Latest</span>}
-            <ArrowDown className="size-3.5 shrink-0" aria-hidden="true" />
-          </Button>
-        );
-      })()}
+      <AnimatePresence>
+        {showScrollToBottom && timelineItems.length > 0 && (() => {
+          const jumpLayout = resolveJumpToLatestLayout({
+            overlaySide: composerOverlaySide,
+            compactPane: compact,
+          });
+          const isIconOnly = jumpLayout.mode === 'icon';
+          return (
+            <motion.div
+              key="jump-to-latest-floating"
+              initial={{ opacity: 0, y: 10, scale: 0.94 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.94 }}
+              transition={COUNCIL_MOTION.springSnappy}
+              className={cn('absolute z-20', jumpLayout.positionClass)}
+            >
+              <Button
+                type="button"
+                variant="outline"
+                size={isIconOnly ? 'icon-sm' : 'xs'}
+                onClick={scrollToBottom}
+                aria-label="Jump to latest message"
+                title="Jump to latest"
+                data-testid="chat-scroll-to-bottom-btn"
+                data-jump-mode={jumpLayout.mode}
+                data-jump-align={jumpLayout.align}
+                className={cn(
+                  'w-auto rounded-full surface-glass-strong transition-transform duration-150 hover:-translate-y-0.5 active:translate-y-0',
+                  isIconOnly
+                    ? 'size-8 p-0 text-ink'
+                    : 'h-7 px-3 gap-1.5 text-[11px] font-medium text-ink',
+                )}
+              >
+                {isOrchestrating && (
+                  <span
+                    aria-hidden="true"
+                    className="size-1.5 rounded-full bg-accent shrink-0 motion-safe:animate-pulse"
+                  />
+                )}
+                {!isIconOnly && <span>Latest</span>}
+                <ArrowDown className="size-3.5 shrink-0" aria-hidden="true" />
+              </Button>
+            </motion.div>
+          );
+        })()}
+      </AnimatePresence>
     </div>
   );
 });

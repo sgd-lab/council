@@ -20,11 +20,17 @@ export function PopoverPopup({
 }) {
   return (
     <PopoverPrimitive.Portal>
-      <PopoverPrimitive.Positioner sideOffset={sideOffset} align={align} side={side} className="z-50">
+      <PopoverPrimitive.Positioner
+        sideOffset={sideOffset}
+        align={align}
+        side={side}
+        collisionPadding={8}
+        className="z-[90]"
+      >
         <PopoverPrimitive.Popup
           data-slot="popover-popup"
           className={cn(
-            'rounded-xl border border-hairline-strong bg-elevated text-ink shadow-[var(--shadow-popover)] p-2 outline-none transition-[opacity,transform] duration-120 data-[starting-style]:opacity-0 data-[starting-style]:scale-97 data-[ending-style]:opacity-0 data-[ending-style]:scale-97',
+            'rounded-xl popover-surface border border-hairline-strong text-ink p-2 outline-none origin-[var(--transform-origin)] transition-[opacity,transform] duration-140 ease-out data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.97] data-[side=bottom]:data-[starting-style]:-translate-y-1 data-[side=top]:data-[starting-style]:translate-y-1 data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.97]',
             className,
           )}
           {...props}

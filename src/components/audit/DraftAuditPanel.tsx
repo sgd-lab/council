@@ -38,8 +38,9 @@ import {
   type DraftAuditUserDecision,
 } from '../../council/draftAuditTypes';
 import { ChecklistIcon } from '../icons';
+import { deriveDraftAuditStepperStages } from '../../design/progressStepperHelpers';
 import type { StudioFeatureComponentProps } from '../studio/featurePanelRegistry';
-import { Button, Input, Spinner } from '../ui';
+import { Button, Input, OptionSelect, ProgressStepper, Spinner } from '../ui';
 import { AuditItemDiffCard } from './AuditItemDiffCard';
 import {
   DraftAuditSourcesPreflight,
@@ -1117,19 +1118,20 @@ export default function DraftAuditPanel({
 
               {audits.length > 0 && (
                 <div className="flex items-center gap-1">
-                  <select
-                    aria-label="Select saved draft audit"
+                  <OptionSelect
+                    testId="draft-audit-history-select"
+                    ariaLabel="Select saved draft audit"
                     value={activeDetail.audit.id}
-                    onChange={(e) => void handleSelectAudit(e.target.value)}
-                    data-testid="draft-audit-history-select"
-                    className="h-7 max-w-[185px] rounded-md border border-hairline bg-surface px-2 text-[11.5px] text-ink focus:outline-none focus:ring-1 focus:ring-accent"
-                  >
-                    {audits.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.filename} ({a.completedCitations}/{a.totalCitations})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(nextId) => void handleSelectAudit(nextId)}
+                    options={audits.map((a) => ({
+                      value: a.id,
+                      label: a.filename,
+                      meta: `${a.completedCitations}/${a.totalCitations}`,
+                    }))}
+                    size="xs"
+                    minMenuWidth="w-[260px]"
+                    className="max-w-[185px] bg-surface"
+                  />
                   <Button
                     type="button"
                     variant="ghost"
@@ -1189,25 +1191,50 @@ export default function DraftAuditPanel({
             </label>
 
             {audits.length > 0 && (
-              <select
-                aria-label="Select saved draft audit"
+              <OptionSelect
+                testId="draft-audit-history-select"
+                ariaLabel="Select saved draft audit"
                 value=""
-                onChange={(e) => void handleSelectAudit(e.target.value)}
-                data-testid="draft-audit-history-select"
-                className="h-7 max-w-[210px] rounded-md border border-hairline bg-surface px-2 text-[11.5px] text-ink focus:outline-none focus:ring-1 focus:ring-accent"
-              >
-                <option value="" disabled>
-                  Load saved audit...
-                </option>
-                {audits.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.filename} ({a.completedCitations}/{a.totalCitations})
-                  </option>
-                ))}
-              </select>
+                placeholder="Load saved audit…"
+                onChange={(nextId) => void handleSelectAudit(nextId)}
+                options={audits.map((a) => ({
+                  value: a.id,
+                  label: a.filename,
+                  meta: `${a.completedCitations}/${a.totalCitations}`,
+                }))}
+                align="right"
+                size="xs"
+                minMenuWidth="w-[260px]"
+                className="max-w-[210px] bg-surface"
+              />
             )}
           </div>
         )}
+      </div>
+
+      {/* Ordered 3-stage Draft Audit Progress Stepper: Intake -> Sources Preflight -> Claim Audit */}
+      <div className="shrink-0 px-4 py-1 border-b border-hairline bg-surface/80">
+        <ProgressStepper
+          variant="compact"
+          ariaLabel="Draft audit workflow progress"
+          data-testid="draft-audit-stepper"
+          viewedStageId={activeDetail ? workspaceStage : 'intake'}
+          onSelectStage={(stageId) => {
+            if (activeDetail && (stageId === 'preflight' || stageId === 'claims')) {
+              setWorkspaceStage(stageId);
+            }
+          }}
+          stages={deriveDraftAuditStepperStages({
+            hasSession: Boolean(activeDetail),
+            auditStatus: activeDetail?.audit.status,
+            preflightStreaming,
+            streaming,
+            totalSources: activeSourceSummary.total,
+            resolvedSources: activeSourceSummary.readyCount,
+            completedCitations: activeDetail?.audit.completedCitations,
+            totalCitations: activeDetail?.audit.totalCitations,
+          })}
+        />
       </div>
 
       {/* Error Banner */}

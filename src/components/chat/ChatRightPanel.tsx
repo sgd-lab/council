@@ -17,7 +17,7 @@ import { workspaceAreaProps } from '../../lib/workspaceFocus';
 import type { RightPanelTabId } from '../../stores/uiLayoutStore';
 import type { LibraryPassageFocus } from '../KnowledgeVaultView';
 import { RightPanelTabs } from '../layout/RightPanelTabs';
-import type { PdfHighlight } from '../PdfPassageViewer';
+import type { CitedPdfQuotePayload, PdfHighlight } from '../PdfPassageViewer';
 import { WorkspaceViewFallback } from '../app/WorkspaceViewFallback';
 import { Button } from '../ui';
 
@@ -51,6 +51,8 @@ export interface ChatRightPanelProps {
   activePdfHighlight?: PdfHighlight | null;
   activePdfTextFallback?: string | null;
   onClosePdf?: () => void;
+  onOpenPdfBesideDraft?: (doc: LibraryDocument, page?: number) => void;
+  onInsertCitedQuote?: (payload: CitedPdfQuotePayload) => void;
   libraryDocuments?: ReadonlyArray<LibraryDocument>;
   onSelectPdfDoc?: (doc: LibraryDocument) => void;
   isMaximized?: boolean;
@@ -80,6 +82,8 @@ export const ChatRightPanel = memo(function ChatRightPanel({
   activePdfHighlight = null,
   activePdfTextFallback = null,
   onClosePdf,
+  onOpenPdfBesideDraft,
+  onInsertCitedQuote,
   libraryDocuments = [],
   onSelectPdfDoc,
   isMaximized = false,
@@ -129,6 +133,12 @@ export const ChatRightPanel = memo(function ChatRightPanel({
                   docKind={activePdfDoc.kind}
                   filename={activePdfDoc.filename}
                   wordCount={activePdfDoc.wordCount}
+                  onOpenBesideDraft={
+                    onOpenPdfBesideDraft
+                      ? () => onOpenPdfBesideDraft(activePdfDoc, activePdfPage)
+                      : undefined
+                  }
+                  onInsertCitedQuote={onInsertCitedQuote}
                   onClose={onClosePdf ?? (() => onSelectTab('report'))}
                 />
               </div>

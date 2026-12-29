@@ -24,7 +24,7 @@ export function DialogBackdrop({ className, ...props }: DialogPrimitive.Backdrop
     <DialogPrimitive.Backdrop
       data-slot="dialog-backdrop"
       className={cn(
-        'fixed inset-0 z-50 bg-backdrop backdrop-blur-[2px] transition-opacity duration-150 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0',
+        'fixed inset-0 z-50 surface-scrim transition-opacity duration-150 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0',
         className,
       )}
       {...props}
@@ -67,7 +67,7 @@ export function DialogPopup({
           {showCloseButton && (
             <DialogPrimitive.Close
               aria-label="Close dialog"
-              className="absolute top-3.5 right-3.5 size-7 rounded-lg inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-recessed transition-colors"
+              className="absolute top-3.5 right-3.5 size-7 rounded-lg inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-recessed transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-elevated"
             >
               <X className="size-4" aria-hidden="true" />
             </DialogPrimitive.Close>

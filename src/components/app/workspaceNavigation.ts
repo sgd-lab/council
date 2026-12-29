@@ -5,12 +5,15 @@ import type {
   WorkspaceTab,
 } from '../WorkspaceTabBar';
 
+import type { ToastTone } from '../../design/statusAndOptimisticHelpers';
+
 export type StudioMode = 'studio' | 'library' | 'evidence' | 'subagents';
 
 export interface ToastNotice {
   id: number;
   message: string;
   action?: { label: string; onClick: () => void };
+  tone?: ToastTone;
 }
 
 export interface ParsedHashRoute {
@@ -205,6 +208,8 @@ export interface CitedPdfQuotePayload {
   page: number;
   quote: string;
   note?: string;
+  mode?: 'quote' | 'paraphrase';
+  evidenceId?: string;
 }
 
 export function formatCitedQuoteAsManuscriptAction(payload: CitedPdfQuotePayload): {
@@ -214,14 +219,32 @@ export function formatCitedQuoteAsManuscriptAction(payload: CitedPdfQuotePayload
   content: string;
   title: string;
 } {
-  const cleanQuote = payload.quote.trim();
+  const cleanQuote = payload.quote.replace(/\s+/g, ' ').trim();
   const cleanNote = payload.note?.trim();
-  const pageLabel = `p. ${payload.page}`;
+  const safePage = Number.isFinite(payload.page) && payload.page >= 1 ? Math.floor(payload.page) : 1;
+  const pageLabel = `p. ${safePage}`;
   const header = `${payload.title} (${pageLabel})`;
-  const quoted = `> "${cleanQuote}"\n>\n> — *${header}*`;
-  const content = cleanNote ? `${quoted}\n\n${cleanNote}` : quoted;
+  const citeToken = payload.evidenceId?.trim() ? ` [${payload.evidenceId.trim()}]` : '';
+  const insertMode = payload.mode ?? 'quote';
+
+  let body: string;
+  if (insertMode === 'paraphrase') {
+    body = citeToken
+      ? `(${pageLabel})${citeToken}`
+      : `(${payload.title}, ${pageLabel})`;
+  } else if (cleanQuote.length > 180) {
+    body = citeToken
+      ? `> “${cleanQuote}” (${pageLabel})${citeToken}`
+      : `> “${cleanQuote}”\n>\n> — *${header}*`;
+  } else {
+    body = citeToken
+      ? `“${cleanQuote}” (${pageLabel})${citeToken}`
+      : `“${cleanQuote}” — *${header}*`;
+  }
+
+  const content = cleanNote ? `${body}\n\n${cleanNote}` : body;
   return {
-    id: `pdf-quote-${payload.docId}-p${payload.page}-${Date.now()}`,
+    id: `pdf-quote-${payload.docId}-p${safePage}-${Date.now()}`,
     messageId: `pdf-${payload.docId}`,
     mode: 'insert',
     content,

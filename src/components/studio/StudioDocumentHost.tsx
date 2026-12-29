@@ -1,4 +1,4 @@
-import { memo, useMemo, type RefObject } from 'react';
+import { memo, useMemo, type ReactNode, type RefObject } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { ListTree } from 'lucide-react';
 import type {
@@ -19,7 +19,14 @@ import { InlineDiffBanner, type InlineDiffProposal } from '../InlineDiffBanner';
 import type { LibraryPassageFocus } from '../KnowledgeVaultView';
 import { RichReportEditor, type ReportExcerptPayload } from '../RichReportEditor';
 import { ReviewerModeSurface, type ReviewerFilterKind } from './ReviewerModeSurface';
+import { StarterTemplateStrip } from './StarterTemplateStrip';
 import { StudioReferencesDossier } from './StudioReferencesDossier';
+import { WordGoalMeter } from './WordGoalMeter';
+import {
+  isEmptyDraftDocument,
+  type DocumentStarterTemplate,
+} from '../../council/documentTemplates';
+import type { LibraryDocument } from '../../council/client';
 import {
   getWidthMeasureClass,
   type PendingChatPatch,
@@ -31,6 +38,13 @@ import {
 interface StudioDocumentHostProps {
   session: CouncilSession;
   cslStyle: CslStyleId;
+  cslStylesVersion?: number;
+  onChangeCslStyle?: (style: CslStyleId) => void;
+  onOpenCustomCslStyles?: () => void;
+  libraryDocuments?: LibraryDocument[];
+  onLinkLibraryDoc?: (docId: string) => Promise<EvidenceRecord | null>;
+  onApplyStarterTemplate?: (template: DocumentStarterTemplate) => void;
+  onOpenImportManuscript?: () => void;
   draftMarkdown: string;
   visibleMarkdown: string;
   showReferences: boolean;
@@ -46,6 +60,7 @@ interface StudioDocumentHostProps {
   onInspectEvidence: (id: string) => void;
   onOpenLibraryPassage?: (focus: LibraryPassageFocus) => void;
   readingMode: boolean;
+  focusWritingMode?: boolean;
   fontStyle: ReportFontStyle;
   textScale: ReportTextScale;
   widthMeasure: ReportWidthMeasure;
@@ -54,6 +69,12 @@ interface StudioDocumentHostProps {
   headingsCount: number;
   readMinutes: number;
   wordCount: number;
+  wordGoal?: number;
+  onChangeWordGoal?: (targetWords: number) => Promise<void> | void;
+  projectWordCount?: number | null;
+  projectWordGoal?: number | null;
+  onChangeProjectWordGoal?: (targetWords: number) => Promise<void> | void;
+  findReplaceBar?: ReactNode;
   verifiedCitations: number;
   verifiedPct: number | null;
   visualFigureCount: number;
@@ -88,6 +109,13 @@ interface StudioDocumentHostProps {
 export const StudioDocumentHost = memo(function StudioDocumentHost({
   session,
   cslStyle,
+  cslStylesVersion = 0,
+  onChangeCslStyle,
+  onOpenCustomCslStyles,
+  libraryDocuments,
+  onLinkLibraryDoc,
+  onApplyStarterTemplate,
+  onOpenImportManuscript,
   draftMarkdown,
   visibleMarkdown,
   showReferences,
@@ -103,6 +131,7 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
   onInspectEvidence,
   onOpenLibraryPassage,
   readingMode,
+  focusWritingMode = false,
   fontStyle,
   textScale,
   widthMeasure,
@@ -111,6 +140,12 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
   headingsCount,
   readMinutes,
   wordCount,
+  wordGoal = 0,
+  onChangeWordGoal,
+  projectWordCount = null,
+  projectWordGoal = null,
+  onChangeProjectWordGoal,
+  findReplaceBar,
   verifiedCitations,
   verifiedPct,
   visualFigureCount,
@@ -144,7 +179,7 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
   const measureClass = getWidthMeasureClass(widthMeasure);
   const liveCitationIndex = useMemo(
     () => buildLiveCitationIndex(draftMarkdown, evidence, cslStyle),
-    [draftMarkdown, evidence, cslStyle],
+    [draftMarkdown, evidence, cslStyle, cslStylesVersion],
   );
   const liveCitationDisplayMap = useMemo(
     () => toLiveCitationDisplayMap(liveCitationIndex),
@@ -156,13 +191,16 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
       ref={paperViewportRef}
       onScroll={onPaperScroll}
       data-csl-style={cslStyle}
+      data-focus-writing={focusWritingMode ? 'true' : 'false'}
       className={`paper-scroll-viewport studio-article-host flex-1 min-w-0 h-full overflow-y-auto bg-surface ${
-        readingMode ? 'pt-12 sm:pt-14 pb-16' : 'py-6 sm:py-8'
+        readingMode || focusWritingMode ? 'pt-14 sm:pt-16 pb-20' : 'py-6 sm:py-8'
       }`}
     >
+      {findReplaceBar}
       <article
         className={`mx-auto w-full px-5 sm:px-8 lg:px-12 transition-[max-width] duration-200 ${measureClass}`}
       >
+        {!focusWritingMode && (
         <header
           data-testid="publication-masthead"
           className="pb-4 mb-6 border-b border-border space-y-2.5"
@@ -172,8 +210,8 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
               <span className="text-accent font-semibold">
                 {session.researchMode === 'fast' ? 'Fast Research Brief' : 'Research Monograph'}
               </span>
-              <span aria-hidden="true">·</span>
-              <span>{session.id}</span>
+              <span className="print-hide" aria-hidden="true">·</span>
+              <span className="print-hide">{session.id}</span>
             </div>
             <div className="flex items-center gap-2">
               {headingsCount > 0 && !readingMode && (
@@ -201,7 +239,23 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground font-mono tabular-nums">
             <span>{readMinutes} min read</span>
             <span aria-hidden="true">·</span>
-            <span>{wordCount.toLocaleString()} words</span>
+            {onChangeWordGoal ? (
+              <>
+                <span className="print-hide inline-flex items-center">
+                  <WordGoalMeter
+                    wordCount={wordCount}
+                    targetWords={wordGoal}
+                    onChangeTargetWords={onChangeWordGoal}
+                    projectWordCount={projectWordCount}
+                    projectTargetWords={projectWordGoal}
+                    onChangeProjectTargetWords={onChangeProjectWordGoal}
+                  />
+                </span>
+                <span className="hidden print:inline">{wordCount.toLocaleString()} words</span>
+              </>
+            ) : (
+              <span>{wordCount.toLocaleString()} words</span>
+            )}
             <span aria-hidden="true">·</span>
             <button
               type="button"
@@ -242,6 +296,7 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
             )}
           </div>
         </header>
+        )}
 
         <AnimatePresence>
           {pendingChatPatch && (
@@ -252,6 +307,15 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
               onInspectEvidence={onInspectEvidence}
               onAccept={onAcceptChatPatch}
               onReject={onRejectChatPatch}
+            />
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {!readingMode && !reviewerMode && onApplyStarterTemplate && isEmptyDraftDocument(draftMarkdown) && (
+            <StarterTemplateStrip
+              onSelectTemplate={onApplyStarterTemplate}
+              onOpenImportManuscript={onOpenImportManuscript}
             />
           )}
         </AnimatePresence>
@@ -276,12 +340,15 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
               revision={syncedRevision}
               markdown={visibleMarkdown}
               evidence={evidence}
+              cslStyle={cslStyle}
+              libraryDocuments={libraryDocuments}
+              onLinkLibraryDoc={onLinkLibraryDoc}
               verdictMap={verdictMap}
               citationMap={citationMap}
               activeEvidenceId={inspectedEvidenceId}
               fontStyle={fontStyle}
               textScale={textScale}
-              hideToolbar={readingMode}
+              hideToolbar={readingMode || focusWritingMode}
               hideInlineCitations={!showReferences}
               scopedDocIds={scopedDocIds}
               onChangeMarkdown={onChangeMarkdown}
@@ -297,6 +364,13 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
 
         <StudioReferencesDossier
           citedEvidence={citedEvidence}
+          allEvidence={evidence}
+          draftMarkdown={draftMarkdown}
+          cslStyle={cslStyle}
+          cslStylesVersion={cslStylesVersion}
+          onChangeCslStyle={onChangeCslStyle}
+          onOpenCustomCslStyles={onOpenCustomCslStyles}
+          onInsertBibliographyIntoDraft={onChangeMarkdown}
           totalCitations={session.citations.length}
           verifiedCitations={verifiedCitations}
           inspectedEvidenceId={inspectedEvidenceId}

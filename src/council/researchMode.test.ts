@@ -47,5 +47,8 @@ test('researchMode pure budgets & Option B calibration', async (t) => {
     assert.equal(calibrateThinkingForMode('deep', 'XHIGH', 'chapter'), 'HIGH');
     assert.equal(calibrateThinkingForMode('deep', 'XHIGH', 'synthesize'), 'XHIGH');
     assert.equal(calibrateThinkingForMode('deep', 'LOW', 'chapter'), 'LOW');
+    assert.equal(calibrateThinkingForMode('deep', 'AUTO', 'scout'), 'AUTO');
+    assert.equal(calibrateThinkingForMode('fast', 'AUTO', 'plan'), 'AUTO');
+    assert.equal(calibrateThinkingForMode('deep', 'AUTO', 'synthesize'), 'AUTO');
   });
 });

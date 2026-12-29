@@ -33,7 +33,7 @@ import type {
   DraftAuditSourceSummary,
 } from '../../council/draftAuditTypes';
 import type { LibraryPassageFocus } from '../KnowledgeVaultView';
-import { Button, Input, Spinner } from '../ui';
+import { Button, Input, OptionSelect, Spinner } from '../ui';
 
 type SourceBucketTab = 'missing_pdf' | 'flagged' | 'ready' | 'offline' | 'all';
 
@@ -991,28 +991,30 @@ export function DraftAuditSourcesPreflight({
 
                       {pairableSources.length > 0 && onBindUnmatchedPdf ? (
                         <div className="flex items-center gap-1.5">
-                          <select
-                            aria-label={`Pair ${item.filename} with reference`}
+                          <OptionSelect
+                            testId={`preflight-pair-select-${idx}`}
+                            ariaLabel={`Pair ${item.filename} with reference`}
                             value={selectedTarget}
-                            onChange={(e) =>
+                            onChange={(nextTarget) =>
                               setManualPairTargets((prev) => ({
                                 ...prev,
-                                [item.id]: e.target.value,
+                                [item.id]: nextTarget,
                               }))
                             }
-                            data-testid={`preflight-pair-select-${idx}`}
-                            className="flex-1 min-w-0 h-7 rounded border border-hairline bg-desk/40 px-2 text-[11px] text-ink focus:outline-none focus:ring-1 focus:ring-accent"
-                          >
-                            {pairableSources.map((src) => {
-                              const label = src.canonicalTitle || src.parsedTitle || src.rawReference;
-                              return (
-                                <option key={src.id} value={src.id}>
-                                  {src.refIndex > 0 ? `[${src.refIndex}] ` : ''}
-                                  {label.slice(0, 72)}
-                                </option>
-                              );
+                            options={pairableSources.map((src) => {
+                              const rawLabel =
+                                src.canonicalTitle || src.parsedTitle || src.rawReference;
+                              return {
+                                value: src.id,
+                                label: rawLabel.slice(0, 72),
+                                meta: src.refIndex > 0 ? `[${src.refIndex}]` : undefined,
+                              };
                             })}
-                          </select>
+                            size="xs"
+                            fullWidth
+                            minMenuWidth="w-[300px]"
+                            className="flex-1 min-w-0 bg-desk/40"
+                          />
                           <Button
                             type="button"
                             variant="outline"

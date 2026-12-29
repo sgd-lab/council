@@ -14,7 +14,12 @@ import {
 import { BooksMethodIcon, BridgeIcon } from './icons';
 import { councilClient, type LibraryCollection, type LibraryImportResult } from '../council/client';
 import { COUNCIL_MOTION } from '../design/motion';
-import { OptionSelect } from './ui';
+import {
+  validateIdentifiersField,
+  validateRequiredTextField,
+  validateZoteroUserIdField,
+} from '../design/statusAndOptimisticHelpers';
+import { DisclosurePanel, FormField, OptionSelect } from './ui';
 
 interface ImportSourcesModalProps {
   open: boolean;
@@ -87,6 +92,12 @@ export function ImportSourcesModal({
   const [error, setError] = useState<string | null>(null);
   const [errors, setErrors] = useState<LibraryImportResult['errors']>([]);
   const [success, setSuccess] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{
+    ident?: string | null;
+    zPath?: string | null;
+    zUser?: string | null;
+    zKey?: string | null;
+  }>({});
   const dialogRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -96,6 +107,7 @@ export function ImportSourcesModal({
       setError(null);
       setErrors([]);
       setSuccess(null);
+      setFieldErrors({});
     }
   }, [open, defaultCollectionId]);
 
@@ -365,17 +377,35 @@ export function ImportSourcesModal({
 
               {tab === 'identifiers' && (
                 <div>
-                  <label className={labelCls} htmlFor="import-ident">
-                    DOI, arXiv ID, PMID or URL — one per line
-                  </label>
-                  <textarea
-                    id="import-ident"
-                    value={identText}
-                    onChange={(e) => setIdentText(e.target.value)}
-                    rows={6}
-                    placeholder={'10.1038/nature14539\narXiv:1706.03762\nPMID: 31452104\nhttps://example.org/paper.pdf'}
-                    className={`${inputCls} font-mono resize-y`}
-                  />
+                  <FormField
+                    label="DOI, arXiv ID, PMID or URL — one per line"
+                    htmlFor="import-ident"
+                    error={fieldErrors.ident}
+                  >
+                    {(binding) => (
+                      <textarea
+                        {...binding}
+                        value={identText}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setIdentText(val);
+                          if (fieldErrors.ident && validateIdentifiersField(val).valid) {
+                            setFieldErrors((prev) => ({ ...prev, ident: null }));
+                          }
+                        }}
+                        onBlur={() => {
+                          if (!identText.trim()) return;
+                          const res = validateIdentifiersField(identText);
+                          setFieldErrors((prev) => ({ ...prev, ident: res.error }));
+                        }}
+                        rows={6}
+                        placeholder={'10.1038/nature14539\narXiv:1706.03762\nPMID: 31452104\nhttps://example.org/paper.pdf'}
+                        className={`${inputCls} font-mono resize-y ${
+                          fieldErrors.ident ? 'border-signal-error focus:border-signal-error' : ''
+                        }`}
+                      />
+                    )}
+                  </FormField>
                   {identLines.length > 0 && (
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {identLines.map((l, i) => (
@@ -452,72 +482,141 @@ export function ImportSourcesModal({
                     ))}
                   </div>
                   {zMode === 'local' ? (
-                    <div>
-                      <label className={labelCls} htmlFor="z-path">Path to zotero.sqlite</label>
-                      <input
-                        id="z-path"
-                        value={zPath}
-                        onChange={(e) => setZPath(e.target.value)}
-                        placeholder="C:\Users\you\Zotero\zotero.sqlite"
-                        className={`${inputCls} font-mono`}
-                      />
-                    </div>
+                    <FormField
+                      label="Path to zotero.sqlite"
+                      htmlFor="z-path"
+                      required
+                      error={fieldErrors.zPath}
+                    >
+                      {(binding) => (
+                        <input
+                          {...binding}
+                          value={zPath}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setZPath(val);
+                            if (fieldErrors.zPath && validateRequiredTextField(val, 'Zotero SQLite path').valid) {
+                              setFieldErrors((prev) => ({ ...prev, zPath: null }));
+                            }
+                          }}
+                          onBlur={() => {
+                            const res = validateRequiredTextField(zPath, 'Zotero SQLite path');
+                            setFieldErrors((prev) => ({ ...prev, zPath: res.error }));
+                          }}
+                          placeholder="C:\Users\you\Zotero\zotero.sqlite"
+                          className={`${inputCls} font-mono ${fieldErrors.zPath ? 'border-signal-error focus:border-signal-error' : ''}`}
+                        />
+                      )}
+                    </FormField>
                   ) : (
                     <>
-                      <div>
-                        <label className={labelCls} htmlFor="z-user">User ID</label>
-                        <input
-                          id="z-user"
-                          value={zUser}
-                          onChange={(e) => setZUser(e.target.value)}
-                          className={`${inputCls} font-mono`}
-                        />
-                      </div>
-                      <div>
-                        <label className={labelCls} htmlFor="z-key">API key</label>
-                        <input
-                          id="z-key"
-                          type="password"
-                          autoComplete="off"
-                          value={zKey}
-                          onChange={(e) => setZKey(e.target.value)}
-                          className={`${inputCls} font-mono`}
-                        />
-                      </div>
+                      <FormField
+                        label="User ID"
+                        htmlFor="z-user"
+                        required
+                        error={fieldErrors.zUser}
+                      >
+                        {(binding) => (
+                          <input
+                            {...binding}
+                            value={zUser}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setZUser(val);
+                              if (fieldErrors.zUser && validateZoteroUserIdField(val).valid) {
+                                setFieldErrors((prev) => ({ ...prev, zUser: null }));
+                              }
+                            }}
+                            onBlur={() => {
+                              const res = validateZoteroUserIdField(zUser);
+                              setFieldErrors((prev) => ({ ...prev, zUser: res.error }));
+                            }}
+                            placeholder="1234567"
+                            className={`${inputCls} font-mono ${fieldErrors.zUser ? 'border-signal-error focus:border-signal-error' : ''}`}
+                          />
+                        )}
+                      </FormField>
+                      <FormField
+                        label="API Key"
+                        htmlFor="z-key"
+                        required
+                        error={fieldErrors.zKey}
+                      >
+                        {(binding) => (
+                          <input
+                            {...binding}
+                            type="password"
+                            autoComplete="off"
+                            value={zKey}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setZKey(val);
+                              if (fieldErrors.zKey && validateRequiredTextField(val, 'Zotero API key', { minLength: 8 }).valid) {
+                                setFieldErrors((prev) => ({ ...prev, zKey: null }));
+                              }
+                            }}
+                            onBlur={() => {
+                              const res = validateRequiredTextField(zKey, 'Zotero API key', { minLength: 8 });
+                              setFieldErrors((prev) => ({ ...prev, zKey: res.error }));
+                            }}
+                            className={`${inputCls} font-mono ${fieldErrors.zKey ? 'border-signal-error focus:border-signal-error' : ''}`}
+                          />
+                        )}
+                      </FormField>
                     </>
                   )}
                 </div>
               )}
 
-              <div className="pt-3 border-t border-hairline space-y-3">
-                <div>
-                  <label className={labelCls} htmlFor="import-collection">Collection</label>
-                  <OptionSelect
-                    id="import-collection"
-                    ariaLabel="Target collection"
-                    value={collectionId}
-                    onChange={setCollectionId}
-                    fullWidth
-                    size="md"
-                    leadingIcon={<Folder className="w-3.5 h-3.5" />}
-                    minMenuWidth="w-64"
-                    options={[
-                      { value: '', label: 'No collection', icon: <Folder className="w-3.5 h-3.5" /> },
-                      ...collections.map((c) => ({
-                        value: c.id,
-                        label: c.name,
-                        icon: <Folder className="w-3.5 h-3.5" />,
-                      })),
-                    ]}
-                  />
+              <DisclosurePanel
+                title="Advanced Destination & Project Linking"
+                subtitle={
+                  collectionId
+                    ? collections.find((c) => c.id === collectionId)?.name ?? 'Collection selected'
+                    : councilId
+                      ? link
+                        ? 'Unfiled · linked to active research session'
+                        : 'Unfiled · Global Library only'
+                      : 'Optional collection folder assignment'
+                }
+                defaultOpen={Boolean(defaultCollectionId)}
+                data-testid="import-advanced-disclosure"
+              >
+                <div className="space-y-3">
+                  <div>
+                    <label className={labelCls} htmlFor="import-collection">Collection</label>
+                    <OptionSelect
+                      id="import-collection"
+                      ariaLabel="Target collection"
+                      value={collectionId}
+                      onChange={setCollectionId}
+                      fullWidth
+                      size="md"
+                      leadingIcon={<Folder className="w-3.5 h-3.5" />}
+                      minMenuWidth="w-64"
+                      options={[
+                        { value: '', label: 'No collection', icon: <Folder className="w-3.5 h-3.5" /> },
+                        ...collections.map((c) => ({
+                          value: c.id,
+                          label: c.name,
+                          icon: <Folder className="w-3.5 h-3.5" />,
+                        })),
+                      ]}
+                    />
+                  </div>
+                  {councilId && (
+                    <label className="flex items-center gap-2 text-[12px] text-ink cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={link}
+                        onChange={(e) => setLink(e.target.checked)}
+                        className="accent-accent size-3.5 rounded border-hairline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      />
+                      Link to current project
+                    </label>
+                  )}
                 </div>
-                {councilId && (
-                  <label className="flex items-center gap-2 text-[12px] text-ink cursor-pointer">
-                    <input type="checkbox" checked={link} onChange={(e) => setLink(e.target.checked)} />
-                    Link to current project
-                  </label>
-                )}
-              </div>
+              </DisclosurePanel>
 
               {error && (
                 <div

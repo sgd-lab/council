@@ -23,7 +23,31 @@ import {
   type ProjectKind,
 } from '../projectsDb';
 import { featureRuntime } from '../engine/featureRuntime';
-import { createCouncilSession, getCouncilSession, removeCouncilSession } from '../councilEngine';
+import {
+  createCouncilSession,
+  getCouncilSession,
+  removeCouncilSession,
+  updateReportMarkdown,
+} from '../councilEngine';
+import { loadCouncilSession } from '../workspaceStore';
+import {
+  compileWholeThesisArtifact,
+  compileWholeThesisBundle,
+  toThesisPreflightSummary,
+  type ThesisChapterInput,
+} from '../engine/thesisCompiler';
+import { isCslStyleId } from '../../src/council/cslFormatter';
+import {
+  findMatchesInText,
+  replaceAllMatchesInText,
+  type ChapterFindSummary,
+} from '../../src/council/findReplaceEngine';
+import {
+  getSessionWritingGoal,
+  hydrateCustomCslStylesIntoFormatter,
+  setSessionWritingGoal,
+} from '../customCslStore';
+import type { CslStyleId, ThesisFrontmatter } from '../../src/council/types';
 
 const ProjectKindSchema = z.enum(PROJECT_KINDS);
 
@@ -88,6 +112,72 @@ const ReorderChaptersBodySchema = z.object({
 
 const PruneCacheBodySchema = z.object({
   maxBytes: z.number().int().min(0).max(2 * 1024 * 1024 * 1024).optional(),
+});
+
+const ThesisFrontmatterSchema = z.object({
+  title: z.string().trim().min(1, 'Thesis title is required.').max(240),
+  subtitle: z.string().trim().max(300).optional(),
+  author: z.string().trim().max(200).optional(),
+  institution: z.string().trim().max(240).optional(),
+  department: z.string().trim().max(240).optional(),
+  degree: z.string().trim().max(200).optional(),
+  date: z.string().trim().max(120).optional(),
+  abstract: z.string().trim().max(12_000).optional(),
+  dedication: z.string().trim().max(2000).optional(),
+});
+
+const ThesisChapterSelectionSchema = z.object({
+  chapterId: z.string().trim().min(1).max(160).optional(),
+  sessionId: z.string().trim().min(1).max(200),
+  title: z.string().trim().min(1).max(300).optional(),
+});
+
+const ThesisExportRequestSchema = z.object({
+  projectId: z.string().trim().min(1).max(160).optional(),
+  chapters: z.array(ThesisChapterSelectionSchema).max(100).optional(),
+  frontmatter: ThesisFrontmatterSchema,
+  format: z.enum(['docx', 'tex', 'typ', 'md']).default('docx'),
+  cslStyle: z
+    .string()
+    .trim()
+    .max(120)
+    .refine((v) => isCslStyleId(v), 'Unsupported citation style.')
+    .default('apa'),
+  includeTitlePage: z.boolean().default(true),
+  includeTableOfContents: z.boolean().default(true),
+  numberChapters: z.boolean().default(true),
+  numberSections: z.boolean().default(true),
+  includeBibliography: z.boolean().default(true),
+  pageBreakBetweenChapters: z.boolean().default(true),
+  saveFrontmatter: z.boolean().optional(),
+});
+
+const ProjectFindBodySchema = z.object({
+  query: z.string().min(1, 'Search query is required.').max(240),
+  caseSensitive: z.boolean().optional(),
+  wholeWord: z.boolean().optional(),
+  useRegex: z.boolean().optional(),
+});
+
+const ProjectReplaceBodySchema = ProjectFindBodySchema.extend({
+  replacement: z.string().max(4000),
+  chapterSessionIds: z.array(z.string().trim().min(1).max(200)).max(100).optional(),
+});
+
+const ProjectReplaceUndoBodySchema = z.object({
+  snapshots: z
+    .array(
+      z.object({
+        sessionId: z.string().trim().min(1).max(200),
+        previousMarkdown: z.string().max(2_000_000),
+      }),
+    )
+    .min(1)
+    .max(100),
+});
+
+const SessionWritingGoalBodySchema = z.object({
+  targetWords: z.number().int().min(0).max(2_000_000),
 });
 
 function formatZodError(err: z.ZodError): string {
@@ -585,6 +675,349 @@ export function createProjectsRouter(): Router {
         error: err instanceof Error ? err.message : 'Unable to delete chapter.',
       });
     }
+  });
+
+  // ── Whole-Thesis Multi-Chapter Compilation (Preflight & Download) ──────────
+  function resolveChaptersForThesis(params: {
+    projectId?: string;
+    chapters?: Array<{ chapterId?: string; sessionId: string; title?: string }>;
+  }): ThesisChapterInput[] {
+    let entries: Array<{ chapterId?: string; sessionId: string; title?: string }> = [];
+    if (Array.isArray(params.chapters) && params.chapters.length > 0) {
+      entries = params.chapters;
+    } else if (params.projectId) {
+      const projectChapters = listProjectChapters(params.projectId);
+      entries = projectChapters.map((c) => ({
+        chapterId: c.id,
+        sessionId: c.sessionId,
+        title: c.title,
+      }));
+    }
+
+    const resolved: ThesisChapterInput[] = [];
+    for (const entry of entries) {
+      const session = getCouncilSession(entry.sessionId) ?? loadCouncilSession(entry.sessionId);
+      if (!session) continue;
+      resolved.push({
+        chapterId: entry.chapterId,
+        sessionId: session.id,
+        title: (entry.title?.trim() || session.report?.title || session.title || 'Untitled Chapter').trim(),
+        markdown: session.report?.markdown ?? '',
+        evidence: Array.isArray(session.evidence) ? session.evidence : [],
+      });
+    }
+    return resolved;
+  }
+
+  router.post('/thesis-export/preview', (req: Request, res: Response) => {
+    const parsed = ThesisExportRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      sendValidationError(res, parsed.error);
+      return;
+    }
+    try {
+      const data = parsed.data;
+      const chapters = resolveChaptersForThesis({
+        projectId: data.projectId,
+        chapters: data.chapters,
+      });
+      if (chapters.length === 0) {
+        res.status(400).json({ error: 'Select at least one chapter to preview the thesis export.' });
+        return;
+      }
+
+      hydrateCustomCslStylesIntoFormatter();
+      const bundle = compileWholeThesisBundle(
+        data.frontmatter as ThesisFrontmatter,
+        chapters,
+        {
+          format: data.format,
+          cslStyle: data.cslStyle as CslStyleId,
+          includeTitlePage: data.includeTitlePage,
+          includeTableOfContents: data.includeTableOfContents,
+          numberChapters: data.numberChapters,
+          numberSections: data.numberSections,
+          includeBibliography: data.includeBibliography,
+          pageBreakBetweenChapters: data.pageBreakBetweenChapters,
+        },
+      );
+
+      res.json({
+        ok: true,
+        summary: toThesisPreflightSummary(bundle),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to preview thesis export.',
+      });
+    }
+  });
+
+  router.post('/thesis-export', async (req: Request, res: Response) => {
+    const parsed = ThesisExportRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      sendValidationError(res, parsed.error);
+      return;
+    }
+    try {
+      const data = parsed.data;
+      const chapters = resolveChaptersForThesis({
+        projectId: data.projectId,
+        chapters: data.chapters,
+      });
+      if (chapters.length === 0) {
+        res.status(400).json({ error: 'Select at least one chapter to compile your thesis.' });
+        return;
+      }
+
+      // Persist title-page frontmatter on the project so it stays filled in on future exports
+      if (data.projectId && data.saveFrontmatter !== false) {
+        const existingProject = getProjectById(data.projectId);
+        if (existingProject) {
+          updateProject(data.projectId, {
+            metadata: {
+              ...existingProject.metadata,
+              cslStyle: data.cslStyle,
+              thesisFrontmatter: data.frontmatter,
+            },
+          });
+        }
+      }
+
+      hydrateCustomCslStylesIntoFormatter();
+      const artifact = await compileWholeThesisArtifact(
+        data.frontmatter as ThesisFrontmatter,
+        chapters,
+        {
+          format: data.format,
+          cslStyle: data.cslStyle as CslStyleId,
+          includeTitlePage: data.includeTitlePage,
+          includeTableOfContents: data.includeTableOfContents,
+          numberChapters: data.numberChapters,
+          numberSections: data.numberSections,
+          includeBibliography: data.includeBibliography,
+          pageBreakBetweenChapters: data.pageBreakBetweenChapters,
+        },
+      );
+
+      res.setHeader('Content-Type', artifact.contentType);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Disposition', `attachment; filename="${artifact.filename}"`);
+      res.setHeader('X-Council-Thesis-Chapters', String(artifact.summary.chapterCount));
+      res.setHeader('X-Council-Thesis-Words', String(artifact.summary.totalWordCount));
+      res.setHeader('X-Council-Thesis-Refs', String(artifact.summary.uniqueCitationCount));
+      res.send(artifact.buffer);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to compile whole thesis export.',
+      });
+    }
+  });
+
+  // ── Per-Session Word-Count Goal Persistence ────────────────────────────────
+  router.get('/goals/:sessionId', (req: Request, res: Response) => {
+    const sessionId = getParamString(req.params.sessionId);
+    if (!sessionId) {
+      res.status(400).json({ error: 'sessionId is required.' });
+      return;
+    }
+    try {
+      const goal = getSessionWritingGoal(sessionId);
+      res.json({
+        ok: true,
+        sessionId: goal.sessionId,
+        targetWords: goal.targetWords,
+        updatedAt: goal.updatedAt,
+        goal,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to load writing goal.',
+      });
+    }
+  });
+
+  router.put('/goals/:sessionId', (req: Request, res: Response) => {
+    const sessionId = getParamString(req.params.sessionId);
+    if (!sessionId) {
+      res.status(400).json({ error: 'sessionId is required.' });
+      return;
+    }
+    const parsed = SessionWritingGoalBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      sendValidationError(res, parsed.error);
+      return;
+    }
+    try {
+      const goal = setSessionWritingGoal(sessionId, parsed.data.targetWords);
+      res.json({
+        ok: true,
+        sessionId: goal.sessionId,
+        targetWords: goal.targetWords,
+        updatedAt: goal.updatedAt,
+        goal,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to save writing goal.',
+      });
+    }
+  });
+
+  // ── Cross-Chapter Find & Replace ───────────────────────────────────────────
+  router.post('/:projectId/find', (req: Request, res: Response) => {
+    const projectId = getParamString(req.params.projectId);
+    const project = getProjectWithChapters(projectId);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    const parsed = ProjectFindBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      sendValidationError(res, parsed.error);
+      return;
+    }
+
+    const { query, caseSensitive, wholeWord, useRegex } = parsed.data;
+    const chapterResults: Array<ChapterFindSummary & { orderIndex: number }> = [];
+    let totalMatches = 0;
+
+    for (const ch of project.chapters) {
+      const session = getCouncilSession(ch.sessionId) ?? loadCouncilSession(ch.sessionId);
+      const md = session?.report?.markdown ?? '';
+      const found = findMatchesInText(md, query, { caseSensitive, wholeWord, useRegex }, 200);
+      if (found.error) {
+        res.status(400).json({ error: found.error });
+        return;
+      }
+      totalMatches += found.matches.length;
+      chapterResults.push({
+        sessionId: ch.sessionId,
+        chapterId: ch.id,
+        title: ch.title || session?.title || 'Untitled Chapter',
+        orderIndex: ch.orderIndex,
+        matchCount: found.matches.length,
+        matches: found.matches.slice(0, 60),
+      });
+    }
+
+    res.json({
+      ok: true,
+      projectId,
+      totalMatches,
+      chapters: chapterResults,
+    });
+  });
+
+  router.post('/:projectId/replace', (req: Request, res: Response) => {
+    const projectId = getParamString(req.params.projectId);
+    const project = getProjectWithChapters(projectId);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    const parsed = ProjectReplaceBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      sendValidationError(res, parsed.error);
+      return;
+    }
+
+    const { query, replacement, caseSensitive, wholeWord, useRegex, chapterSessionIds } = parsed.data;
+    const allowedSet = chapterSessionIds ? new Set(chapterSessionIds) : null;
+
+    const undoSnapshots: Array<{
+      chapterId: string;
+      sessionId: string;
+      title: string;
+      previousMarkdown: string;
+      replacementCount: number;
+    }> = [];
+    const updatedChapters: Array<{ sessionId: string; title: string; replacedCount: number; markdown: string }> = [];
+    let totalReplacements = 0;
+
+    for (const ch of project.chapters) {
+      if (allowedSet && !allowedSet.has(ch.sessionId)) continue;
+      const session = getCouncilSession(ch.sessionId) ?? loadCouncilSession(ch.sessionId);
+      if (!session) continue;
+      const currentMd = session.report?.markdown ?? '';
+      const result = replaceAllMatchesInText(currentMd, query, replacement, {
+        caseSensitive,
+        wholeWord,
+        useRegex,
+      });
+      if (result.error) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      if (result.replacedCount > 0 && result.nextText !== currentMd) {
+        const title = ch.title || session.title;
+        undoSnapshots.push({
+          chapterId: ch.id,
+          sessionId: session.id,
+          title,
+          previousMarkdown: currentMd,
+          replacementCount: result.replacedCount,
+        });
+        updateReportMarkdown(session, result.nextText, session.report?.title || ch.title);
+        updateProjectChapter(projectId, ch.id, {
+          wordCount: countTextWords(result.nextText),
+          contentHash: computeContentSha256(result.nextText),
+        });
+        totalReplacements += result.replacedCount;
+        updatedChapters.push({
+          sessionId: session.id,
+          title,
+          replacedCount: result.replacedCount,
+          markdown: result.nextText,
+        });
+      }
+    }
+
+    res.json({
+      ok: true,
+      projectId,
+      totalReplacements,
+      totalReplaced: totalReplacements,
+      affectedChapters: updatedChapters.length,
+      affectedChapterCount: updatedChapters.length,
+      updatedChapters,
+      undoSnapshots,
+    });
+  });
+
+  router.post('/:projectId/replace/undo', (req: Request, res: Response) => {
+    const projectId = getParamString(req.params.projectId);
+    const project = getProjectWithChapters(projectId);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    const parsed = ProjectReplaceUndoBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      sendValidationError(res, parsed.error);
+      return;
+    }
+
+    const projectSessionIds = new Set(project.chapters.map((c) => c.sessionId));
+    const chapterBySession = new Map(project.chapters.map((c) => [c.sessionId, c]));
+    let restoredCount = 0;
+
+    for (const snap of parsed.data.snapshots) {
+      if (!projectSessionIds.has(snap.sessionId)) continue;
+      const session = getCouncilSession(snap.sessionId) ?? loadCouncilSession(snap.sessionId);
+      if (!session) continue;
+      updateReportMarkdown(session, snap.previousMarkdown, session.report?.title || session.title);
+      const ch = chapterBySession.get(snap.sessionId);
+      if (ch) {
+        updateProjectChapter(projectId, ch.id, {
+          wordCount: countTextWords(snap.previousMarkdown),
+          contentHash: computeContentSha256(snap.previousMarkdown),
+        });
+      }
+      restoredCount += 1;
+    }
+
+    res.json({ ok: true, restoredCount });
   });
 
   return router;

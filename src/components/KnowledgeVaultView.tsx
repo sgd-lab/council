@@ -1,13 +1,17 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type ReactNode } from 'react';
+import { motion } from 'motion/react';
 import {
   Bell,
   Check,
   CheckSquare,
+  ChevronDown,
+  Columns2,
   Edit3,
   FileSpreadsheet,
   FileText,
   Folder,
   FolderPlus,
+  GitMerge,
   MoreHorizontal,
   Pin,
   Plus,
@@ -21,20 +25,39 @@ import {
   X,
 } from 'lucide-react';
 import { BooksMethodIcon, BrainResearchIcon, BridgeIcon, MessageAiIcon, TopologyStarIcon } from './icons';
-import { councilClient, type LibraryCollection, type LibraryDocument, type LibraryDocumentDetail, type LibraryImportResult } from '../council/client';
-import type { PdfBbox } from '../council/types';
-import type { VaultAskMessage, VaultCitation } from '../council/ragCore';
 import {
-  Button, Input, Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, OptionSelect, Spinner,
+  councilClient,
+  type LibraryCollection,
+  type LibraryDocument,
+  type LibraryDocumentDetail,
+  type LibraryImportResult,
+  type LibraryMergeResponse,
+  type LibraryReadingStatusCounts,
+} from '../council/client';
+import type { LibraryReadingStatus, PdfBbox } from '../council/types';
+import {
+  getReadingStatusMeta,
+  LIBRARY_READING_STATUSES,
+  normalizeReadingStatus,
+} from '../council/libraryReadingStatus';
+import type { VaultAskMessage, VaultCitation } from '../council/ragCore';
+import { COUNCIL_MOTION } from '../design/motion';
+import { applyOptimisticUpdate } from '../design/statusAndOptimisticHelpers';
+import {
+  Badge, Button, CrossfadePanel, EmptyState, Input, Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, OptionSelect, SegmentedControl, Skeleton, Spinner, SplitButton,
 } from './ui';
 import { ActionableErrorBanner } from './ActionableErrorBanner';
 import { WorkspaceViewFallback } from './app/WorkspaceViewFallback';
 import { useVirtualRows } from './matrix/useVirtualRows';
 
+import type { CitedPdfQuotePayload } from './pdf/annotations';
+
 const PdfPassageViewer = lazy(() => import('./PdfPassageViewer').then((m) => ({ default: m.PdfPassageViewer })));
 const ImportSourcesModal = lazy(() => import('./ImportSourcesModal').then((m) => ({ default: m.ImportSourcesModal })));
 const CitationGraphView = lazy(() => import('./citationGraph/CitationGraphView').then((m) => ({ default: m.CitationGraphView })));
 const ResearchAlertsPanel = lazy(() => import('./citationGraph/ResearchAlertsPanel').then((m) => ({ default: m.ResearchAlertsPanel })));
+const EditLibraryDetailsDrawer = lazy(() => import('./library/EditLibraryDetailsDrawer').then((m) => ({ default: m.EditLibraryDetailsDrawer })));
+const MergeDuplicatesDrawer = lazy(() => import('./library/MergeDuplicatesDrawer').then((m) => ({ default: m.MergeDuplicatesDrawer })));
 
 export interface LibraryPassageFocus {
   docId: string;
@@ -54,11 +77,14 @@ export interface KnowledgeVaultViewProps {
   onClearFocusCitation?: () => void;
   onLibraryChanged?: (docCount: number) => void;
   onNotice?: (msg: string) => void;
+  onOpenBesideDraft?: (doc: LibraryDocument, page?: number) => void;
+  onInsertCitedQuote?: (payload: CitedPdfQuotePayload) => void;
 }
 
 type CollectionFilter = 'all' | 'linked' | 'unfiled' | string;
-type SortKey = 'recent' | 'title' | 'year' | 'pages';
+type SortKey = 'recent' | 'title' | 'year' | 'pages' | 'status';
 type KindFilter = 'all' | 'pdf' | 'office' | 'text';
+type ReadingStatusFilter = 'all' | LibraryReadingStatus;
 type CenterMode = 'documents' | 'qa' | 'graph' | 'alerts';
 type CitationWithBbox = VaultCitation & { page?: number; bbox?: PdfBbox | [number, number, number, number]; bboxes?: PdfBbox[] };
 type SelectOpt = { value: string; label: string; icon?: ReactNode };
@@ -70,7 +96,11 @@ const KIND_PILLS: ReadonlyArray<{ id: KindFilter; label: string }> = [
   { id: 'all', label: 'All' }, { id: 'pdf', label: 'PDF' }, { id: 'office', label: 'Office' }, { id: 'text', label: 'Text' },
 ];
 const SORT_OPTIONS: Array<{ value: SortKey; label: string }> = [
-  { value: 'recent', label: 'Recent' }, { value: 'title', label: 'Title A–Z' }, { value: 'year', label: 'Year' }, { value: 'pages', label: 'Pages' },
+  { value: 'recent', label: 'Recent' },
+  { value: 'status', label: 'Reading status' },
+  { value: 'title', label: 'Title A–Z' },
+  { value: 'year', label: 'Year' },
+  { value: 'pages', label: 'Pages' },
 ];
 const CENTER_TABS: ReadonlyArray<{ id: CenterMode; label: string; spark?: boolean; graph?: boolean; alerts?: boolean }> = [
   { id: 'documents', label: 'Documents' },
@@ -100,6 +130,8 @@ export interface IndexedVaultDocument {
   readonly dateMs: number;
   readonly yearNum: number;
   readonly pageCount: number;
+  readonly readingStatus: LibraryReadingStatus;
+  readonly statusPriority: number;
   readonly kindBucket: 'pdf' | 'office' | 'text';
   readonly searchHaystack: string;
 }
@@ -108,17 +140,23 @@ export function indexVaultDocuments(documents: ReadonlyArray<LibraryDocument>): 
   const indexed = new Array<IndexedVaultDocument>(documents.length);
   for (let i = 0; i < documents.length; i += 1) {
     const doc = documents[i]!;
+    const readingStatus = normalizeReadingStatus(doc.readingStatus);
+    const statusMeta = getReadingStatusMeta(readingStatus);
     indexed[i] = {
       doc,
       dateMs: docDateMs(doc),
       yearNum: Number(doc.year ?? 0),
       pageCount: doc.pageCount ?? 0,
+      readingStatus,
+      statusPriority: statusMeta.priority,
       kindBucket: normalizeKindBucket(doc),
       searchHaystack: [
         doc.title,
         doc.filename,
         doc.doi ?? '',
+        doc.venue ?? '',
         formatAuthors(doc.authors),
+        statusMeta.label,
         ...(doc.tags ?? []),
       ]
         .join(' ')
@@ -134,12 +172,14 @@ export function filterAndSortVaultDocuments(
     collectionFilter: CollectionFilter;
     councilId: string | null;
     activeTag: string;
+    readingStatusFilter?: ReadingStatusFilter;
     kindFilter: KindFilter;
     searchQuery: string;
     sortBy: SortKey;
   },
 ): LibraryDocument[] {
   const q = opts.searchQuery.trim().toLowerCase();
+  const statusFilter = opts.readingStatusFilter ?? 'all';
   const matched: IndexedVaultDocument[] = [];
   for (let i = 0; i < indexedDocs.length; i += 1) {
     const item = indexedDocs[i]!;
@@ -151,6 +191,7 @@ export function filterAndSortVaultDocuments(
     } else if (opts.collectionFilter !== 'all') {
       if (!(doc.collectionIds ?? []).includes(opts.collectionFilter)) continue;
     }
+    if (statusFilter !== 'all' && item.readingStatus !== statusFilter) continue;
     if (opts.activeTag && !(doc.tags ?? []).includes(opts.activeTag)) continue;
     if (opts.kindFilter !== 'all' && item.kindBucket !== opts.kindFilter) continue;
     if (q && !item.searchHaystack.includes(q)) continue;
@@ -163,6 +204,8 @@ export function filterAndSortVaultDocuments(
     matched.sort((a, b) => b.yearNum - a.yearNum);
   } else if (opts.sortBy === 'pages') {
     matched.sort((a, b) => b.pageCount - a.pageCount);
+  } else if (opts.sortBy === 'status') {
+    matched.sort((a, b) => (b.statusPriority - a.statusPriority) || (b.dateMs - a.dateMs));
   } else {
     matched.sort((a, b) => b.dateMs - a.dateMs);
   }
@@ -176,6 +219,9 @@ export function filterAndSortVaultDocuments(
 
 interface DocRowActions {
   onOpenReader: (doc: LibraryDocument) => void;
+  onOpenBesideDraft?: (doc: LibraryDocument) => void;
+  onEditDetails: (doc: LibraryDocument) => void;
+  onChangeReadingStatus: (doc: LibraryDocument, status: LibraryReadingStatus) => void;
   onToggleSelect: (docId: string) => void;
   onToggleScope: (docId: string) => void;
   onToggleLink: (doc: LibraryDocument) => void;
@@ -199,10 +245,13 @@ const DocumentRow = memo(function DocumentRow({
   const bucket = normalizeKindBucket(doc);
   const authors = formatAuthors(doc.authors);
   const currentCollectionId = doc.collectionIds?.[0] ?? '';
+  const readingStatus = normalizeReadingStatus(doc.readingStatus);
+  const statusMeta = getReadingStatusMeta(readingStatus);
 
   return (
     <article
       aria-label={doc.title}
+      data-testid={`library-doc-row-${doc.id}`}
       draggable={true}
       onDragStart={(e) => {
         e.dataTransfer.setData(COUNCIL_DOC_DRAG_MIME, doc.id);
@@ -230,7 +279,7 @@ const DocumentRow = memo(function DocumentRow({
         </button>
 
         <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <button
               type="button"
               onClick={() => actions.onOpenReader(doc)}
@@ -238,18 +287,18 @@ const DocumentRow = memo(function DocumentRow({
             >
               {doc.title}
             </button>
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-recessed border border-border font-mono text-[10px] uppercase text-muted-foreground shrink-0">
-              {bucket === 'office' ? <FileSpreadsheet className="w-2.5 h-2.5" /> : <FileText className="w-2.5 h-2.5" />}
+            <span className="inline-flex items-center gap-1 font-mono text-[10.5px] uppercase text-muted-foreground shrink-0">
+              {bucket === 'office' ? <FileSpreadsheet className="w-2.5 h-2.5" aria-hidden="true" /> : <FileText className="w-2.5 h-2.5" aria-hidden="true" />}
               {doc.kind || bucket}
             </span>
             {isScoped && (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-warn-tint border border-warn-border text-[10px] font-mono text-signal-warn shrink-0">
+              <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-signal-warn shrink-0">
                 <Pin className="w-2.5 h-2.5" aria-hidden="true" />
                 Scoped
               </span>
             )}
             {councilId && isLinked && (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-done-tint border border-done-border text-[10px] font-mono text-signal-done shrink-0">
+              <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-signal-done shrink-0">
                 <BridgeIcon className="w-2.5 h-2.5" aria-hidden="true" />
                 Linked
               </span>
@@ -257,23 +306,81 @@ const DocumentRow = memo(function DocumentRow({
           </div>
 
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-muted-foreground">
-            {authors && <span className="truncate max-w-[260px]">{authors}</span>}
-            {doc.year && <span className="font-mono tabular-nums">{doc.year}</span>}
-            {doc.doi && <span className="font-mono text-[10.5px]">DOI:{doc.doi}</span>}
-            {doc.pageCount != null && doc.pageCount > 0 && <span className="font-mono tabular-nums">{doc.pageCount} pp</span>}
-            {doc.chunkCount != null && doc.chunkCount > 0 && <span className="font-mono tabular-nums">{doc.chunkCount} chunks</span>}
+            <Menu>
+              <MenuTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={`Reading status for ${doc.title}: ${statusMeta.label}`}
+                    data-testid={`library-doc-status-${doc.id}`}
+                    className={`inline-flex items-center gap-1.5 text-[11.5px] font-medium hover:text-foreground transition-colors rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${statusMeta.textClassName}`}
+                  />
+                }
+              >
+                <span aria-hidden="true" className={`size-1.5 rounded-full shrink-0 ${statusMeta.dotClassName}`} />
+                <span>{statusMeta.label}</span>
+                <ChevronDown className="w-2.5 h-2.5 opacity-60" aria-hidden="true" />
+              </MenuTrigger>
+              <MenuPopup align="start">
+                <MenuGroup>
+                  <MenuGroupLabel>Reading Status</MenuGroupLabel>
+                  {LIBRARY_READING_STATUSES.map((opt) => (
+                    <MenuItem
+                      key={opt.id}
+                      onClick={() => actions.onChangeReadingStatus(doc, opt.id)}
+                    >
+                      <span aria-hidden="true" className={`size-1.5 rounded-full ${opt.dotClassName}`} />
+                      <span className="flex-1">{opt.label}</span>
+                      {readingStatus === opt.id && <Check className="w-3 h-3 text-accent" aria-hidden="true" />}
+                    </MenuItem>
+                  ))}
+                </MenuGroup>
+              </MenuPopup>
+            </Menu>
+
+            {authors && (
+              <>
+                <span aria-hidden="true" className="hidden sm:inline">·</span>
+                <span className="truncate max-w-[240px]">{authors}</span>
+              </>
+            )}
+            {doc.year && (
+              <>
+                <span aria-hidden="true" className="hidden sm:inline">·</span>
+                <span className="font-mono tabular-nums">{doc.year}</span>
+              </>
+            )}
+            {doc.venue && (
+              <>
+                <span aria-hidden="true" className="hidden sm:inline">·</span>
+                <span className="truncate max-w-[180px] italic">{doc.venue}</span>
+              </>
+            )}
+            {doc.doi && (
+              <>
+                <span aria-hidden="true" className="hidden sm:inline">·</span>
+                <span className="font-mono text-[10.5px] break-all sm:break-normal">DOI:{doc.doi}</span>
+              </>
+            )}
+            {doc.pageCount != null && doc.pageCount > 0 && (
+              <>
+                <span aria-hidden="true" className="hidden sm:inline">·</span>
+                <span className="font-mono tabular-nums">{doc.pageCount} pp</span>
+              </>
+            )}
           </div>
 
           {((doc.tags && doc.tags.length > 0) || isAddingTag) && (
-            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-[11px] text-muted-foreground">
               {(doc.tags ?? []).map((tag) => (
-                <span key={tag} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-surface-raised border border-border text-[10.5px] text-muted-foreground">
-                  {tag}
+                <span key={tag} className="inline-flex items-center gap-0.5">
+                  <span className="text-muted-foreground/70">#</span>
+                  <span>{tag}</span>
                   <button
                     type="button"
                     onClick={() => actions.onRemoveTag(doc, tag)}
                     aria-label={`Remove tag ${tag}`}
-                    className="text-muted-foreground hover:text-signal-error"
+                    className="ml-0.5 text-muted-foreground/70 hover:text-signal-error transition-colors"
                   >
                     <X className="w-2.5 h-2.5" />
                   </button>
@@ -314,6 +421,30 @@ const DocumentRow = memo(function DocumentRow({
             </div>
           ) : (
             <>
+              {actions.onOpenBesideDraft && (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => actions.onOpenBesideDraft?.(doc)}
+                  aria-label={`Open ${doc.title} beside draft`}
+                  title="Open paper on the left beside Draft Studio"
+                  data-testid={`library-open-beside-draft-${doc.id}`}
+                  className="text-muted-foreground hover:text-accent opacity-70 group-hover:opacity-100 group-focus-within:opacity-100"
+                >
+                  <Columns2 className="w-3.5 h-3.5" aria-hidden="true" />
+                </Button>
+              )}
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => actions.onEditDetails(doc)}
+                aria-label={`Edit details for ${doc.title}`}
+                title="Edit title, authors, year, venue, and DOI"
+                data-testid={`library-edit-details-${doc.id}`}
+                className="text-muted-foreground hover:text-foreground opacity-70 group-hover:opacity-100 group-focus-within:opacity-100"
+              >
+                <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+              </Button>
               <Button variant="outline" size="xs" onClick={() => actions.onOpenReader(doc)}>
                 Read
               </Button>
@@ -331,6 +462,21 @@ const DocumentRow = memo(function DocumentRow({
                   <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
                 </MenuTrigger>
                 <MenuPopup align="end">
+                  {actions.onOpenBesideDraft && (
+                    <MenuItem onClick={() => actions.onOpenBesideDraft?.(doc)}>
+                      <Columns2 className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
+                      <span>Open beside draft</span>
+                    </MenuItem>
+                  )}
+                  <MenuItem onClick={() => actions.onEditDetails(doc)}>
+                    <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Edit details…</span>
+                  </MenuItem>
+                  <MenuItem onClick={() => actions.onStartAddTag(doc.id)}>
+                    <Tag className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Add tag…</span>
+                  </MenuItem>
+                  <MenuSeparator />
                   <MenuItem onClick={() => actions.onToggleScope(doc.id)}>
                     <Pin className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{isScoped ? 'Remove from Chat Scope' : 'Scope to Chat & Q&A'}</span>
@@ -341,10 +487,6 @@ const DocumentRow = memo(function DocumentRow({
                       <span>{isLinked ? 'Unlink from Project' : 'Link to Current Project'}</span>
                     </MenuItem>
                   )}
-                  <MenuItem onClick={() => actions.onStartAddTag(doc.id)}>
-                    <Tag className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Add tag…</span>
-                  </MenuItem>
                   {collections.length > 0 && (
                     <>
                       <MenuSeparator />
@@ -419,6 +561,7 @@ const QaMessageCard = memo(function QaMessageCard({
 export const KnowledgeVaultView = memo(function KnowledgeVaultView({
   councilId, scopedDocIds, onScopedDocIdsChange, onAskInCouncilChat,
   focusCitation, onClearFocusCitation, onLibraryChanged, onNotice,
+  onOpenBesideDraft, onInsertCitedQuote,
 }: KnowledgeVaultViewProps) {
   const [documents, setDocuments] = useState<LibraryDocument[]>([]);
   const [collections, setCollections] = useState<LibraryCollection[]>([]);
@@ -429,6 +572,7 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
 
   const [collectionFilter, setCollectionFilter] = useState<CollectionFilter>('all');
   const [activeTag, setActiveTag] = useState<string>('');
+  const [readingStatusFilter, setReadingStatusFilter] = useState<ReadingStatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [sortBy, setSortBy] = useState<SortKey>('recent');
@@ -442,14 +586,41 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
   const [batchDeleting, setBatchDeleting] = useState(false);
+  const [batchUpdatingStatus, setBatchUpdatingStatus] = useState(false);
   const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
   const [addingTagDocId, setAddingTagDocId] = useState<string | null>(null);
   const [newTagValue, setNewTagValue] = useState('');
 
+  const [editingDoc, setEditingDoc] = useState<LibraryDocument | null>(null);
+  const [mergeDrawerOpen, setMergeDrawerOpen] = useState(false);
+  const [manualMergeDocs, setManualMergeDocs] = useState<LibraryDocument[] | null>(null);
+  const [duplicateClusterCount, setDuplicateClusterCount] = useState(0);
+
   const [importOpen, setImportOpen] = useState(false);
+  const [importMenuOpen, setImportMenuOpen] = useState(false);
+  const importMenuRef = useRef<HTMLDivElement>(null);
+  const quickUploadInputRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const [dragOverColId, setDragOverColId] = useState<string | null>(null);
   const [uploadingDrop, setUploadingDrop] = useState(false);
+
+  useEffect(() => {
+    if (!importMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (importMenuRef.current && !importMenuRef.current.contains(e.target as Node)) {
+        setImportMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setImportMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [importMenuOpen]);
 
   const [readerFocus, setReaderFocus] = useState<LibraryPassageFocus | null>(null);
   const [readerDetail, setReaderDetail] = useState<LibraryDocumentDetail | null>(null);
@@ -537,6 +708,24 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
   useEffect(() => { void fetchLibrary(false, false); }, [fetchLibrary]);
   useEffect(() => { if (focusCitation?.docId) setReaderFocus(focusCitation); }, [focusCitation]);
 
+  // Background lightweight duplicate count scan (aborted cleanly on unmount or doc changes)
+  useEffect(() => {
+    if (documents.length < 2) {
+      setDuplicateClusterCount(0);
+      return;
+    }
+    const controller = new AbortController();
+    councilClient
+      .scanLibraryDuplicates({ signal: controller.signal })
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setDuplicateClusterCount(res.clusters.length);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [documents]);
+
   useEffect(() => {
     if (!readerFocus?.docId) { setReaderDetail(null); return; }
     let cancelled = false;
@@ -548,17 +737,24 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
 
   const docById = useMemo(() => new Map(documents.map((d) => [d.id, d])), [documents]);
 
-  const { linkedCount, unfiledCount, collectionCounts } = useMemo(() => {
+  const { linkedCount, unfiledCount, collectionCounts, readingStatusCounts } = useMemo(() => {
     let linked = 0;
     let unfiled = 0;
     const colMap = new Map<string, number>();
+    const statusMap: LibraryReadingStatusCounts = {
+      to_read: 0,
+      reading: 0,
+      read: 0,
+      key_paper: 0,
+    };
     for (const d of documents) {
       if (councilId && (d.linkedCouncilIds ?? []).includes(councilId)) linked++;
       const cids = d.collectionIds ?? [];
       if (cids.length === 0) unfiled++;
       else for (const cid of cids) colMap.set(cid, (colMap.get(cid) ?? 0) + 1);
+      statusMap[normalizeReadingStatus(d.readingStatus)] += 1;
     }
-    return { linkedCount: linked, unfiledCount: unfiled, collectionCounts: colMap };
+    return { linkedCount: linked, unfiledCount: unfiled, collectionCounts: colMap, readingStatusCounts: statusMap };
   }, [documents, councilId]);
 
   const indexedDocs = useMemo(() => indexVaultDocuments(documents), [documents]);
@@ -569,16 +765,17 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
         collectionFilter,
         councilId,
         activeTag,
+        readingStatusFilter,
         kindFilter,
         searchQuery,
         sortBy,
       }),
-    [indexedDocs, collectionFilter, councilId, activeTag, kindFilter, searchQuery, sortBy],
+    [indexedDocs, collectionFilter, councilId, activeTag, readingStatusFilter, kindFilter, searchQuery, sortBy],
   );
 
   const docsVirtual = useVirtualRows({
     totalCount: filteredDocs.length,
-    estimatedRowHeight: 78,
+    estimatedRowHeight: 82,
     overscan: 6,
     defaultViewportHeight: 640,
   });
@@ -593,14 +790,34 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
   }, []);
 
   const handleAssignCollection = useCallback(async (doc: LibraryDocument, nextColId: string) => {
-    try {
-      const res = await councilClient.updateLibraryDocument(doc.id, { collectionIds: nextColId ? [nextColId] : [] });
-      replaceDoc(res.document, true);
-    } catch (err) { notifyErr(err, 'Unable to move document.'); }
+    const nextCols = nextColId ? [nextColId] : [];
+    await applyOptimisticUpdate({
+      captureSnapshot: () => doc,
+      applyOptimistic: () => replaceDoc({ ...doc, collectionIds: nextCols }),
+      commit: () => councilClient.updateLibraryDocument(doc.id, { collectionIds: nextCols }),
+      rollback: (prevDoc) => replaceDoc(prevDoc),
+      onSuccess: (res) => replaceDoc(res.document, true),
+      onError: (err) => notifyErr(err, 'Unable to move document — reverted.'),
+    });
+  }, [replaceDoc, notifyErr]);
+
+  const handleChangeReadingStatus = useCallback(async (doc: LibraryDocument, nextStatus: LibraryReadingStatus) => {
+    if (normalizeReadingStatus(doc.readingStatus) === nextStatus) return;
+    await applyOptimisticUpdate({
+      captureSnapshot: () => doc,
+      applyOptimistic: () => replaceDoc({ ...doc, readingStatus: nextStatus }),
+      commit: () => councilClient.updateLibraryDocument(doc.id, { readingStatus: nextStatus }),
+      rollback: (prevDoc) => replaceDoc(prevDoc),
+      onSuccess: (res) => replaceDoc(res.document),
+      onError: (err) => notifyErr(err, 'Unable to update reading status — reverted.'),
+    });
   }, [replaceDoc, notifyErr]);
 
   const docActions = useMemo<DocRowActions>(() => ({
     onOpenReader: (doc) => setReaderFocus({ docId: doc.id, page: 1, title: doc.title }),
+    onOpenBesideDraft: onOpenBesideDraft ? (doc) => onOpenBesideDraft(doc, 1) : undefined,
+    onEditDetails: (doc) => setEditingDoc(doc),
+    onChangeReadingStatus: (doc, status) => void handleChangeReadingStatus(doc, status),
     onToggleSelect: (docId) => setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(docId)) next.delete(docId); else next.add(docId);
@@ -609,27 +826,49 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
     onToggleScope: handleToggleScope,
     onToggleLink: (doc) => {
       if (!councilId) return;
-      void councilClient.linkLibraryDocument(doc.id, councilId, !(doc.linkedCouncilIds ?? []).includes(councilId))
-        .then((res) => replaceDoc(res.document))
-        .catch((err) => notifyErr(err, 'Unable to update project link.'));
+      const currentlyLinked = (doc.linkedCouncilIds ?? []).includes(councilId);
+      const nextLinked = currentlyLinked
+        ? (doc.linkedCouncilIds ?? []).filter((id) => id !== councilId)
+        : [...(doc.linkedCouncilIds ?? []), councilId];
+      void applyOptimisticUpdate({
+        captureSnapshot: () => doc,
+        applyOptimistic: () => replaceDoc({ ...doc, linkedCouncilIds: nextLinked }),
+        commit: () => councilClient.linkLibraryDocument(doc.id, councilId, !currentlyLinked),
+        rollback: (prevDoc) => replaceDoc(prevDoc),
+        onSuccess: (res) => replaceDoc(res.document),
+        onError: (err) => notifyErr(err, 'Unable to update project link — reverted.'),
+      });
     },
     onRemoveTag: (doc, tag) => {
-      void councilClient.updateLibraryDocument(doc.id, { tags: (doc.tags ?? []).filter((t) => t !== tag) })
-        .then((res) => replaceDoc(res.document))
-        .catch((err) => notifyErr(err, 'Unable to remove tag.'));
+      const nextTags = (doc.tags ?? []).filter((t) => t !== tag);
+      void applyOptimisticUpdate({
+        captureSnapshot: () => doc,
+        applyOptimistic: () => replaceDoc({ ...doc, tags: nextTags }),
+        commit: () => councilClient.updateLibraryDocument(doc.id, { tags: nextTags }),
+        rollback: (prevDoc) => replaceDoc(prevDoc),
+        onSuccess: (res) => replaceDoc(res.document),
+        onError: (err) => notifyErr(err, 'Unable to remove tag — reverted.'),
+      });
     },
     onStartAddTag: (docId) => { setAddingTagDocId(docId); setNewTagValue(''); },
     onNewTagChange: setNewTagValue,
     onCommitAddTag: (doc, rawTag) => {
       const clean = rawTag.trim();
       if (!clean) return;
-      void councilClient.updateLibraryDocument(doc.id, { tags: Array.from(new Set([...(doc.tags ?? []), clean])) })
-        .then((res) => {
-          replaceDoc(res.document);
+      const nextTags = Array.from(new Set([...(doc.tags ?? []), clean]));
+      setAddingTagDocId(null);
+      setNewTagValue('');
+      void applyOptimisticUpdate({
+        captureSnapshot: () => doc,
+        applyOptimistic: () => {
+          replaceDoc({ ...doc, tags: nextTags });
           setAllTags((prev) => Array.from(new Set([...prev, clean])).sort((a, b) => a.localeCompare(b)));
-          setAddingTagDocId(null); setNewTagValue('');
-        })
-        .catch((err) => notifyErr(err, 'Unable to add tag.'));
+        },
+        commit: () => councilClient.updateLibraryDocument(doc.id, { tags: nextTags }),
+        rollback: (prevDoc) => replaceDoc(prevDoc),
+        onSuccess: (res) => replaceDoc(res.document),
+        onError: (err) => notifyErr(err, 'Unable to add tag — reverted.'),
+      });
     },
     onAssignCollection: (doc, val) => void handleAssignCollection(doc, val),
     onRequestDelete: setConfirmDeleteDocId,
@@ -644,7 +883,85 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
         })
         .catch((err) => notifyErr(err, 'Unable to delete document.'));
     },
-  }), [councilId, handleToggleScope, handleAssignCollection, replaceDoc, notifyErr]);
+  }), [councilId, handleToggleScope, handleAssignCollection, handleChangeReadingStatus, replaceDoc, notifyErr, onOpenBesideDraft]);
+
+  const handleBatchReadingStatus = useCallback(async (nextStatus: LibraryReadingStatus) => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0 || batchUpdatingStatus) return;
+    setBatchUpdatingStatus(true);
+    try {
+      const res = await councilClient.batchUpdateLibraryDocuments({ ids, readingStatus: nextStatus });
+      const updatedMap = new Map(res.documents.map((d) => [d.id, d]));
+      setDocuments((prev) => prev.map((d) => updatedMap.get(d.id) ?? d));
+      setSelectedIds(new Set());
+      const label = getReadingStatusMeta(nextStatus).label;
+      refs.current.onNotice?.(`Marked ${res.updatedCount} paper${res.updatedCount === 1 ? '' : 's'} as “${label}”.`);
+    } catch (err) {
+      notifyErr(err, 'Unable to update reading status for selected papers.');
+    } finally {
+      setBatchUpdatingStatus(false);
+    }
+  }, [selectedIds, batchUpdatingStatus, notifyErr]);
+
+  const handleDetailsSaved = useCallback(
+    (res: { document: LibraryDocument; syncedSessions?: number }) => {
+      replaceDoc(res.document, true);
+      if (res.document.tags?.length) {
+        setAllTags((prev) =>
+          Array.from(new Set([...prev, ...res.document.tags])).sort((a, b) => a.localeCompare(b)),
+        );
+      }
+      if (readerFocus?.docId === res.document.id) {
+        setReaderFocus((prev) => (prev ? { ...prev, title: res.document.title } : prev));
+      }
+      const syncMsg =
+        res.syncedSessions && res.syncedSessions > 0
+          ? ` Updated ${res.syncedSessions} linked draft${res.syncedSessions === 1 ? '' : 's'}.`
+          : '';
+      refs.current.onNotice?.(`Saved paper details for “${res.document.title}”.${syncMsg}`);
+    },
+    [replaceDoc, readerFocus?.docId],
+  );
+
+  const handleDuplicatesMerged = useCallback(
+    (res: LibraryMergeResponse) => {
+      const removedSet = new Set(res.removedIds);
+      setDocuments((prev) => {
+        const next = prev
+          .filter((d) => !removedSet.has(d.id))
+          .map((d) => (d.id === res.document.id ? res.document : d));
+        refs.current.onLibraryChanged?.(next.length);
+        return next;
+      });
+      if (res.tags) {
+        setAllTags(res.tags);
+      }
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of res.removedIds) next.delete(id);
+        return next;
+      });
+      if (refs.current.scopedDocIds.some((id) => removedSet.has(id))) {
+        const nextScoped = Array.from(
+          new Set(
+            refs.current.scopedDocIds.map((id) => (removedSet.has(id) ? res.document.id : id)),
+          ),
+        );
+        refs.current.onScopedDocIdsChange(nextScoped);
+      }
+      setReaderFocus((prev) => {
+        if (!prev) return prev;
+        if (removedSet.has(prev.docId) || prev.docId === res.document.id) {
+          return { ...prev, docId: res.document.id, title: res.document.title };
+        }
+        return prev;
+      });
+      refs.current.onNotice?.(
+        `Merged ${res.mergedCount + 1} duplicate entries into “${res.document.title}”.`,
+      );
+    },
+    [],
+  );
 
   const handleCreateCollection = async (e: FormEvent) => {
     e.preventDefault();
@@ -781,14 +1098,25 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
   }, [readerFocus]);
 
   const hasActiveFilters = Boolean(
-    searchQuery.trim() || collectionFilter !== 'all' || activeTag !== '' || kindFilter !== 'all',
+    searchQuery.trim() ||
+      collectionFilter !== 'all' ||
+      activeTag !== '' ||
+      readingStatusFilter !== 'all' ||
+      kindFilter !== 'all',
   );
-  const isEmptyFolder = Boolean(activeCollection && !searchQuery.trim() && !activeTag && kindFilter === 'all');
+  const isEmptyFolder = Boolean(
+    activeCollection &&
+      !searchQuery.trim() &&
+      !activeTag &&
+      readingStatusFilter === 'all' &&
+      kindFilter === 'all',
+  );
 
   const handleClearFilters = () => {
     setSearchQuery('');
     setCollectionFilter('all');
     setActiveTag('');
+    setReadingStatusFilter('all');
     setKindFilter('all');
   };
 
@@ -801,7 +1129,11 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
       className={`flex-1 min-h-0 h-full flex bg-surface overflow-hidden relative ${dragOver ? 'ring-2 ring-inset ring-accent' : ''}`}
     >
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        <div className="shrink-0 border-b border-border bg-surface px-4 sm:px-5 py-2.5 space-y-2.5">
+        <div
+          className={`shrink-0 border-b border-border bg-surface px-4 sm:px-5 pt-2.5 space-y-2 ${
+            centerMode === 'documents' ? 'pb-2.5' : 'pb-0'
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
               <h1 className="font-editorial text-[18px] font-semibold tracking-[-0.015em] text-foreground truncate">
@@ -826,30 +1158,32 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              <div className="inline-flex p-0.5 rounded-lg bg-recessed border border-border">
-                {CENTER_TABS.map((tab) => {
-                  const active = centerMode === tab.id;
-                  return (
-                    <Button
-                      key={tab.id}
-                      variant={active ? 'outline' : 'ghost'}
-                      size="xs"
-                      onClick={() => setCenterMode(tab.id)}
-                      className={active ? 'bg-surface shadow-xs text-foreground' : 'text-muted-foreground hover:text-foreground'}
-                    >
-                      {tab.spark && <BrainResearchIcon className="w-3 h-3" aria-hidden="true" />}
-                      {tab.graph && <TopologyStarIcon className="w-3 h-3" aria-hidden="true" />}
-                      {tab.alerts && <Bell className="w-3 h-3" aria-hidden="true" />}
-                      <span>{tab.label}</span>
-                      {tab.alerts && unreadAlertCount > 0 && (
-                        <span className="ml-0.5 px-1 rounded bg-accent-tint text-accent font-mono tabular-nums text-[10px]">
-                          {unreadAlertCount}
-                        </span>
-                      )}
-                    </Button>
-                  );
-                })}
-              </div>
+              {documents.length >= 2 && (
+                <Button
+                  variant={duplicateClusterCount > 0 ? 'outline' : 'ghost'}
+                  size="sm"
+                  onClick={() => {
+                    setManualMergeDocs(null);
+                    setMergeDrawerOpen(true);
+                  }}
+                  title="Scan and merge duplicate papers in your library"
+                  data-testid="library-merge-duplicates-btn"
+                  className={
+                    duplicateClusterCount > 0
+                      ? 'border-accent/40 text-foreground hover:bg-accent-tint/40'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }
+                >
+                  <GitMerge className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">Merge duplicates</span>
+                  {duplicateClusterCount > 0 && (
+                    <span className="font-mono text-[11px] text-accent tabular-nums">
+                      · {duplicateClusterCount}
+                    </span>
+                  )}
+                </Button>
+              )}
+
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -859,11 +1193,166 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
               >
                 {loading || refreshing ? <Spinner size="xs" /> : <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />}
               </Button>
-              <Button size="sm" onClick={() => setImportOpen(true)} data-testid="library-import-btn">
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Import</span>
-              </Button>
+
+              <input
+                ref={quickUploadInputRef}
+                type="file"
+                multiple
+                accept=".pdf,.docx,.xlsx,.pptx,.txt,.md,.markdown,.csv,.json,.tex,.bib,.ris,.png,.jpg,.jpeg,.webp"
+                className="sr-only"
+                aria-label="Upload files to Knowledge Library"
+                onChange={(e) => {
+                  const files = e.target.files ? Array.from(e.target.files) : [];
+                  e.target.value = '';
+                  if (files.length === 0) return;
+                  setUploadingDrop(true);
+                  void councilClient
+                    .uploadLibraryFiles(files, {
+                      councilId: councilId ?? undefined,
+                      collectionId: activeCollectionId ?? undefined,
+                    })
+                    .then(async (res) => {
+                      await fetchLibrary(true, true);
+                      onNotice?.(
+                        `Uploaded ${res.documents.length} file${res.documents.length === 1 ? '' : 's'} to Global Library.`,
+                      );
+                    })
+                    .catch((err) => notifyErr(err, 'File upload failed.'))
+                    .finally(() => setUploadingDrop(false));
+                }}
+              />
+
+              <div ref={importMenuRef} className="relative">
+                <SplitButton
+                  variant="default"
+                  size="sm"
+                  icon={<Plus className="w-3.5 h-3.5" aria-hidden="true" />}
+                  label="Import"
+                  loading={uploadingDrop}
+                  onPrimaryClick={() => {
+                    setImportMenuOpen(false);
+                    setImportOpen(true);
+                  }}
+                  onMenuToggle={() => setImportMenuOpen((v) => !v)}
+                  menuOpen={importMenuOpen}
+                  primaryAriaLabel="Import sources into Knowledge Library"
+                  menuAriaLabel="More library import actions"
+                  primaryTitle="Open source importer (DOI, arXiv, BibTeX, or files)"
+                  menuTitle="Quick import actions"
+                  primaryTestId="library-import-btn"
+                  menuTestId="library-import-menu-btn"
+                />
+
+                {importMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Library import options"
+                    data-testid="library-import-menu"
+                    className="absolute right-0 top-full mt-1.5 z-50 w-64 surface-glass-strong rounded-xl p-1.5 space-y-0.5"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="library-import-upload-files"
+                      onClick={() => {
+                        setImportMenuOpen(false);
+                        quickUploadInputRef.current?.click();
+                      }}
+                      className="w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-recessed transition-colors"
+                    >
+                      <Upload className="size-3.5 text-accent shrink-0 mt-0.5" aria-hidden="true" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-foreground">Upload Files from Disk</div>
+                        <div className="text-[10.5px] text-muted-foreground">
+                          PDF, DOCX, Markdown, CSV, or images
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="library-import-identifiers"
+                      onClick={() => {
+                        setImportMenuOpen(false);
+                        setImportOpen(true);
+                      }}
+                      className="w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-recessed transition-colors"
+                    >
+                      <FileText className="size-3.5 text-muted-foreground shrink-0 mt-0.5" aria-hidden="true" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-foreground">DOI / arXiv / BibTeX / URL</div>
+                        <div className="text-[10.5px] text-muted-foreground">
+                          Resolve scholarly metadata &amp; open-access PDFs
+                        </div>
+                      </div>
+                    </button>
+
+                    <div className="my-1 border-t border-border" />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="library-import-new-collection"
+                      onClick={() => {
+                        setImportMenuOpen(false);
+                        setCenterMode('documents');
+                        setNewColOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-xs text-foreground hover:bg-recessed transition-colors"
+                    >
+                      <FolderPlus className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+                      <span>New Collection Folder</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
+          </div>
+
+          {/* Section Tabs (Documents / Library Q&A / Citation Graph / Alerts) */}
+          <div
+            role="tablist"
+            aria-label="Library sections"
+            data-testid="library-section-tabs"
+            className={`flex items-center gap-1 -mx-4 sm:-mx-5 px-4 sm:px-5 overflow-x-auto no-scrollbar ${
+              centerMode === 'documents' ? 'border-b border-border' : ''
+            }`}
+          >
+            {CENTER_TABS.map((tab) => {
+              const active = centerMode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`library-tab-${tab.id}`}
+                  onClick={() => setCenterMode(tab.id)}
+                  className={`relative inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium whitespace-nowrap shrink-0 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface rounded-t-md ${
+                    active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {tab.spark && <BrainResearchIcon className="w-3.5 h-3.5" aria-hidden="true" />}
+                  {tab.graph && <TopologyStarIcon className="w-3.5 h-3.5" aria-hidden="true" />}
+                  {tab.alerts && <Bell className="w-3.5 h-3.5" aria-hidden="true" />}
+                  <span>{tab.label}</span>
+                  {tab.alerts && unreadAlertCount > 0 && (
+                    <Badge variant="count" className="ml-0.5 bg-accent-tint text-accent">
+                      {unreadAlertCount}
+                    </Badge>
+                  )}
+                  {active && (
+                    <motion.span
+                      layoutId="library-section-underline"
+                      transition={COUNCIL_MOTION.springSnappy}
+                      aria-hidden="true"
+                      className="absolute left-1 right-1 bottom-0 h-[2px] rounded-full bg-accent"
+                    />
+                  )}
+                </button>
+              );
+            })}
           </div>
 
           {centerMode === 'documents' && (
@@ -944,22 +1433,19 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
                 />
               )}
 
-              <div role="group" aria-label="Filter by document type" className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-recessed border border-border">
-                {KIND_PILLS.map((pill) => {
-                  const active = kindFilter === pill.id;
-                  return (
-                    <Button
-                      key={pill.id}
-                      variant={active ? 'outline' : 'ghost'}
-                      size="micro"
-                      onClick={() => setKindFilter(pill.id)}
-                      className={active ? 'bg-surface shadow-xs text-foreground' : 'text-muted-foreground hover:text-foreground'}
-                    >
-                      {pill.label}
-                    </Button>
-                  );
-                })}
-              </div>
+              <SegmentedControl<KindFilter>
+                value={kindFilter}
+                onChange={setKindFilter}
+                ariaLabel="Filter by document type"
+                layoutId="library-kind-thumb"
+                size="xs"
+                data-testid="library-kind-segmented"
+                options={KIND_PILLS.map((pill) => ({
+                  value: pill.id,
+                  label: pill.label,
+                  testId: `library-kind-${pill.id}`,
+                }))}
+              />
 
               <OptionSelect<SortKey>
                 ariaLabel="Sort documents"
@@ -970,6 +1456,43 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
                 minMenuWidth="w-36"
                 options={SORT_OPTIONS}
               />
+            </div>
+          )}
+
+          {centerMode === 'documents' && documents.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <div className="overflow-x-auto no-scrollbar max-w-full">
+                <SegmentedControl<ReadingStatusFilter>
+                  value={readingStatusFilter}
+                  onChange={setReadingStatusFilter}
+                  ariaLabel="Filter by reading status"
+                  layoutId="library-reading-status-thumb"
+                  size="xs"
+                  data-testid="library-reading-status-filter"
+                  options={[
+                    {
+                      value: 'all',
+                      label: `All (${documents.length})`,
+                      testId: 'library-status-filter-all',
+                    },
+                    ...LIBRARY_READING_STATUSES.map((opt) => ({
+                      value: opt.id as ReadingStatusFilter,
+                      label: `${opt.label} (${readingStatusCounts[opt.id]})`,
+                      testId: `library-status-filter-${opt.id}`,
+                    })),
+                  ]}
+                />
+              </div>
+              {hasActiveFilters && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={handleClearFilters}
+                  className="text-muted-foreground hover:text-foreground shrink-0"
+                >
+                  Clear filters
+                </Button>
+              )}
             </div>
           )}
 
@@ -1065,7 +1588,55 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
           {centerMode === 'documents' && selectedIds.size > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-surface-raised border border-border-strong text-[12px]">
               <span className="font-mono text-foreground tabular-nums">{selectedIds.size} selected</span>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        disabled={batchUpdatingStatus}
+                        data-testid="library-batch-status-btn"
+                      />
+                    }
+                  >
+                    <span>Set status</span>
+                    <ChevronDown className="w-3 h-3 opacity-60" aria-hidden="true" />
+                  </MenuTrigger>
+                  <MenuPopup align="end">
+                    <MenuGroup>
+                      <MenuGroupLabel>Mark selected as</MenuGroupLabel>
+                      {LIBRARY_READING_STATUSES.map((opt) => (
+                        <MenuItem
+                          key={opt.id}
+                          onClick={() => void handleBatchReadingStatus(opt.id)}
+                        >
+                          <span aria-hidden="true" className={`size-1.5 rounded-full ${opt.dotClassName}`} />
+                          <span>{opt.label}</span>
+                        </MenuItem>
+                      ))}
+                    </MenuGroup>
+                  </MenuPopup>
+                </Menu>
+
+                {selectedIds.size >= 2 && (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    data-testid="library-merge-selected-btn"
+                    onClick={() => {
+                      const picked = documents.filter((d) => selectedIds.has(d.id));
+                      if (picked.length >= 2) {
+                        setManualMergeDocs(picked);
+                        setMergeDrawerOpen(true);
+                      }
+                    }}
+                  >
+                    <GitMerge className="w-3 h-3" aria-hidden="true" />
+                    <span>Merge selected</span>
+                  </Button>
+                )}
+
                 <Button
                   variant="outline"
                   size="xs"
@@ -1105,6 +1676,7 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
           )}
         </div>
 
+        <CrossfadePanel activeKey={centerMode} className="flex-1 min-h-0 flex flex-col">
         {centerMode === 'graph' ? (
           <Suspense fallback={<WorkspaceViewFallback label="Citation Graph" compact />}>
             <CitationGraphView councilId={councilId} onNotice={onNotice} />
@@ -1137,46 +1709,72 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
               </div>
             )}
 
-            {!loading && filteredDocs.length === 0 ? (
-              <div className="p-10 text-center space-y-3 max-w-md mx-auto mt-8">
-                {isEmptyFolder ? (
-                  <Folder className="w-7 h-7 mx-auto text-muted-foreground" aria-hidden="true" />
-                ) : (
-                  <BooksMethodIcon className="w-7 h-7 mx-auto text-muted-foreground" aria-hidden="true" />
-                )}
-                <h2 className="font-editorial text-[18px] font-medium text-foreground">
-                  {isEmptyFolder
-                    ? `“${activeCollection?.name}” is empty`
-                    : documents.length === 0
-                      ? 'Your Global Library is empty'
-                      : 'No matching documents'}
-                </h2>
-                <p className="text-[13px] text-muted-foreground">
-                  {isEmptyFolder
-                    ? 'Drag files here, click Import, or assign existing documents to this collection.'
-                    : documents.length === 0
-                      ? 'Drop PDFs, DOCX, XLSX, or Markdown files here, or click Import to pull papers by DOI, arXiv, PMID, BibTeX, RIS, or Zotero.'
-                      : 'No sources match your current search or filters.'}
-                </p>
-                <div className="pt-1 flex items-center justify-center gap-2">
-                  {documents.length > 0 && hasActiveFilters && !isEmptyFolder ? (
-                    <Button size="sm" onClick={handleClearFilters} data-testid="library-clear-filters-btn">
-                      Clear filters
-                    </Button>
-                  ) : (
-                    <>
-                      <Button size="sm" onClick={() => setImportOpen(true)}>
+            {loading && documents.length === 0 ? (
+              <div
+                role="status"
+                aria-busy="true"
+                aria-label="Loading library documents"
+                data-testid="library-list-skeleton"
+                className="divide-y divide-border"
+              >
+                {Array.from({ length: 6 }).map((_, idx) => (
+                  <div key={idx} className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-4">
+                    <div className="space-y-2 flex-1 min-w-0">
+                      <Skeleton className="h-4 w-[64%]" />
+                      <Skeleton className="h-3 w-[42%]" />
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Skeleton className="h-6 w-14 rounded-md" />
+                      <Skeleton className="h-6 w-10 rounded-md" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : !loading && filteredDocs.length === 0 ? (
+              <div className="py-10 px-4">
+                <EmptyState
+                  data-testid="library-empty-state"
+                  icon={
+                    isEmptyFolder ? (
+                      <Folder className="size-5" />
+                    ) : (
+                      <BooksMethodIcon className="size-5" />
+                    )
+                  }
+                  title={
+                    isEmptyFolder
+                      ? `“${activeCollection?.name}” is empty`
+                      : documents.length === 0
+                        ? 'Your Global Library is empty'
+                        : 'No matching documents'
+                  }
+                  description={
+                    isEmptyFolder
+                      ? 'Drag files here, click Import, or assign existing documents to this collection.'
+                      : documents.length === 0
+                        ? 'Drop PDFs, DOCX, XLSX, or Markdown files here, or click Import to pull papers by DOI, arXiv, PMID, BibTeX, RIS, or Zotero.'
+                        : 'No sources match your current search or filters.'
+                  }
+                  action={
+                    documents.length > 0 && hasActiveFilters && !isEmptyFolder ? (
+                      <Button size="sm" onClick={handleClearFilters} data-testid="library-clear-filters-btn">
+                        Clear filters
+                      </Button>
+                    ) : (
+                      <Button size="sm" guidedFocus onClick={() => setImportOpen(true)}>
                         <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>{isEmptyFolder ? 'Import into Collection' : 'Import Sources'}</span>
                       </Button>
-                      {isEmptyFolder && (
-                        <Button variant="outline" size="sm" onClick={() => setCollectionFilter('all')}>
-                          Browse All
-                        </Button>
-                      )}
-                    </>
-                  )}
-                </div>
+                    )
+                  }
+                  secondaryAction={
+                    isEmptyFolder ? (
+                      <Button variant="outline" size="sm" onClick={() => setCollectionFilter('all')}>
+                        Browse All
+                      </Button>
+                    ) : undefined
+                  }
+                />
               </div>
             ) : (
               <div>
@@ -1211,13 +1809,29 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
               {qaMessages.length === 0 ? (
-                <div className="p-8 text-center space-y-2 max-w-md mx-auto mt-8">
-                  <MessageAiIcon className="w-6 h-6 mx-auto text-muted-foreground" aria-hidden="true" />
-                  <h2 className="font-editorial text-[17px] font-medium text-foreground">Ask your Global Library</h2>
-                  <p className="text-[12.5px] text-muted-foreground">
-                    Ask questions grounded in {scopedDocIds.length > 0 ? `${scopedDocIds.length} scoped documents` : `all ${documents.length} library documents`}. Click any{' '}
-                    <span className="font-mono text-foreground">[C1] · p.4</span> citation chip to jump directly to the highlighted passage in the PDF reader.
-                  </p>
+                <div className="py-8">
+                  <EmptyState
+                    data-testid="library-qa-empty-state"
+                    icon={<MessageAiIcon className="size-5" />}
+                    title="Ask your Global Library"
+                    description={
+                      <>
+                        Ask questions grounded in{' '}
+                        {scopedDocIds.length > 0
+                          ? `${scopedDocIds.length} scoped documents`
+                          : `all ${documents.length} library documents`}
+                        . Click any <span className="font-mono text-foreground">[C1] · p.4</span> citation chip to jump directly to the highlighted passage in the PDF reader.
+                      </>
+                    }
+                    action={
+                      documents.length === 0 ? (
+                        <Button size="sm" onClick={() => setImportOpen(true)}>
+                          <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Import First Paper</span>
+                        </Button>
+                      ) : undefined
+                    }
+                  />
                 </div>
               ) : (
                 qaMessages.map((msg) => (
@@ -1254,6 +1868,7 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
             </form>
           </div>
         )}
+        </CrossfadePanel>
       </div>
 
       {readerFocus && (
@@ -1275,8 +1890,19 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
               wordCount={activeReaderDoc?.wordCount ?? readerDetail?.wordCount}
               isScoped={Boolean(activeReaderDoc && scopedSet.has(activeReaderDoc.id))}
               onToggleScope={activeReaderDoc ? () => handleToggleScope(activeReaderDoc.id) : undefined}
+              onOpenBesideDraft={
+                activeReaderDoc && onOpenBesideDraft
+                  ? () => onOpenBesideDraft(activeReaderDoc, readerFocus.page ?? 1)
+                  : undefined
+              }
+              onInsertCitedQuote={onInsertCitedQuote}
               onChatWithDoc={activeReaderDoc ? () => ensureScopedAndAsk(activeReaderDoc.id, `Analyze and summarize "${activeReaderDoc.title}" with grounded citations.`) : undefined}
               onAskAboutSelection={activeReaderDoc ? (excerpt) => ensureScopedAndAsk(activeReaderDoc.id, `Regarding "${activeReaderDoc.title}":\n\n> ${excerpt}\n\nAnalyze this passage and verify its claims with grounded citations.`) : undefined}
+              readingStatus={activeReaderDoc ? normalizeReadingStatus(activeReaderDoc.readingStatus) : undefined}
+              onChangeReadingStatus={
+                activeReaderDoc ? (nextStatus) => void handleChangeReadingStatus(activeReaderDoc, nextStatus) : undefined
+              }
+              onEditDetails={activeReaderDoc ? () => setEditingDoc(activeReaderDoc) : undefined}
               onClose={() => { setReaderFocus(null); onClearFocusCitation?.(); }}
               className="flex-1 min-h-0 border-0"
             />
@@ -1292,6 +1918,29 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
           collections={collections}
           defaultCollectionId={activeCollectionId}
           onImported={handleImported}
+        />
+      </Suspense>
+
+      <Suspense fallback={null}>
+        <EditLibraryDetailsDrawer
+          open={Boolean(editingDoc)}
+          doc={editingDoc}
+          collections={collections}
+          suggestedTags={allTags}
+          onClose={() => setEditingDoc(null)}
+          onSaved={handleDetailsSaved}
+        />
+      </Suspense>
+
+      <Suspense fallback={null}>
+        <MergeDuplicatesDrawer
+          open={mergeDrawerOpen}
+          manualDocs={manualMergeDocs}
+          onClose={() => {
+            setMergeDrawerOpen(false);
+            setManualMergeDocs(null);
+          }}
+          onMerged={handleDuplicatesMerged}
         />
       </Suspense>
     </div>

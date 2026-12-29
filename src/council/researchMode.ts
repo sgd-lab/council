@@ -129,6 +129,9 @@ export function calibrateThinkingForMode(
   requested: ThinkingLevelOption,
   stage: 'plan' | 'scout' | 'chapter' | 'synthesize' | 'audit' | 'remediate',
 ): ThinkingLevelOption {
+  if (String(requested).trim().toUpperCase() === 'AUTO') {
+    return 'AUTO';
+  }
   const reqIdx = Math.max(0, THINKING_ORDER.indexOf(requested));
   const clampMax = (maxLvl: ThinkingLevelOption): ThinkingLevelOption => {
     const maxIdx = THINKING_ORDER.indexOf(maxLvl);

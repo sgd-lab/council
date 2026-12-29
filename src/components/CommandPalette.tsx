@@ -14,7 +14,7 @@ import { BooksMethodIcon, BrainResearchIcon, KeyboardGridIcon, MessageAiIcon, Pa
 import type { CouncilMember } from '../council/types';
 import { cn } from '../lib/utils';
 import { ChessPieceIcon, getStateMeta } from './ChessPieceIcon';
-import { Button, Dialog, DialogPopup, Kbd, KbdGroup } from './ui';
+import { Badge, Button, Dialog, DialogPopup, Kbd, KbdGroup } from './ui';
 
 export type CommandPaletteGroup =
   | 'Navigation'
@@ -422,10 +422,10 @@ export const CommandPalette = memo(function CommandPalette({
         showCloseButton={false}
         data-testid="command-palette"
         aria-label="Council Command Palette"
-        className="max-w-xl p-0 overflow-hidden gap-0 -mt-[6vh]"
+        className="max-w-xl p-0 overflow-hidden gap-0 -mt-[6vh] surface-glass-strong"
       >
         {/* Top search / combobox header */}
-        <div className="flex items-center gap-2 px-3.5 h-12 border-b border-border bg-surface">
+        <div className="flex items-center gap-2 px-3.5 h-12 border-b border-border/80 bg-surface/75">
           {activeFrame ? (
             <Button
               variant="ghost"
@@ -497,7 +497,7 @@ export const CommandPalette = memo(function CommandPalette({
           id={listboxId}
           role="listbox"
           aria-label="Command palette results"
-          className="h-[360px] bg-surface"
+          className="h-[360px] bg-surface/65"
         >
           {rows.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center px-6 text-center gap-1">
@@ -517,7 +517,7 @@ export const CommandPalette = memo(function CommandPalette({
                     >
                       <span>{item.title}</span>
                       {item.count !== undefined && (
-                        <span className="tabular-nums opacity-75">{item.count}</span>
+                        <Badge variant="count">{item.count}</Badge>
                       )}
                     </div>
                   );
@@ -630,7 +630,7 @@ export const CommandPalette = memo(function CommandPalette({
         </div>
 
         {/* Persistent keyboard legend footer */}
-        <div className="px-3.5 h-9 border-t border-border bg-background/80 flex items-center justify-between text-[11px] text-muted-foreground select-none">
+        <div className="px-3.5 h-9 border-t border-border/80 bg-background/70 flex items-center justify-between text-[11px] text-muted-foreground select-none">
           <div className="inline-flex items-center gap-2.5 flex-wrap">
             <span className="inline-flex items-center gap-1">
               <KbdGroup>

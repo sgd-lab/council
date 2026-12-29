@@ -9,6 +9,7 @@ import { create } from 'zustand';
 import type { ReportSurfaceMode, RightPaneLayoutSize } from '../components/ReportStudioView';
 import type { StudioPanelMode } from '../components/WorkspaceTabBar';
 import type { ToastNotice } from '../components/app/workspaceNavigation';
+import type { ToastTone } from '../design/statusAndOptimisticHelpers';
 import {
   loadSavedWorkGroupFilterMode,
   saveWorkGroupFilterMode,
@@ -114,7 +115,11 @@ export interface UiLayoutStoreState {
   setAllocateBusy: (next: Updater<boolean>) => void;
 
   setLiveAnnouncement: (message: string) => void;
-  showToast: (message: string, action?: { label: string; onClick: () => void }) => void;
+  showToast: (
+    message: string,
+    action?: { label: string; onClick: () => void },
+    tone?: ToastTone,
+  ) => void;
   dismissToast: (id?: number) => void;
   setToastHovered: (hovered: boolean) => void;
 }
@@ -336,9 +341,9 @@ export const useUiLayoutStore = create<UiLayoutStoreState>((set) => ({
 
   setLiveAnnouncement: (message) => set({ liveAnnouncement: message }),
 
-  showToast: (message, action) => {
+  showToast: (message, action, tone) => {
     toastCounter += 1;
-    set({ toastNotice: { id: toastCounter, message, action } });
+    set({ toastNotice: { id: toastCounter, message, action, tone } });
   },
 
   dismissToast: (id) =>

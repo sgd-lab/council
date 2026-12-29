@@ -11,7 +11,8 @@ import type { CouncilMember } from '../../council/types';
 import { cn } from '../../lib/utils';
 import { ChessPieceIcon } from '../ChessPieceIcon';
 import { useVirtualRows } from '../matrix/useVirtualRows';
-import { InlineButton, Spinner } from '../ui';
+import { deriveCouncilStepperStages } from '../../design/progressStepperHelpers';
+import { InlineButton, ProgressStepper, Spinner } from '../ui';
 import { formatModelBadge } from './chatHelpers';
 import { ElapsedTicker } from './ElapsedTicker';
 import type {
@@ -316,6 +317,23 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
 
       {expanded && (
         <div className="ml-1.5 pl-3.5 py-2 border-l border-hairline space-y-2.5">
+          <div className="rounded-lg border border-hairline bg-desk/55 px-2.5 py-1">
+            <ProgressStepper
+              variant="compact"
+              ariaLabel="Multi-agent research progress"
+              data-testid="council-live-stepper"
+              stages={deriveCouncilStepperStages({
+                activities,
+                members: members.map((m) => ({
+                  name: m.name,
+                  role: m.role,
+                  status: m.state,
+                })),
+                isRunning: isRunning || runningCount > 0,
+              })}
+            />
+          </div>
+
           {(summary.partProgress ||
             summary.waveProgress ||
             summary.totalAgents > MAX_VISIBLE_ROSTER_CHIPS) && (

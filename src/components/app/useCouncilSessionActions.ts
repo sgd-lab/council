@@ -24,6 +24,7 @@ import type {
   ThinkingLevelOption,
 } from '../../council/types';
 import type { ReportSurfaceMode } from '../ReportStudioView';
+import type { RightPaneLayoutSize } from '../studio/studioTypes';
 import type { StudioPanelMode, WorkspaceTab } from '../WorkspaceTabBar';
 import type { ChatRoutingMode } from '../chat/types';
 import { makeSessionTab } from './workspaceNavigation';
@@ -61,6 +62,7 @@ interface UseCouncilSessionActionsOptions {
   setStudioOpen: Dispatch<SetStateAction<boolean>>;
   setStudioPanelMode: Dispatch<SetStateAction<StudioPanelMode>>;
   setReportSurfaceMode: Dispatch<SetStateAction<ReportSurfaceMode>>;
+  setLayoutSize?: (size: RightPaneLayoutSize) => void;
   setSummaries: Dispatch<SetStateAction<CouncilSummary[]>>;
   setTabs: Dispatch<SetStateAction<WorkspaceTab[]>>;
   setActiveTabId: Dispatch<SetStateAction<string>>;
@@ -105,6 +107,7 @@ export function useCouncilSessionActions({
   setStudioOpen,
   setStudioPanelMode,
   setReportSurfaceMode,
+  setLayoutSize,
   setSummaries,
   setTabs,
   setActiveTabId,
@@ -216,10 +219,10 @@ export function useCouncilSessionActions({
     ],
   );
 
-  const handleCreateBlankReport = useCallback(async () => {
+  const handleCreateBlankDocument = useCallback(async () => {
     try {
       const created = await councilClient.createCouncil({
-        title: 'Untitled Report',
+        title: 'Untitled Document',
         researchBrief: 'Direct manuscript workspace',
         autoRun: false,
       });
@@ -229,11 +232,12 @@ export function useCouncilSessionActions({
       setStudioOpen(true);
       setStudioPanelMode('document');
       setReportSurfaceMode('document');
+      setLayoutSize?.('full');
       openOrFocusTab(makeSessionTab(created.id, created.title));
       await refreshSummaries();
-      showToast('Created blank report studio.');
+      showToast('Started a new full-width document.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to create blank report.');
+      showToast(err instanceof Error ? err.message : 'Unable to create blank document.');
     }
   }, [
     setIsDraftNewChat,
@@ -242,10 +246,13 @@ export function useCouncilSessionActions({
     setStudioOpen,
     setStudioPanelMode,
     setReportSurfaceMode,
+    setLayoutSize,
     openOrFocusTab,
     refreshSummaries,
     showToast,
   ]);
+
+  const handleCreateBlankReport = handleCreateBlankDocument;
 
   const handleCreateCollection = useCallback(
     async (name: string) => {
@@ -816,8 +823,9 @@ export function useCouncilSessionActions({
   }, [session, setAuditBusy, activeCouncilIdRef, applyServerUpdate, showToast]);
 
   const handleChatVaultUpload = useCallback(
-    async (files: File[]) => {
+    async (files: File[], options?: { scopeToPrompt?: boolean }) => {
       if (files.length === 0) return;
+      const shouldScope = options?.scopeToPrompt ?? true;
       // C-33: validate batch size (max 5), file size (max 25 MB), ext/MIME before network upload
       const validation = validateUploadBatch(files);
       if (validation.errors.length > 0 && validation.validFiles.length === 0) {
@@ -831,19 +839,25 @@ export function useCouncilSessionActions({
       setVaultUploading(true);
       try {
         const res = await councilClient.uploadLibraryFiles(validation.validFiles, {
-          councilId: !isDraftNewChat && session ? session.id : undefined,
+          councilId: shouldScope && !isDraftNewChat && session ? session.id : undefined,
         });
         const added = res.documents?.length ?? 0;
         if (added > 0) {
           await refreshLibrary();
-          setScopedDocIds((prev) =>
-            Array.from(new Set([...prev, ...res.documents.map((d) => d.id)])),
-          );
+          if (shouldScope) {
+            setScopedDocIds((prev) =>
+              Array.from(new Set([...prev, ...res.documents.map((d) => d.id)])),
+            );
+          }
           const firstName = res.documents[0]?.filename || res.documents[0]?.title || 'file';
           showToast(
-            added === 1
-              ? `Added & scoped ${firstName}`
-              : `Added & scoped ${added} files (${firstName} +${added - 1})`,
+            shouldScope
+              ? added === 1
+                ? `Attached & scoped ${firstName}`
+                : `Attached & scoped ${added} files (${firstName} +${added - 1})`
+              : added === 1
+                ? `Saved ${firstName} to Library`
+                : `Saved ${added} files to Library`,
           );
         }
         if (res.errors?.length > 0) {
@@ -935,6 +949,7 @@ export function useCouncilSessionActions({
     handleProviderChange,
     handleRenameSession,
     handleDeleteSession,
+    handleCreateBlankDocument,
     handleCreateBlankReport,
     handleCreateCollection,
     handleSendChatPrompt,

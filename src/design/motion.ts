@@ -76,6 +76,30 @@ export const COUNCIL_MOTION = {
     },
   },
   staggerDelay(index: number): number {
-    return Math.min(index * motionConfig.stagger.stepSec, motionConfig.stagger.maxSec);
+    return Math.min(Math.max(0, index) * motionConfig.stagger.stepSec, motionConfig.stagger.maxSec);
+  },
+  cardStaggerDelay(index: number): number {
+    return Math.min(
+      Math.max(0, index) * motionConfig.staggerCard.stepSec,
+      motionConfig.staggerCard.maxSec,
+    );
+  },
+  crossfade: {
+    initial: { opacity: 0 },
+    animate: { opacity: 1 },
+    exit: { opacity: 0 },
+    transition: {
+      duration: motionConfig.durations.crossfade,
+      ease: easeEditorial,
+    },
+  },
+  scrollReveal: {
+    initial: { opacity: 0, y: 12 },
+    whileInView: { opacity: 1, y: 0 },
+    viewport: { once: true, amount: 0.12 as const },
+    transition: {
+      duration: 0.26,
+      ease: easeEditorial,
+    },
   },
 };

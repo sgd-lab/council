@@ -57,6 +57,7 @@ import {
   type ComposerBannerItem,
 } from './chat/LongChatStatusBanners';
 import { PinnedMemoryDrawer, QuickPinModal } from './chat/PinnedMemoryDrawer';
+import { requestPastePreview } from './pastePreviewEvents';
 import {
   estimateContextRatioFromSession,
   evaluateModelSwitchWarning,
@@ -958,26 +959,13 @@ export const ChatPane = memo(function ChatPane({
     const files = extractClipboardFiles(e.clipboardData);
     if (files.length > 0 && onUploadVaultFiles) {
       e.preventDefault();
-      const originKey = draftStorageKeyRef.current;
-      setFormError(null);
-      setPastingUploadLabel(
-        files.length === 1
-          ? `Uploading pasted file (${files[0].name})…`
-          : `Uploading ${files.length} pasted files…`,
-      );
-      void handleValidatedUpload(files)
-        .catch((err) => {
-          if (draftStorageKeyRef.current === originKey) {
-            setFormError(
-              err instanceof Error ? err.message : 'Unable to upload pasted file.',
-            );
-          }
-        })
-        .finally(() => {
-          if (draftStorageKeyRef.current === originKey) {
-            setPastingUploadLabel(null);
-          }
-        });
+      const check = validateUploadBatch(files);
+      if (check.errors.length > 0 && check.validFiles.length === 0) {
+        setFormError(check.errors.join(' · '));
+        return;
+      }
+      setFormError(check.errors.length > 0 ? check.errors.join(' · ') : null);
+      requestPastePreview(check.validFiles, 'Research Chat');
       return;
     }
 

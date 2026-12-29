@@ -1,5 +1,4 @@
-import { memo, useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { memo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -7,8 +6,6 @@ import {
   ChevronDown,
   ChevronRight,
   History,
-  Loader2,
-  X,
 } from 'lucide-react';
 import { councilClient } from '../../council/client';
 import type {
@@ -16,6 +13,7 @@ import type {
   CompactionSummaryItem,
 } from '../../council/longChatTypes';
 import { COUNCIL_MOTION } from '../../design/motion';
+import { ResponsiveDrawer, Skeleton } from '../ui';
 import { formatTokenCount } from './longChatHelpers';
 
 export interface CompactedMarkerProps {
@@ -52,19 +50,6 @@ export const CompactedMarker = memo(function CompactedMarker({
       setLoadingOriginals(false);
     }
   };
-
-  useEffect(() => {
-    if (!drawerOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        setDrawerOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [drawerOpen]);
 
   return (
     <div className="py-2" data-testid={`compacted-marker-${summary.id}`}>
@@ -234,100 +219,70 @@ export const CompactedMarker = memo(function CompactedMarker({
         )}
       </AnimatePresence>
 
-      {typeof document !== 'undefined' &&
-        createPortal(
-          <AnimatePresence>
-            {drawerOpen && (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                className="fixed inset-0 z-[80] flex justify-end bg-[var(--c-backdrop)]"
-                onMouseDown={(e) => {
-                  if (e.target === e.currentTarget) setDrawerOpen(false);
-                }}
-              >
-                <motion.aside
-                  role="dialog"
-                  aria-label={`Original turns ${summary.startSeq} to ${summary.endSeq}`}
-                  data-testid="compaction-originals-drawer"
-                  initial={{ x: '100%' }}
-                  animate={{ x: 0 }}
-                  exit={{ x: '100%' }}
-                  transition={COUNCIL_MOTION.springDrawer}
-                  className="w-full max-w-xl h-full bg-paper border-l border-hairline flex flex-col shadow-[var(--shadow-elevated)]"
-                >
-                  <div className="shrink-0 px-5 py-3.5 border-b border-hairline bg-desk flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <h2 className="font-editorial text-[18px] font-medium text-ink">
-                        Archived Turns #{summary.startSeq}–#{summary.endSeq}
-                      </h2>
-                      <p className="font-mono tabular-nums text-[11px] text-ink-muted">
-                        Read-only snapshot from SQLite · −{formatTokenCount(summary.rawTokensReplaced)} tok replaced
-                      </p>
-                    </div>
+      <ResponsiveDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        size="lg"
+        ariaLabel={`Original turns ${summary.startSeq} to ${summary.endSeq}`}
+        data-testid="compaction-originals-drawer"
+        icon={<History className="w-4 h-4 text-accent" aria-hidden="true" />}
+        title={`Archived Turns #${summary.startSeq}–#${summary.endSeq}`}
+        subtitle={`Read-only snapshot from SQLite · −${formatTokenCount(summary.rawTokensReplaced)} tok replaced`}
+        bodyClassName="p-5 space-y-4"
+      >
+        {loadingOriginals ? (
+          <div role="status" aria-busy="true" aria-label="Loading archived turns" className="space-y-3">
+            {Array.from({ length: 4 }).map((_, idx) => (
+              <div key={idx} className="rounded-xl border border-hairline bg-desk/60 px-4 py-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <Skeleton className="h-3.5 w-24" />
+                  <Skeleton className="h-3 w-28" />
+                </div>
+                <Skeleton className="h-3.5 w-[92%]" />
+                <Skeleton className="h-3.5 w-[78%]" />
+              </div>
+            ))}
+          </div>
+        ) : loadError ? (
+          <div className="rounded-xl border border-error-border bg-error-tint px-4 py-3 text-[12.5px] text-signal-error">
+            {loadError}
+          </div>
+        ) : originals && originals.messages.length > 0 ? (
+          originals.messages.map((m) => (
+            <article
+              key={m.id}
+              className="rounded-xl border border-hairline bg-desk/70 px-4 py-3 space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-ink">
+                    {m.role === 'user' ? 'You' : 'Council Chair'}
+                  </span>
+                  {typeof m.seq === 'number' && (
                     <button
                       type="button"
-                      onClick={() => setDrawerOpen(false)}
-                      aria-label="Close archived turns drawer"
-                      className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-recessed transition-colors"
+                      onClick={() => onJumpToSeq?.(m.seq!)}
+                      className="font-mono tabular-nums text-accent hover:underline"
                     >
-                      <X className="w-4 h-4" aria-hidden="true" />
+                      #{m.seq}
                     </button>
-                  </div>
-
-                  <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
-                    {loadingOriginals ? (
-                      <div className="flex items-center justify-center gap-2 py-12 font-mono text-[12px] text-ink-muted">
-                        <Loader2 className="w-4 h-4 council-spinner-step text-accent" aria-hidden="true" />
-                        <span>Loading original turns…</span>
-                      </div>
-                    ) : loadError ? (
-                      <div className="rounded-xl border border-error-border bg-error-tint px-4 py-3 text-[12.5px] text-signal-error">
-                        {loadError}
-                      </div>
-                    ) : originals && originals.messages.length > 0 ? (
-                      originals.messages.map((m) => (
-                        <article
-                          key={m.id}
-                          className="rounded-xl border border-hairline bg-desk/70 px-4 py-3 space-y-1.5"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <div className="flex items-center gap-2">
-                              <span className="font-semibold text-ink">
-                                {m.role === 'user' ? 'You' : 'Council Chair'}
-                              </span>
-                              {typeof m.seq === 'number' && (
-                                <button
-                                  type="button"
-                                  onClick={() => onJumpToSeq?.(m.seq!)}
-                                  className="font-mono tabular-nums text-accent hover:underline"
-                                >
-                                  #{m.seq}
-                                </button>
-                              )}
-                            </div>
-                            <time className="font-mono tabular-nums text-ink-faint">
-                              {m.timestamp?.slice(0, 19).replace('T', ' ')}
-                            </time>
-                          </div>
-                          <p className="text-[13px] text-ink-secondary leading-[1.6] whitespace-pre-wrap break-words">
-                            {m.text || m.partialText || '(empty turn)'}
-                          </p>
-                        </article>
-                      ))
-                    ) : (
-                      <p className="text-[13px] text-ink-muted py-8 text-center">
-                        No archived messages found in this range.
-                      </p>
-                    )}
-                  </div>
-                </motion.aside>
-              </motion.div>
-            )}
-          </AnimatePresence>,
-          document.body,
+                  )}
+                </div>
+                <time className="font-mono tabular-nums text-ink-faint">
+                  {m.timestamp?.slice(0, 19).replace('T', ' ')}
+                </time>
+              </div>
+              <p className="text-[13px] text-ink-secondary leading-[1.6] whitespace-pre-wrap break-words">
+                {m.text || m.partialText || '(empty turn)'}
+              </p>
+            </article>
+          ))
+        ) : (
+          <p className="text-[13px] text-ink-muted py-8 text-center">
+            No archived messages found in this range.
+          </p>
         )}
+      </ResponsiveDrawer>
     </div>
   );
 });

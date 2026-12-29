@@ -4,12 +4,20 @@ import type {
   CitationCheck,
   ClaimReviewDecision,
   CslStyleId,
+  EvidenceRecord,
+  ProjectWithChaptersRecord,
   ReportProvenanceResponse,
   SentenceProvenanceRecord,
 } from '../council/types';
+import type { DocumentStarterTemplate } from '../council/documentTemplates';
 import { buildCitationStatusMaps } from '../council/citationStatus';
+import { registerCustomCslStyles } from '../council/cslFormatter';
 import { countMarkdownWords } from '../council/protocol';
-import { buildReportToc, type TocNode } from '../council/reportToc';
+import {
+  buildReportToc,
+  moveOutlineSectionInMarkdown,
+  type TocNode,
+} from '../council/reportToc';
 import { stripManuscriptReferences } from '../council/referenceVisibility';
 import { councilClient } from '../council/client';
 import { RevisionHistoryDrawer } from './RevisionHistoryDrawer';
@@ -22,6 +30,9 @@ const ExtractionMatrixPanel = lazy(() =>
 );
 const StormRoundtablePanel = lazy(() =>
   import('./StormRoundtablePanel').then((m) => ({ default: m.StormRoundtablePanel })),
+);
+const CustomCslStylesDrawer = lazy(() =>
+  import('./studio/CustomCslStylesDrawer').then((m) => ({ default: m.CustomCslStylesDrawer })),
 );
 import {
   buildCitedEvidenceList,
@@ -39,6 +50,8 @@ import {
 } from './studio/studioTypes';
 import { useStudioDraftState } from './studio/useStudioDraftState';
 import { StudioReadingModeBar } from './studio/StudioReadingModeBar';
+import { FocusWritingBar } from './studio/FocusWritingBar';
+import { StudioFindReplaceBar } from './studio/StudioFindReplaceBar';
 import { StudioToolbar } from './studio/StudioToolbar';
 import { StudioBanners } from './studio/StudioBanners';
 import { StudioRunningPlaceholder } from './studio/StudioRunningPlaceholder';
@@ -49,6 +62,7 @@ import { StudioEvidenceDossierDrawer } from './studio/StudioEvidenceDossierDrawe
 import { ClaimProvenanceDrawer } from './studio/ClaimProvenanceDrawer';
 import { StudioFeatureHost } from './studio/StudioFeatureHost';
 import {
+  notifyProjectsChanged,
   OPEN_REVISION_HISTORY_EVENT,
   useStudioFeatureOpenRequests,
   type OpenRevisionHistoryDetail,
@@ -136,6 +150,7 @@ const ScrollAwareOutlineSidebar = memo(function ScrollAwareOutlineSidebar({
   wordCount,
   readMinutes,
   onJumpToNode,
+  onReorderSection,
   onClose,
 }: {
   channel: StudioScrollChannel;
@@ -146,6 +161,7 @@ const ScrollAwareOutlineSidebar = memo(function ScrollAwareOutlineSidebar({
   wordCount: number;
   readMinutes: number;
   onJumpToNode: (node: TocNode) => void;
+  onReorderSection?: (sourceId: string, targetId: string, position: 'before' | 'after') => void;
   onClose: () => void;
 }) {
   const [snapshot, setSnapshot] = useState<{ readProgress: number; activeHeadingId: string | null }>(() => ({
@@ -182,6 +198,7 @@ const ScrollAwareOutlineSidebar = memo(function ScrollAwareOutlineSidebar({
       wordCount={wordCount}
       readMinutes={readMinutes}
       onJumpToNode={onJumpToNode}
+      onReorderSection={onReorderSection}
       onClose={onClose}
     />
   );
@@ -212,6 +229,12 @@ export const ReportStudioView = memo(function ReportStudioView({
   openExportMenuSignal,
   summaries,
   onSelectSession,
+  libraryDocuments,
+  onOpenImportManuscript,
+  onOpenWholeThesisExport,
+  onOpenPdfBesideDraft,
+  besideDraftOpen = false,
+  onClosePdfBesideDraft,
 }: ReportStudioViewProps) {
   const [localSurfaceMode, setLocalSurfaceMode] = useState<ReportSurfaceMode>('document');
   const [localReadingMode, setLocalReadingMode] = useState(false);
@@ -249,6 +272,13 @@ export const ReportStudioView = memo(function ReportStudioView({
     return window.innerWidth >= 1024;
   });
   const [readingOutlineOpen, setReadingOutlineOpen] = useState(false);
+  const [focusWritingMode, setFocusWritingMode] = useState(false);
+  const [findReplaceOpen, setFindReplaceOpen] = useState(false);
+  const [findReplaceShowReplace, setFindReplaceShowReplace] = useState(false);
+  const [showCustomCslDrawer, setShowCustomCslDrawer] = useState(false);
+  const [cslStylesVersion, setCslStylesVersion] = useState(0);
+  const [wordGoal, setWordGoal] = useState(0);
+  const [activeProject, setActiveProject] = useState<ProjectWithChaptersRecord | null>(null);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showStyleSection, setShowStyleSection] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
@@ -308,7 +338,16 @@ export const ReportStudioView = memo(function ReportStudioView({
     [],
   );
 
+  const prevBesideDraftOpenRef = useRef(besideDraftOpen);
+  useEffect(() => {
+    if (besideDraftOpen && !prevBesideDraftOpenRef.current) {
+      setShowOutline(false);
+    }
+    prevBesideDraftOpenRef.current = besideDraftOpen;
+  }, [besideDraftOpen]);
+
   const outlineVisible =
+    !focusWritingMode &&
     (readingMode ? readingOutlineOpen : showOutline) &&
     (surfaceMode === 'document' || surfaceMode === 'source');
   const outlineVisibleRef = useRef(outlineVisible);
@@ -509,6 +548,87 @@ export const ReportStudioView = memo(function ReportStudioView({
     activeFeatureDrawerId,
     readingOutlineOpen,
   ]);
+
+  useEffect(() => {
+    if (!focusWritingMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        setFocusWritingMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [focusWritingMode]);
+
+  // Phase 4 keyboard shortcuts: ⌘F (Find), ⌘H (Replace), ⌘⇧F (Focus Writing Mode)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      const lower = e.key.toLowerCase();
+      if (lower === 'f' && e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        setReadingMode(false);
+        setSurfaceMode('document');
+        setFocusWritingMode((prev) => !prev);
+        return;
+      }
+      if (lower === 'f' && !e.shiftKey && !e.altKey && (surfaceMode === 'document' || surfaceMode === 'source')) {
+        e.preventDefault();
+        setFindReplaceShowReplace(false);
+        setFindReplaceOpen(true);
+        return;
+      }
+      if (lower === 'h' && !e.shiftKey && !e.altKey && (surfaceMode === 'document' || surfaceMode === 'source')) {
+        e.preventDefault();
+        setFindReplaceShowReplace(true);
+        setFindReplaceOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [surfaceMode, setReadingMode, setSurfaceMode]);
+
+  // Hydrate custom .csl styles from SQLite once on mount
+  useEffect(() => {
+    const ctrl = new AbortController();
+    void councilClient
+      .listCustomCslStyles(ctrl.signal)
+      .then((res) => {
+        if (ctrl.signal.aborted) return;
+        registerCustomCslStyles(res.styles);
+        setCslStylesVersion((v) => v + 1);
+      })
+      .catch(() => {
+        // Non-fatal: built-in 7 CSL styles remain available
+      });
+    return () => ctrl.abort();
+  }, []);
+
+  // Load per-chapter word goal and owning thesis/paper project
+  useEffect(() => {
+    const ctrl = new AbortController();
+    void councilClient
+      .getSessionWritingGoal(session.id, ctrl.signal)
+      .then((res) => {
+        if (!ctrl.signal.aborted) setWordGoal(res.targetWords || 0);
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setWordGoal(0);
+      });
+    void councilClient
+      .listProjects({ sessionId: session.id, limit: 1 }, ctrl.signal)
+      .then((res) => {
+        if (!ctrl.signal.aborted) {
+          setActiveProject(res.projects[0] ?? null);
+        }
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setActiveProject(null);
+      });
+    return () => ctrl.abort();
+  }, [session.id]);
 
   const pendingPrintRef = useRef(false);
   useEffect(() => {
@@ -858,6 +978,27 @@ export const ReportStudioView = memo(function ReportStudioView({
   const activeSessionIdRef = useRef(session.id);
   activeSessionIdRef.current = session.id;
 
+  const handleLinkLibraryDoc = useCallback(
+    async (docId: string): Promise<EvidenceRecord | null> => {
+      const targetSessionId = session.id;
+      const res = await councilClient.linkLibraryDocToEvidence(targetSessionId, { docId });
+      if (activeSessionIdRef.current !== targetSessionId) return res.evidence;
+      onSessionUpdated?.(res.session);
+      showToast(`Cited "${res.evidence.title}" from Library.`, 2400);
+      return res.evidence;
+    },
+    [session.id, onSessionUpdated, showToast],
+  );
+
+  const handleApplyStarterTemplate = useCallback(
+    (template: DocumentStarterTemplate) => {
+      handleChangeVisibleMarkdown(template.markdown);
+      void onSaveReport(template.markdown, template.defaultTitle);
+      showToast(`Applied ${template.label} starter template.`, 2400);
+    },
+    [handleChangeVisibleMarkdown, onSaveReport, showToast],
+  );
+
   const handleToggleScholarlyMode = async () => {
     if (scholarlyToggleBusy) return;
     const targetSessionId = session.id;
@@ -1154,12 +1295,71 @@ export const ReportStudioView = memo(function ReportStudioView({
     });
   }, [publishScrollState]);
 
+  const projectWordCount = useMemo(() => {
+    if (!activeProject) return null;
+    return activeProject.chapters.reduce((sum, ch) => {
+      if (ch.sessionId === session.id) return sum + wordCount;
+      return sum + (ch.wordCount ?? 0);
+    }, 0);
+  }, [activeProject, session.id, wordCount]);
+
+  const projectWordGoal =
+    typeof activeProject?.metadata?.targetWordCount === 'number'
+      ? activeProject.metadata.targetWordCount
+      : null;
+
+  const handleChangeWordGoal = useCallback(
+    async (targetWords: number) => {
+      const res = await councilClient.setSessionWritingGoal(session.id, targetWords);
+      setWordGoal(res.targetWords);
+    },
+    [session.id],
+  );
+
+  const handleChangeProjectWordGoal = useCallback(
+    async (targetWords: number) => {
+      if (!activeProject) return;
+      const nextMeta = {
+        ...activeProject.metadata,
+        targetWordCount: targetWords > 0 ? targetWords : undefined,
+      };
+      const res = await councilClient.updateProject(activeProject.id, { metadata: nextMeta });
+      setActiveProject(res.project);
+      notifyProjectsChanged(res.project.id);
+    },
+    [activeProject],
+  );
+
+  const handleReorderSection = useCallback(
+    (sourceId: string, targetId: string, position: 'before' | 'after') => {
+      const result = moveOutlineSectionInMarkdown(draftMarkdown, sourceId, targetId, position);
+      if (!result.moved) return;
+      setDraftMarkdown(result.markdown);
+      showToast('Reordered outline section.', 2600);
+    },
+    [draftMarkdown, setDraftMarkdown, showToast],
+  );
+
+  const handleRefreshCurrentSession = useCallback(async () => {
+    try {
+      const fresh = await councilClient.getCouncil(session.id);
+      if (fresh) {
+        onSessionUpdated?.(fresh);
+      }
+    } catch {
+      // ignore transient refresh failure
+    }
+  }, [session.id, onSessionUpdated]);
+
+  const isFullscreenOverlay = readingMode || focusWritingMode;
+
   return (
     <div
       data-testid="report-studio-root"
       data-reading-mode={readingMode ? 'true' : 'false'}
+      data-focus-writing-mode={focusWritingMode ? 'true' : 'false'}
       className={
-        readingMode
+        isFullscreenOverlay
           ? 'fixed inset-0 z-50 h-screen w-screen flex flex-col bg-surface min-w-0'
           : 'h-full flex flex-col bg-surface min-w-0 relative'
       }
@@ -1181,7 +1381,23 @@ export const ReportStudioView = memo(function ReportStudioView({
         onExitReadingMode={() => setReadingMode(false)}
       />
 
-      {!readingMode && (
+      <FocusWritingBar
+        visible={focusWritingMode && surfaceMode === 'document'}
+        wordCount={wordCount}
+        targetWords={wordGoal}
+        isDirty={isDirty}
+        saving={saving}
+        fontStyle={fontStyle}
+        onChangeFontStyle={setFontStyle}
+        widthMeasure={widthMeasure}
+        onChangeWidthMeasure={setWidthMeasure}
+        theme={theme}
+        onChangeTheme={onChangeTheme}
+        onSave={() => void handleSave()}
+        onExitFocusMode={() => setFocusWritingMode(false)}
+      />
+
+      {!isFullscreenOverlay && (
         <StudioToolbar
           sessionId={session.id}
           surfaceMode={surfaceMode}
@@ -1280,13 +1496,34 @@ export const ReportStudioView = memo(function ReportStudioView({
           onSelectSession={onSelectSession}
           activeFeatureDrawerId={activeFeatureDrawerId}
           onToggleFeatureDrawer={handleToggleFeatureDrawer}
+          onOpenImportManuscript={onOpenImportManuscript}
+          onOpenWholeThesisExport={
+            onOpenWholeThesisExport ? () => onOpenWholeThesisExport() : undefined
+          }
+          onOpenCustomCslStyles={() => setShowCustomCslDrawer(true)}
+          cslStylesVersion={cslStylesVersion}
+          findReplaceOpen={findReplaceOpen}
+          onToggleFindReplace={() => {
+            setFindReplaceShowReplace(false);
+            setFindReplaceOpen((v) => !v);
+          }}
+          focusWritingMode={focusWritingMode}
+          onEnterFocusMode={() => {
+            setReadingMode(false);
+            setSurfaceMode('document');
+            setFocusWritingMode(true);
+          }}
+          libraryDocuments={libraryDocuments}
+          besideDraftOpen={besideDraftOpen}
+          onOpenPdfBesideDraft={onOpenPdfBesideDraft}
+          onClosePdfBesideDraft={onClosePdfBesideDraft}
         />
       )}
 
       <StudioReadProgressBar
         channel={scrollChannel}
         visible={surfaceMode === 'document'}
-        mode={readingMode ? 'reading' : 'toolbar'}
+        mode={isFullscreenOverlay ? 'reading' : 'toolbar'}
       />
 
       <StudioBanners
@@ -1315,6 +1552,7 @@ export const ReportStudioView = memo(function ReportStudioView({
             wordCount={wordCount}
             readMinutes={readMinutes}
             onJumpToNode={jumpToTocNode}
+            onReorderSection={!readingMode ? handleReorderSection : undefined}
             onClose={readingMode ? handleCloseReadingOutline : handleCloseOutline}
           />
 
@@ -1322,6 +1560,13 @@ export const ReportStudioView = memo(function ReportStudioView({
             <StudioDocumentHost
               session={session}
               cslStyle={cslStyle}
+              cslStylesVersion={cslStylesVersion}
+              onChangeCslStyle={setCslStyle}
+              onOpenCustomCslStyles={() => setShowCustomCslDrawer(true)}
+              libraryDocuments={libraryDocuments}
+              onLinkLibraryDoc={handleLinkLibraryDoc}
+              onApplyStarterTemplate={handleApplyStarterTemplate}
+              onOpenImportManuscript={onOpenImportManuscript}
               draftMarkdown={draftMarkdown}
               visibleMarkdown={visibleMarkdown}
               showReferences={showReferences}
@@ -1347,6 +1592,7 @@ export const ReportStudioView = memo(function ReportStudioView({
               onExitReviewerMode={handleExitReviewerMode}
               onNavigateClaim={handleNavigateClaim}
               readingMode={readingMode}
+              focusWritingMode={focusWritingMode}
               fontStyle={fontStyle}
               textScale={textScale}
               widthMeasure={widthMeasure}
@@ -1355,6 +1601,25 @@ export const ReportStudioView = memo(function ReportStudioView({
               headingsCount={headings.length}
               readMinutes={readMinutes}
               wordCount={wordCount}
+              wordGoal={wordGoal}
+              onChangeWordGoal={handleChangeWordGoal}
+              projectWordCount={projectWordCount}
+              projectWordGoal={projectWordGoal}
+              onChangeProjectWordGoal={activeProject ? handleChangeProjectWordGoal : undefined}
+              findReplaceBar={
+                <StudioFindReplaceBar
+                  open={findReplaceOpen}
+                  initialShowReplace={findReplaceShowReplace}
+                  draftMarkdown={draftMarkdown}
+                  currentSessionId={session.id}
+                  projectId={activeProject?.id ?? null}
+                  projectName={activeProject?.title ?? null}
+                  onChangeMarkdown={setDraftMarkdown}
+                  onSelectChapterSession={onSelectSession}
+                  onRefreshCurrentSession={handleRefreshCurrentSession}
+                  onClose={() => setFindReplaceOpen(false)}
+                />
+              }
               verifiedCitations={verifiedCitations}
               verifiedPct={verifiedPct}
               visualFigureCount={visualFigureCount}
@@ -1462,6 +1727,7 @@ export const ReportStudioView = memo(function ReportStudioView({
                 onInsertMarkdown={(md) => setDraftMarkdown((prev) => `${prev}\n${md}`)}
                 onOpenLibraryPassage={onOpenLibraryPassage}
                 onShowToast={showToast}
+                onOpenWholeThesisExport={onOpenWholeThesisExport}
               />
             )}
           </AnimatePresence>
@@ -1496,6 +1762,18 @@ export const ReportStudioView = memo(function ReportStudioView({
           />
         </div>
       )}
+
+      <Suspense fallback={null}>
+        {showCustomCslDrawer && (
+          <CustomCslStylesDrawer
+            open={showCustomCslDrawer}
+            activeStyle={cslStyle}
+            onSelectStyle={setCslStyle}
+            onStylesChanged={() => setCslStylesVersion((v) => v + 1)}
+            onClose={() => setShowCustomCslDrawer(false)}
+          />
+        )}
+      </Suspense>
     </div>
   );
 });

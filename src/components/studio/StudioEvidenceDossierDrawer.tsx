@@ -1,4 +1,3 @@
-import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -7,7 +6,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Info,
-  X,
 } from 'lucide-react';
 import { BooksMethodIcon } from '../icons';
 import type {
@@ -21,9 +19,9 @@ import {
 } from '../../council/citationStatus';
 import { isSafeExternalUrl } from '../../council/protocol';
 import { extractCitationOrdinal, extractSourceLabel } from '../../council/markdownBridge';
-import { COUNCIL_MOTION } from '../../design/motion';
 import type { LibraryPassageFocus } from '../KnowledgeVaultView';
 import { SiteLogo } from '../SiteLogo';
+import { ResponsiveDrawer } from '../ui';
 
 interface StudioEvidenceDossierDrawerProps {
   inspectedEvidence: EvidenceRecord | null;
@@ -49,68 +47,80 @@ export function StudioEvidenceDossierDrawer({
   onInspectClaimProvenance,
 }: StudioEvidenceDossierDrawerProps) {
   return (
-    <AnimatePresence>
-      {inspectedEvidence && (
-        <motion.aside
-          key="evidence-dossier"
-          role="dialog"
-          aria-label={`Evidence dossier for ${inspectedEvidence.id}`}
-          data-testid="evidence-dossier-drawer"
-          initial={{ x: '100%', opacity: 0.6 }}
-          animate={{ x: 0, opacity: 1 }}
-          exit={{ x: '100%', opacity: 0.6 }}
-          transition={COUNCIL_MOTION.springDrawer}
-          className="print-hide absolute right-0 top-0 bottom-0 z-30 w-[368px] max-w-[92%] bg-elevated border-l border-hairline-strong shadow-[var(--shadow-popover)] flex flex-col"
-        >
-          <div className="px-5 py-4 border-b border-hairline flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-ink text-paper tabular-nums">
-                {extractCitationOrdinal(inspectedEvidence.id).padStart(2, '0')}
-              </span>
-              <span className="text-[12.5px] font-semibold text-ink truncate">
-                Source Dossier
-              </span>
-            </div>
-            <div className="flex items-center gap-1">
-              {citedEvidence.length > 1 && inspectedIndex >= 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const prevIdx =
-                        (inspectedIndex - 1 + citedEvidence.length) % citedEvidence.length;
-                      onSelectEvidence(citedEvidence[prevIdx].id);
-                    }}
-                    aria-label="Previous source"
-                    className="p-1 text-ink-muted hover:text-ink rounded-md hover:bg-recessed transition-colors"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextIdx = (inspectedIndex + 1) % citedEvidence.length;
-                      onSelectEvidence(citedEvidence[nextIdx].id);
-                    }}
-                    aria-label="Next source"
-                    className="p-1 text-ink-muted hover:text-ink rounded-md hover:bg-recessed transition-colors"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => onSelectEvidence(null)}
-                aria-label="Close evidence panel"
-                className="p-1 text-ink-muted hover:text-ink rounded-md hover:bg-recessed transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+    <ResponsiveDrawer
+      open={Boolean(inspectedEvidence)}
+      onClose={() => onSelectEvidence(null)}
+      size="sm"
+      className="print-hide"
+      ariaLabel={
+        inspectedEvidence
+          ? `Evidence dossier for ${inspectedEvidence.id}`
+          : 'Evidence dossier'
+      }
+      data-testid="evidence-dossier-drawer"
+      icon={
+        inspectedEvidence ? (
+          <span className="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-ink text-paper tabular-nums">
+            {extractCitationOrdinal(inspectedEvidence.id).padStart(2, '0')}
+          </span>
+        ) : undefined
+      }
+      title="Source Dossier"
+      subtitle={
+        inspectedEvidence
+          ? extractSourceLabel(
+              inspectedEvidence.url,
+              inspectedEvidence.title,
+              inspectedEvidence.provider,
+            )
+          : undefined
+      }
+      headerActions={
+        inspectedEvidence && citedEvidence.length > 1 && inspectedIndex >= 0 ? (
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                const prevIdx =
+                  (inspectedIndex - 1 + citedEvidence.length) % citedEvidence.length;
+                onSelectEvidence(citedEvidence[prevIdx].id);
+              }}
+              aria-label="Previous source"
+              className="size-8 rounded-lg inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-recessed transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const nextIdx = (inspectedIndex + 1) % citedEvidence.length;
+                onSelectEvidence(citedEvidence[nextIdx].id);
+              }}
+              aria-label="Next source"
+              className="size-8 rounded-lg inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-recessed transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
           </div>
-
-          <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        ) : undefined
+      }
+      bodyClassName="p-5 space-y-5"
+      footer={
+        inspectedEvidence?.url && isSafeExternalUrl(inspectedEvidence.url) ? (
+          <a
+            href={inspectedEvidence.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-[12.5px] font-medium rounded-xl"
+          >
+            Open Original Source
+            <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+          </a>
+        ) : undefined
+      }
+    >
+      {inspectedEvidence && (
+        <>
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-ink-muted">
                 <SiteLogo
@@ -407,23 +417,8 @@ export function StudioEvidenceDossierDrawer({
                 <dd className="font-mono text-ink mt-0.5">{inspectedEvidence.retrievedBy}</dd>
               </div>
             </dl>
-          </div>
-
-          {inspectedEvidence.url && isSafeExternalUrl(inspectedEvidence.url) && (
-            <div className="p-4 border-t border-hairline bg-recessed/70">
-              <a
-                href={inspectedEvidence.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="border border-primary bg-primary text-primary-foreground shadow-xs hover:opacity-92 active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-[12.5px] font-medium rounded-xl"
-              >
-                Open Original Source
-                <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
-              </a>
-            </div>
-          )}
-        </motion.aside>
+        </>
       )}
-    </AnimatePresence>
+    </ResponsiveDrawer>
   );
 }

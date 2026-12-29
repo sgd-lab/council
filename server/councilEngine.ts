@@ -7,6 +7,7 @@ import type {
   CouncilSession,
   CouncilSummary,
   CustomStormPersona,
+  EvidenceRecord,
   MemberRole,
   ModelCatalogEntry,
   ProviderRoutingMode,
@@ -73,6 +74,7 @@ import {
 import { clearSessionUsageCache, getCouncilUsageSummary, getSessionUsageSummary, setSessionBudgetCap } from './costLedger';
 import { normalizeRoutingPreset } from './engine/costQualityRouter';
 import { createSseSessionHub } from './engine/sseDiff';
+import type { LibraryDocumentDetailFull } from './libraryDb';
 import {
   ALL_RESEARCH_PROVIDERS,
   DEFAULT_MODEL,
@@ -1321,6 +1323,109 @@ export function updateReportMarkdown(session: CouncilSession, markdown: string, 
   rebuildNarratorView(session);
   broadcastSession(session);
   return session;
+}
+
+function nextEvidenceId(existing: EvidenceRecord[]): string {
+  let maxNum = 0;
+  for (const item of existing) {
+    const match = String(item.id || '').match(/^ev-(\d+)$/i);
+    if (match) {
+      const n = Number(match[1]);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return `ev-${maxNum + 1}`;
+}
+
+function normalizeMatchDoi(raw?: string | null): string {
+  return (raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')
+    .replace(/^doi:\s*/i, '');
+}
+
+export function linkLibraryDocumentToSessionEvidence(
+  session: CouncilSession,
+  doc: LibraryDocumentDetailFull,
+  options?: {
+    pageNumber?: number;
+    excerpt?: string;
+    skipBroadcast?: boolean;
+  },
+): { session: CouncilSession; evidence: EvidenceRecord; created: boolean } {
+  const existingEvidence = Array.isArray(session.evidence) ? session.evidence : [];
+  const docDoi = normalizeMatchDoi(doc.doi);
+  const docTitleNorm = (doc.title || doc.filename || '').trim().toLowerCase();
+
+  const existingMatch = existingEvidence.find((ev) => {
+    if (ev.vaultDocId && ev.vaultDocId === doc.id) return true;
+    const evDoi = normalizeMatchDoi(ev.doi);
+    if (docDoi && evDoi && docDoi === evDoi) return true;
+    if (docTitleNorm && (ev.title || '').trim().toLowerCase() === docTitleNorm) return true;
+    return false;
+  });
+
+  if (existingMatch) {
+    return { session, evidence: existingMatch, created: false };
+  }
+
+  const pageNumber =
+    typeof options?.pageNumber === 'number' && Number.isFinite(options.pageNumber) && options.pageNumber >= 1
+      ? Math.floor(options.pageNumber)
+      : 1;
+  const pageText =
+    doc.pages?.find((p) => p.pageNumber === pageNumber)?.text ||
+    doc.pages?.[0]?.text ||
+    doc.chunks?.[0]?.text ||
+    '';
+  const snippetSource = (
+    options?.excerpt?.trim() ||
+    doc.executiveSummary?.trim() ||
+    pageText.trim() ||
+    doc.title ||
+    doc.filename
+  ).replace(/\s+/g, ' ');
+  const rawSnippet = snippetSource.slice(0, 600);
+  const fullTextExcerpt = (options?.excerpt?.trim() || pageText.trim() || rawSnippet).slice(0, 2400);
+  const resolvedUrl =
+    doc.sourceUrl?.trim() ||
+    (doc.doi?.trim() ? `https://doi.org/${doc.doi.trim().replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')}` : `library://${encodeURIComponent(doc.id)}`);
+
+  const newEvidence: EvidenceRecord = {
+    id: nextEvidenceId(existingEvidence),
+    provider: 'vault_rag',
+    query: 'Cited from Library',
+    url: resolvedUrl,
+    title: (doc.title || doc.filename || 'Library Document').trim(),
+    rawSnippet,
+    fullTextExcerpt,
+    extractedFacts: Array.isArray(doc.keyPoints) ? doc.keyPoints.slice(0, 5) : [],
+    retrievedBy: 'Author',
+    retrievedAt: nowIso(),
+    publishedDate: typeof doc.year === 'number' && Number.isFinite(doc.year) ? String(doc.year) : undefined,
+    vaultDocId: doc.id,
+    vaultPageNumber: pageNumber,
+    doi: doc.doi || undefined,
+    authors: Array.isArray(doc.authors) && doc.authors.length > 0 ? doc.authors : undefined,
+    venue: doc.venue || undefined,
+    publicationYear: typeof doc.year === 'number' && Number.isFinite(doc.year) ? doc.year : undefined,
+    arxivId: doc.arxivId || undefined,
+    pmid: doc.pmid || undefined,
+    identificationSource: 'library',
+  };
+
+  session.evidence = [...existingEvidence, newEvidence];
+  session.updatedAt = nowIso();
+  try {
+    saveCouncilSessionToDb(session);
+  } catch {
+    scheduleCouncilSessionSave(session);
+  }
+  if (!options?.skipBroadcast) {
+    broadcastSession(session);
+  }
+  return { session, evidence: newEvidence, created: true };
 }
 
 export function setNextRunScopedDocIds(docIds?: string[]): void {

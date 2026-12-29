@@ -5,15 +5,20 @@ import {
   Check,
   ChevronDown,
   Code2,
+  Columns2,
   EyeOff,
   FileText,
   History,
+  Maximize2,
   RotateCcw,
   Save,
+  Search,
   SlidersHorizontal,
+  Upload,
   X,
 } from 'lucide-react';
 import { MessageAiIcon, SealCheckIcon, SentinelEyeIcon } from '../icons';
+import type { LibraryDocument } from '../../council/client';
 import type { CslStyleId } from '../../council/types';
 import { COUNCIL_MOTION } from '../../design/motion';
 import type { CouncilTheme } from '../../design/theme';
@@ -24,6 +29,7 @@ import {
   Popover,
   PopoverPopup,
   PopoverTrigger,
+  SegmentedControl,
   Spinner,
   Tooltip,
   TooltipProvider,
@@ -112,6 +118,18 @@ interface StudioToolbarProps {
   onSelectSession?: (councilId: string) => void;
   activeFeatureDrawerId?: string | null;
   onToggleFeatureDrawer?: (featureId: string) => void;
+  onOpenImportManuscript?: () => void;
+  onOpenWholeThesisExport?: () => void;
+  onOpenCustomCslStyles?: () => void;
+  cslStylesVersion?: number;
+  findReplaceOpen?: boolean;
+  onToggleFindReplace?: () => void;
+  focusWritingMode?: boolean;
+  onEnterFocusMode?: () => void;
+  libraryDocuments?: ReadonlyArray<LibraryDocument>;
+  besideDraftOpen?: boolean;
+  onOpenPdfBesideDraft?: (doc: LibraryDocument, page?: number) => void;
+  onClosePdfBesideDraft?: () => void;
 }
 
 const SURFACE_TABS = [
@@ -187,8 +205,21 @@ export function StudioToolbar({
   onSelectSession,
   activeFeatureDrawerId = null,
   onToggleFeatureDrawer,
+  onOpenImportManuscript,
+  onOpenWholeThesisExport,
+  onOpenCustomCslStyles,
+  cslStylesVersion = 0,
+  findReplaceOpen = false,
+  onToggleFindReplace,
+  focusWritingMode = false,
+  onEnterFocusMode,
+  libraryDocuments = [],
+  besideDraftOpen = false,
+  onOpenPdfBesideDraft,
+  onClosePdfBesideDraft,
 }: StudioToolbarProps) {
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [pdfPickerOpen, setPdfPickerOpen] = useState(false);
   const showDocControls = surfaceMode === 'document';
   const showSurfaceToggle = surfaceMode === 'document' || surfaceMode === 'source';
   const drawerFeatures = useStudioFeatures('drawer').filter((f) => f.id !== 'project-chapters');
@@ -234,75 +265,56 @@ export function StudioToolbar({
           </div>
         )}
 
-        {/* Left cluster: Document/Markdown switch + Chapters */}
-        <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
+        {/* Left cluster: Compact icon-only Document/Markdown toggle (never clipped) + Chapters */}
+        <div className="flex items-center gap-1.5 min-w-0 shrink-0 @[680px]:shrink">
           {showSurfaceToggle ? (
-            <div
-              role="tablist"
-              aria-label="Manuscript view mode"
-              className="inline-flex items-center p-0.5 rounded-lg bg-recessed/80 border border-border shrink-0"
-            >
-              {SURFACE_TABS.map(({ id, label, icon: Icon }) => {
-                const active = surfaceMode === id;
-                const tabDesc =
-                  id === 'document'
-                    ? 'Formatted report editor'
-                    : 'Raw Markdown source editor';
-                return (
-                  <Tooltip
-                    key={id}
-                    side="bottom"
-                    content={<ActionTooltipContent title={label} description={tabDesc} />}
-                  >
-                    <button
-                      role="tab"
-                      aria-selected={active}
-                      type="button"
-                      aria-label={label}
-                      data-testid={`report-surface-${id}`}
-                      onClick={() => onChangeSurfaceMode(id)}
-                      className={`relative inline-flex items-center gap-1.5 h-6 px-2 text-[11.5px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
-                        active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      {active && (
-                        <motion.span
-                          layoutId="report-mode-pill"
-                          transition={COUNCIL_MOTION.springSnappy}
-                          className="absolute inset-0 bg-surface border border-border-strong/70 rounded-md shadow-xs"
-                          aria-hidden="true"
-                        />
-                      )}
-                      <Icon className="size-3.5 relative z-10" aria-hidden="true" />
-                      <span
-                        className={`relative z-10 hidden ${isDirty ? '@[960px]:inline' : '@[680px]:inline'}`}
-                      >
-                        {label}
-                      </span>
-                    </button>
-                  </Tooltip>
-                );
-              })}
-            </div>
+            <SegmentedControl<'document' | 'source'>
+              value={surfaceMode === 'source' ? 'source' : 'document'}
+              onChange={(next) => onChangeSurfaceMode(next)}
+              ariaLabel="Manuscript view mode"
+              layoutId="report-mode-pill"
+              size="xs"
+              iconOnly
+              className="shrink-0"
+              options={SURFACE_TABS.map(({ id, label, icon: Icon }) => ({
+                value: id,
+                label,
+                ariaLabel: id === 'document' ? 'Document view' : 'Markdown source view',
+                tooltip: (
+                  <ActionTooltipContent
+                    title={label}
+                    description={
+                      id === 'document'
+                        ? 'Formatted manuscript editor'
+                        : 'Raw Markdown source editor'
+                    }
+                  />
+                ),
+                testId: `report-surface-${id}`,
+                icon: <Icon className="size-3.5" aria-hidden="true" />,
+              }))}
+            />
           ) : (
             <div className="min-w-0 text-xs font-medium text-muted-foreground truncate">
               {surfaceMode === 'matrix' ? 'Evidence Matrix' : 'Peer Review'}
             </div>
           )}
 
-          <ProjectChapterSwitcher
-            variant="toolbar"
-            activeSessionId={sessionId}
-            activeSessionTitle={sessionTitle}
-            onSelectSession={onSelectSession}
-            onOpenChaptersDrawer={
-              onToggleFeatureDrawer ? () => onToggleFeatureDrawer('project-chapters') : undefined
-            }
-          />
+          <div className="hidden @[680px]:flex items-center min-w-0 overflow-hidden">
+            <ProjectChapterSwitcher
+              variant="toolbar"
+              activeSessionId={sessionId}
+              activeSessionTitle={sessionTitle}
+              onSelectSession={onSelectSession}
+              onOpenChaptersDrawer={
+                onToggleFeatureDrawer ? () => onToggleFeatureDrawer('project-chapters') : undefined
+              }
+            />
+          </div>
         </div>
 
         {/* Right cluster: Dirty state, primary toggles, unified Tools menu, Export, More */}
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 @[640px]:gap-1 shrink-0">
           <AnimatePresence>
             {isDirty && (
               <motion.div
@@ -398,7 +410,7 @@ export function StudioToolbar({
                     }`}
                   >
                     <SealCheckIcon className="size-3.5" aria-hidden="true" />
-                    <span className="hidden @[640px]:inline">Reviewer</span>
+                    <span className="hidden @[820px]:inline">Reviewer</span>
                     {disagreementCount > 0 && (
                       <span className="font-mono text-3xs tabular-nums px-1 rounded bg-error-tint text-signal-error">
                         {disagreementCount}
@@ -442,6 +454,140 @@ export function StudioToolbar({
                 </Button>
               </Tooltip>
 
+              {onOpenPdfBesideDraft && (
+                <Popover open={pdfPickerOpen} onOpenChange={setPdfPickerOpen}>
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        variant={besideDraftOpen ? 'secondary' : 'ghost'}
+                        size="xs"
+                        aria-pressed={besideDraftOpen}
+                        aria-label="Open a Library paper beside draft"
+                        data-testid="studio-read-pdf-btn"
+                        className={`gap-1.5 whitespace-nowrap shrink-0 ${
+                          besideDraftOpen
+                            ? 'text-accent'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      />
+                    }
+                  >
+                    <Columns2 className="size-3.5" aria-hidden="true" />
+                    <span className="hidden @[780px]:inline">Read PDF</span>
+                  </PopoverTrigger>
+                  <PopoverPopup
+                    side="bottom"
+                    align="end"
+                    sideOffset={6}
+                    data-testid="studio-read-pdf-popover"
+                    className="w-[300px] max-w-[92vw] p-0 overflow-hidden border border-border-strong bg-surface shadow-xl"
+                  >
+                    <div className="px-3 py-2 border-b border-border bg-desk/50 flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+                        Open Beside Draft
+                      </span>
+                      {besideDraftOpen && onClosePdfBesideDraft && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClosePdfBesideDraft();
+                            setPdfPickerOpen(false);
+                          }}
+                          className="text-[11px] text-accent hover:underline"
+                        >
+                          Close split
+                        </button>
+                      )}
+                    </div>
+                    <div className="max-h-[300px] overflow-y-auto p-1.5 space-y-0.5">
+                      {libraryDocuments.length === 0 ? (
+                        <div className="px-2.5 py-4 text-center text-xs text-muted-foreground">
+                          No papers in your Library yet. Import a PDF or DOI from Library first.
+                        </div>
+                      ) : (
+                        libraryDocuments.slice(0, 30).map((doc) => (
+                          <button
+                            key={doc.id}
+                            type="button"
+                            data-testid={`studio-read-pdf-option-${doc.id}`}
+                            onClick={() => {
+                              onOpenPdfBesideDraft(doc, 1);
+                              setPdfPickerOpen(false);
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-recessed transition-colors flex items-center justify-between gap-2"
+                          >
+                            <span className="text-xs text-foreground truncate">
+                              {doc.title || doc.filename}
+                            </span>
+                            {doc.year && (
+                              <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground shrink-0">
+                                {doc.year}
+                              </span>
+                            )}
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </PopoverPopup>
+                </Popover>
+              )}
+
+              {onToggleFindReplace && (
+                <Tooltip
+                  side="bottom"
+                  content={
+                    <ActionTooltipContent
+                      title="Find & Replace"
+                      description="Search and replace in this chapter or across all chapters"
+                      shortcut="⌘F"
+                    />
+                  }
+                >
+                  <Button
+                    variant={findReplaceOpen ? 'secondary' : 'ghost'}
+                    size="xs"
+                    onClick={onToggleFindReplace}
+                    aria-pressed={findReplaceOpen}
+                    aria-label="Find and replace"
+                    data-testid="studio-find-replace-btn"
+                    className={`hidden @[470px]:inline-flex gap-1 whitespace-nowrap shrink-0 ${
+                      findReplaceOpen ? 'text-accent' : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <Search className="size-3.5" aria-hidden="true" />
+                    <span className="hidden @[960px]:inline">Find</span>
+                  </Button>
+                </Tooltip>
+              )}
+
+              {onEnterFocusMode && (
+                <Tooltip
+                  side="bottom"
+                  content={
+                    <ActionTooltipContent
+                      title="Focus Writing Mode"
+                      description="Distraction-free full-screen editable manuscript canvas"
+                      shortcut="⌘⇧F"
+                    />
+                  }
+                >
+                  <Button
+                    variant={focusWritingMode ? 'secondary' : 'ghost'}
+                    size="xs"
+                    onClick={onEnterFocusMode}
+                    aria-pressed={focusWritingMode}
+                    aria-label="Enter distraction-free Focus Writing Mode"
+                    data-testid="studio-focus-mode-btn"
+                    className={`hidden @[540px]:inline-flex gap-1 whitespace-nowrap shrink-0 ${
+                      focusWritingMode ? 'text-accent' : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <Maximize2 className="size-3.5" aria-hidden="true" />
+                    <span className="hidden @[900px]:inline">Focus</span>
+                  </Button>
+                </Tooltip>
+              )}
+
               <Tooltip
                 side="bottom"
                 content={
@@ -458,14 +604,14 @@ export function StudioToolbar({
                   onClick={onEnterReadingMode}
                   aria-label="Enter distraction-free full-screen reading mode"
                   data-testid="studio-reading-mode-toggle"
-                  className="gap-1.5 whitespace-nowrap shrink-0 text-muted-foreground hover:text-foreground"
+                  className="hidden @[500px]:inline-flex gap-1.5 whitespace-nowrap shrink-0 text-muted-foreground hover:text-foreground"
                 >
                   <BookOpen className="size-3.5" aria-hidden="true" />
                   <span className="hidden @[840px]:inline">Read</span>
                 </Button>
               </Tooltip>
 
-              <div className="h-4 w-px bg-border mx-0.5 shrink-0" aria-hidden="true" />
+              <div className="hidden @[470px]:block h-4 w-px bg-border mx-0.5 shrink-0" aria-hidden="true" />
 
               {/* Active tool chip (shown when a drawer is open so user can see/close it immediately) */}
               {activeToolLabel && (
@@ -493,19 +639,19 @@ export function StudioToolbar({
                     />
                   }
                 >
-                  <SlidersHorizontal className="size-3.5" aria-hidden="true" />
-                  <span>Tools</span>
-                  {openCommentsCount > 0 && !activeToolLabel && (
-                    <span className="font-mono text-[10px] tabular-nums px-1 rounded bg-warn-tint text-signal-warn">
-                      {openCommentsCount}
-                    </span>
-                  )}
-                  <ChevronDown
-                    className={`size-3 text-muted-foreground transition-transform duration-150 ${
-                      toolsOpen ? 'rotate-180' : ''
-                    }`}
-                    aria-hidden="true"
-                  />
+                    <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+                    <span className="hidden @[600px]:inline">Tools</span>
+                    {openCommentsCount > 0 && !activeToolLabel && (
+                      <span className="font-mono text-[10px] tabular-nums px-1 rounded bg-warn-tint text-signal-warn">
+                        {openCommentsCount}
+                      </span>
+                    )}
+                    <ChevronDown
+                      className={`size-3 text-muted-foreground transition-transform duration-150 ${
+                        toolsOpen ? 'rotate-180' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
                 </PopoverTrigger>
 
                 <PopoverPopup
@@ -557,6 +703,28 @@ export function StudioToolbar({
                           </div>
                           <div className="text-[11px] text-muted-foreground leading-snug">
                             Review notes and suggested edits
+                          </div>
+                        </div>
+                      </button>
+                    )}
+
+                    {onOpenImportManuscript && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenImportManuscript();
+                          setToolsOpen(false);
+                        }}
+                        data-testid="studio-tools-import-manuscript-btn"
+                        className="w-full px-2 py-1.5 rounded-lg flex items-start gap-2.5 text-left transition-colors hover:bg-recessed text-ink-secondary hover:text-foreground"
+                      >
+                        <Upload className="size-3.5 mt-0.5 shrink-0 text-accent" aria-hidden="true" />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[12px] font-medium text-foreground">
+                            Import Manuscript
+                          </div>
+                          <div className="text-[11px] text-muted-foreground leading-snug">
+                            Open .docx, .md, or .tex into Draft Studio
                           </div>
                         </div>
                       </button>
@@ -669,6 +837,9 @@ export function StudioToolbar({
             onPrintPdf={onPrintPdf}
             onPrintWithProvenance={onPrintWithProvenance}
             onOpenProtocol={onOpenProtocol}
+            onOpenWholeThesisExport={onOpenWholeThesisExport}
+            onOpenCustomCslStyles={onOpenCustomCslStyles}
+            cslStylesVersion={cslStylesVersion}
           />
 
           <StudioMoreMenu
@@ -688,6 +859,8 @@ export function StudioToolbar({
             showOutline={showOutline}
             onToggleOutline={onToggleOutline}
             onEnterReadingMode={onEnterReadingMode}
+            onEnterFocusMode={onEnterFocusMode}
+            onToggleFindReplace={onToggleFindReplace}
             onOpenCitationsDossier={onOpenCitationsDossier}
             showStyleSection={showStyleSection}
             onToggleStyleSection={onToggleStyleSection}

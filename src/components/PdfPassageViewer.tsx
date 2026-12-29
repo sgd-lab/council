@@ -12,7 +12,9 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Columns2,
   Copy,
+  Edit3,
   FileCode2,
   FileSpreadsheet,
   FileText,
@@ -28,7 +30,12 @@ import {
 import { BrainResearchIcon, MessageAiIcon } from './icons';
 import { councilClient, type LibraryDocumentDetail } from '../council/client';
 import { useSafeTimeout } from '../hooks/useSafeTimeout';
-import type { PdfBbox } from '../council/types';
+import type { LibraryReadingStatus, PdfBbox } from '../council/types';
+import {
+  getReadingStatusMeta,
+  LIBRARY_READING_STATUSES,
+  normalizeReadingStatus,
+} from '../council/libraryReadingStatus';
 import {
   buildNormalizedPageText,
   computePdfMatchBoxes,
@@ -66,7 +73,7 @@ import {
 import { AnnotationsSidebar } from './pdf/AnnotationsSidebar';
 import { VoiceDictationControl } from './chat/VoiceInputPill';
 import { ChatMarkdown } from './chat/ChatMarkdown';
-import { Button, Input, Spinner } from './ui';
+import { Button, Input, Menu, MenuItem, MenuPopup, MenuTrigger, Spinner } from './ui';
 
 export type { CitedPdfQuotePayload };
 
@@ -106,6 +113,10 @@ export interface PdfPassageViewerProps {
   onChatWithDoc?: () => void;
   onAskAboutSelection?: (excerpt: string) => void;
   onInsertCitedQuote?: (quote: CitedPdfQuotePayload) => void;
+  onOpenBesideDraft?: () => void;
+  readingStatus?: LibraryReadingStatus;
+  onChangeReadingStatus?: (status: LibraryReadingStatus) => void;
+  onEditDetails?: () => void;
 }
 
 type TextViewMode = 'formatted' | 'raw' | 'chunks';
@@ -268,6 +279,10 @@ export function PdfPassageViewer({
   onChatWithDoc,
   onAskAboutSelection,
   onInsertCitedQuote,
+  onOpenBesideDraft,
+  readingStatus,
+  onChangeReadingStatus,
+  onEditDetails,
 }: PdfPassageViewerProps) {
   const url = fileUrl ?? councilClient.getLibraryFileUrl(docId);
   const viewerSessionKey = `${docId}::${tabId ?? ''}`;
@@ -799,13 +814,14 @@ export function PdfPassageViewer({
     onAskAboutSelection(excerpt);
   };
 
-  const handleInsertSelectedQuote = () => {
+  const handleInsertSelectedQuote = (mode: 'quote' | 'paraphrase' = 'quote') => {
     if (!selectionBubble || !onInsertCitedQuote) return;
     const payload: CitedPdfQuotePayload = {
       docId,
       title: title || filename || docId,
       page: selectionBubble.page,
       quote: selectionBubble.text,
+      mode,
     };
     setSelectionBubble(null);
     setNoteComposerOpen(false);
@@ -1359,6 +1375,59 @@ export function PdfPassageViewer({
               )}
             </Button>
 
+            {onChangeReadingStatus && (
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      aria-label={`Reading status: ${getReadingStatusMeta(readingStatus).label}`}
+                      data-testid="pdf-reader-reading-status-trigger"
+                      className="text-muted-foreground hover:text-foreground"
+                    />
+                  }
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`size-1.5 rounded-full ${getReadingStatusMeta(readingStatus).dotClassName}`}
+                  />
+                  <span className="hidden sm:inline">{getReadingStatusMeta(readingStatus).label}</span>
+                  <ChevronDown className="w-3 h-3 opacity-60" aria-hidden="true" />
+                </MenuTrigger>
+                <MenuPopup align="end">
+                  {LIBRARY_READING_STATUSES.map((opt) => {
+                    const isCurrent = normalizeReadingStatus(readingStatus) === opt.id;
+                    return (
+                      <MenuItem
+                        key={opt.id}
+                        onClick={() => onChangeReadingStatus(opt.id)}
+                      >
+                        <span aria-hidden="true" className={`size-1.5 rounded-full ${opt.dotClassName}`} />
+                        <span className="flex-1">{opt.label}</span>
+                        {isCurrent && <Check className="w-3 h-3 text-accent" aria-hidden="true" />}
+                      </MenuItem>
+                    );
+                  })}
+                </MenuPopup>
+              </Menu>
+            )}
+
+            {onEditDetails && (
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={onEditDetails}
+                title="Edit paper title, authors, year, venue, and DOI"
+                aria-label="Edit paper details"
+                data-testid="pdf-reader-edit-details-btn"
+                className="text-muted-foreground hover:text-foreground"
+              >
+                <Edit3 className="w-3 h-3" aria-hidden="true" />
+                <span className="hidden md:inline">Details</span>
+              </Button>
+            )}
+
             {onToggleScope && (
               <Button
                 variant={isScoped ? 'outline' : 'ghost'}
@@ -1373,6 +1442,20 @@ export function PdfPassageViewer({
               >
                 <Pin className="w-3 h-3" />
                 <span>{isScoped ? 'Scoped' : 'Scope'}</span>
+              </Button>
+            )}
+
+            {onOpenBesideDraft && (
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={onOpenBesideDraft}
+                data-testid="reader-open-beside-draft-btn"
+                title="Open this paper on the left beside your Draft Studio"
+                className="gap-1 border-accent/35 text-ink hover:bg-accent-tint/50"
+              >
+                <Columns2 className="w-3 h-3 text-accent" aria-hidden="true" />
+                <span className="hidden sm:inline">Beside draft</span>
               </Button>
             )}
 
@@ -1656,17 +1739,29 @@ export function PdfPassageViewer({
                 </Button>
 
                 {onInsertCitedQuote && (
-                  <Button
-                    variant="ghost"
-                    size="micro"
-                    data-testid="reader-insert-quote-btn"
-                    onClick={handleInsertSelectedQuote}
-                    title="Insert Cited Quote into Manuscript"
-                    className="text-accent hover:bg-accent-tint"
-                  >
-                    <Quote className="w-3 h-3" />
-                    <span>Cite</span>
-                  </Button>
+                  <>
+                    <Button
+                      variant="default"
+                      size="micro"
+                      data-testid="reader-send-to-draft-btn"
+                      onClick={() => handleInsertSelectedQuote('quote')}
+                      title={`Send exact quote + (p. ${selectionBubble.page}) citation into Draft`}
+                      className="gap-1"
+                    >
+                      <Quote className="w-3 h-3" aria-hidden="true" />
+                      <span>Send to Draft</span>
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="micro"
+                      data-testid="reader-send-paraphrase-btn"
+                      onClick={() => handleInsertSelectedQuote('paraphrase')}
+                      title={`Insert (p. ${selectionBubble.page}) citation anchor into Draft`}
+                      className="text-accent hover:bg-accent-tint font-mono text-[10.5px] tabular-nums"
+                    >
+                      <span>Cite p. {selectionBubble.page}</span>
+                    </Button>
+                  </>
                 )}
 
                 {onAskAboutSelection && (

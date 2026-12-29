@@ -3,24 +3,39 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowUpRight,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   EyeOff,
+  FilePlus2,
   Info,
 } from 'lucide-react';
 import { BooksMethodIcon } from '../icons';
-import type { CitationVerdict, EvidenceRecord } from '../../council/types';
+import type { CitationVerdict, CslStyleId, EvidenceRecord } from '../../council/types';
 import {
   getCitationStatusDisplay,
   getEpistemicTierDisplay,
 } from '../../council/citationStatus';
+import {
+  buildLiveBibliography,
+  upsertBibliographySectionInMarkdown,
+} from '../../council/liveBibliography';
 import { resolveExternalSourceUrl } from '../../council/referenceVisibility';
 import { extractCitationOrdinal, extractSourceLabel } from '../../council/markdownBridge';
 import { SiteLogo } from '../SiteLogo';
+import { CitationStyleSelect } from './CitationStyleSelect';
 
 interface StudioReferencesDossierProps {
   citedEvidence: EvidenceRecord[];
+  allEvidence?: EvidenceRecord[];
+  draftMarkdown?: string;
+  cslStyle?: CslStyleId;
+  cslStylesVersion?: number;
+  onChangeCslStyle?: (style: CslStyleId) => void;
+  onOpenCustomCslStyles?: () => void;
+  onInsertBibliographyIntoDraft?: (nextMarkdown: string) => void;
   totalCitations: number;
   verifiedCitations: number;
   inspectedEvidenceId: string | null;
@@ -37,8 +52,29 @@ interface StudioReferencesDossierProps {
 const INITIAL_VISIBLE_REFS = 25;
 const REFS_PAGE_STEP = 50;
 
+function renderFormattedCitationText(text: string) {
+  const parts = text.split(/(\*[^*]+\*)/g);
+  return parts.map((part, idx) => {
+    if (part.length > 2 && part.startsWith('*') && part.endsWith('*')) {
+      return (
+        <em key={idx} className="italic">
+          {part.slice(1, -1)}
+        </em>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
 export const StudioReferencesDossier = memo(function StudioReferencesDossier({
   citedEvidence,
+  allEvidence,
+  draftMarkdown = '',
+  cslStyle = 'apa',
+  cslStylesVersion = 0,
+  onChangeCslStyle,
+  onOpenCustomCslStyles,
+  onInsertBibliographyIntoDraft,
   totalCitations,
   verifiedCitations,
   inspectedEvidenceId,
@@ -54,6 +90,33 @@ export const StudioReferencesDossier = memo(function StudioReferencesDossier({
   const displayCount = referencesCount ?? citedEvidence.length;
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_REFS);
   const [isPrinting, setIsPrinting] = useState(false);
+  const [viewMode, setViewMode] = useState<'bibliography' | 'dossier'>('bibliography');
+  const [copiedBib, setCopiedBib] = useState(false);
+  const [insertedBib, setInsertedBib] = useState(false);
+
+  const liveBib = useMemo(
+    () => buildLiveBibliography(draftMarkdown, allEvidence ?? citedEvidence, cslStyle),
+    [draftMarkdown, allEvidence, citedEvidence, cslStyle],
+  );
+
+  const handleCopyBibliography = async () => {
+    if (!liveBib.plainText) return;
+    try {
+      await navigator.clipboard.writeText(liveBib.plainText);
+      setCopiedBib(true);
+      window.setTimeout(() => setCopiedBib(false), 1800);
+    } catch {
+      // Clipboard blocked in non-secure context
+    }
+  };
+
+  const handleInsertBibliography = () => {
+    if (!onInsertBibliographyIntoDraft || liveBib.citedCount === 0) return;
+    const nextMd = upsertBibliographySectionInMarkdown(draftMarkdown, liveBib);
+    onInsertBibliographyIntoDraft(nextMd);
+    setInsertedBib(true);
+    window.setTimeout(() => setInsertedBib(false), 1800);
+  };
 
   // Mount full print DOM on demand when browser print is triggered so collapsed or
   // large dossiers never bloat the live DOM with hundreds of hidden print nodes.
@@ -148,13 +211,45 @@ export const StudioReferencesDossier = memo(function StudioReferencesDossier({
       className={`mt-12 pt-7 border-t border-hairline${hideOnPrint ? ' print-hide' : ''}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <h2
             id="cited-sources-ledger-heading"
             className="font-editorial text-[17px] font-semibold text-ink"
           >
-            References &amp; Grounded Sources
+            {viewMode === 'bibliography' ? liveBib.headingTitle : 'References & Grounded Sources'}
           </h2>
+          <div
+            role="tablist"
+            aria-label="References display mode"
+            className="print-hide inline-flex items-center p-0.5 rounded-lg border border-hairline bg-desk text-[11px]"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'bibliography'}
+              onClick={() => setViewMode('bibliography')}
+              className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
+                viewMode === 'bibliography'
+                  ? 'bg-surface text-ink shadow-xs'
+                  : 'text-ink-muted hover:text-ink'
+              }`}
+            >
+              Bibliography
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'dossier'}
+              onClick={() => setViewMode('dossier')}
+              className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
+                viewMode === 'dossier'
+                  ? 'bg-surface text-ink shadow-xs'
+                  : 'text-ink-muted hover:text-ink'
+              }`}
+            >
+              Source Dossier
+            </button>
+          </div>
           <button
             type="button"
             onClick={onToggleReferences}
@@ -166,27 +261,111 @@ export const StudioReferencesDossier = memo(function StudioReferencesDossier({
             <span>Hide</span>
           </button>
         </div>
-        <span className="text-[11.5px] font-mono tabular-nums text-ink-muted">
-          {citedEvidence.length} grounded source{citedEvidence.length === 1 ? '' : 's'}
-          {totalCitations > 0 && (
-            <>
-              {' · '}
-              <span className="text-signal-done font-medium">
-                {verifiedCitations} verified citation{verifiedCitations === 1 ? '' : 's'}
-              </span>
-            </>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {viewMode === 'bibliography' && onChangeCslStyle && (
+            <div className="print-hide inline-flex items-center">
+              <CitationStyleSelect
+                testId="live-bibliography-csl-select"
+                ariaLabel="Bibliography citation style"
+                value={cslStyle}
+                onChange={onChangeCslStyle}
+                cslStylesVersion={cslStylesVersion}
+                onOpenCustomCslStyles={onOpenCustomCslStyles}
+                customCslButtonTestId="dossier-add-csl-btn"
+                compactTriggerLabel
+                align="right"
+                size="xs"
+                minMenuWidth="w-[268px]"
+                className="min-w-[112px] bg-desk"
+              />
+            </div>
           )}
-        </span>
+          {viewMode === 'bibliography' && liveBib.citedCount > 0 && (
+            <div className="print-hide inline-flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => void handleCopyBibliography()}
+                className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-hairline bg-desk hover:bg-recessed text-[11px] font-medium text-ink-secondary hover:text-ink transition-colors"
+              >
+                {copiedBib ? <Check className="w-3 h-3 text-signal-done" aria-hidden="true" /> : <Copy className="w-3 h-3" aria-hidden="true" />}
+                <span>{copiedBib ? 'Copied' : 'Copy'}</span>
+              </button>
+              {onInsertBibliographyIntoDraft && (
+                <button
+                  type="button"
+                  onClick={handleInsertBibliography}
+                  className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-hairline bg-desk hover:bg-recessed text-[11px] font-medium text-ink-secondary hover:text-ink transition-colors"
+                >
+                  {insertedBib ? <Check className="w-3 h-3 text-signal-done" aria-hidden="true" /> : <FilePlus2 className="w-3 h-3" aria-hidden="true" />}
+                  <span>{insertedBib ? 'Inserted' : 'Insert in Draft'}</span>
+                </button>
+              )}
+            </div>
+          )}
+          <span className="text-[11.5px] font-mono tabular-nums text-ink-muted">
+            {viewMode === 'bibliography'
+              ? `${liveBib.citedCount} cited`
+              : `${citedEvidence.length} grounded source${citedEvidence.length === 1 ? '' : 's'}`}
+            {totalCitations > 0 && viewMode === 'dossier' && (
+              <>
+                {' · '}
+                <span className="text-signal-done font-medium">
+                  {verifiedCitations} verified citation{verifiedCitations === 1 ? '' : 's'}
+                </span>
+              </>
+            )}
+          </span>
+        </div>
       </div>
 
-      {citedEvidence.length === 0 ? (
+      {viewMode === 'bibliography' ? (
+        liveBib.entries.length === 0 ? (
+          <div className="rounded-xl border border-hairline bg-desk/65 px-5 py-4 space-y-1">
+            <div className="text-[13px] font-medium text-ink">
+              No inline citations in this draft yet
+            </div>
+            <p className="text-[12.5px] text-ink-secondary leading-relaxed">
+              Type <kbd className="font-mono text-[11px] px-1 py-0.5 rounded border border-hairline bg-surface text-ink">@</kbd> anywhere in your manuscript (or click <strong>Cite @</strong> above) to cite a paper from your Library. Your {liveBib.styleLabel} bibliography updates automatically as you write.
+            </p>
+          </div>
+        ) : (
+          <ol
+            data-testid="live-bibliography-list"
+            className="space-y-3 font-editorial text-[13.5px] leading-relaxed text-ink"
+          >
+            {liveBib.entries.map((entry) => {
+              const isSelected = inspectedEvidenceId === entry.evidenceId;
+              return (
+                <li
+                  key={entry.evidenceId}
+                  className={`pl-6 -indent-6 py-1.5 px-3 -mx-3 rounded-lg transition-colors flex items-start justify-between gap-3 ${
+                    isSelected ? 'bg-accent-tint/70' : 'hover:bg-recessed/40'
+                  }`}
+                >
+                  <span className="flex-1 min-w-0">
+                    {renderFormattedCitationText(entry.formattedText)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onInspectEvidence(entry.evidenceId)}
+                    className="print-hide indent-0 shrink-0 px-2 py-0.5 rounded-md border border-hairline bg-desk hover:bg-recessed font-mono text-[10.5px] text-ink-muted hover:text-ink transition-colors"
+                  >
+                    Inspect
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        )
+      ) : citedEvidence.length === 0 ? (
         <div className="rounded-xl border border-hairline bg-desk/65 px-5 py-4 space-y-1.5">
           <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
             <AlertCircle className="w-4 h-4 text-signal-warn shrink-0" aria-hidden="true" />
             <span>0 external sources were indexed in this run</span>
           </div>
           <p className="text-[12.5px] text-ink-secondary leading-relaxed">
-            Verify your active search engines or LLM provider keys in the Sources tab, or re-run the research prompt to ground claims against live web and scholarly references.
+            Verify your active search engines or LLM provider keys in the Sources tab, or cite papers directly from your Library using @.
           </p>
         </div>
       ) : (

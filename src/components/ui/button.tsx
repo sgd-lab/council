@@ -8,7 +8,7 @@ const TOUCH_HIT_AREA =
   'after:content-[""] after:absolute after:inset-1/2 after:-translate-x-1/2 after:-translate-y-1/2 after:pointer-events-none pointer-coarse:after:pointer-events-auto pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11';
 
 const FOCUS_RING =
-  'outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface';
+  'outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background';
 
 const buttonVariants = cva(
   cn(
@@ -69,9 +69,11 @@ export type ButtonSize = NonNullable<VariantProps<typeof buttonVariants>['size']
 export interface ButtonProps extends useRender.ComponentProps<'button'> {
   variant?: ButtonVariant;
   size?: ButtonSize;
+  /** Applies a subtle ambient brand-accent ring to guide visual focus toward the primary flow action. */
+  guidedFocus?: boolean;
 }
 
-export function Button({ className, variant, size, render, ...props }: ButtonProps) {
+export function Button({ className, variant, size, guidedFocus = false, render, ...props }: ButtonProps) {
   const typeValue: React.ButtonHTMLAttributes<HTMLButtonElement>['type'] = render
     ? undefined
     : 'button';
@@ -79,9 +81,12 @@ export function Button({ className, variant, size, render, ...props }: ButtonPro
     defaultTagName: 'button',
     props: mergeProps<'button'>(
       {
-        className: cn(buttonVariants({ variant, size, className })),
+        className: cn(buttonVariants({ variant, size }), guidedFocus && 'focus-ring-guided', className),
         type: typeValue,
-        ...({ 'data-slot': 'button' } as Record<string, unknown>),
+        ...({
+          'data-slot': 'button',
+          ...(guidedFocus ? { 'data-guided-focus': 'true' } : {}),
+        } as Record<string, unknown>),
       },
       props,
     ),

@@ -47,6 +47,7 @@ export interface ResolveReasoningSupportInput {
 type OverlayEntry = Omit<ReasoningSupport, 'source'>;
 
 const LV_5 = ['minimal', 'low', 'medium', 'high', 'xhigh'];
+const LV_4X = ['low', 'medium', 'high', 'xhigh'];
 const LV_4 = ['minimal', 'low', 'medium', 'high'];
 const LV_3 = ['low', 'medium', 'high'];
 const LV_4M = ['low', 'medium', 'high', 'max'];
@@ -62,8 +63,9 @@ const FIXED_ENTRY: OverlayEntry = { supported: true, mode: 'fixed', levels: [], 
 const NONE_ENTRY: OverlayEntry = { supported: false, mode: 'none', levels: [], default: null };
 
 const OVERLAY_GROUPS: Array<[string[], OverlayEntry]> = [
-  [['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon'], eff(LV_5, 'high')],
-  [['gemini-4-argon', 'gemini-3.1-pro-preview', 'gemini-2.5-pro', 'claude-opus-4-1'], eff(LV_3, 'high')],
+  [['gemini-4-hydrogen', 'gemini-4-neon'], eff(LV_4X, 'high')],
+  [['gemini-4-carbon', 'gemini-4-argon'], eff(LV_3, 'medium')],
+  [['gemini-3.1-pro-preview', 'gemini-2.5-pro', 'claude-opus-4-1'], eff(LV_3, 'high')],
   [['gemini-3-flash-preview'], eff(LV_4, 'high')],
   [['gemini-3.1-flash-lite'], eff(LV_4, 'minimal')],
   [['gemini-2.5-flash', 'gpt-5'], eff(LV_4, 'medium')],

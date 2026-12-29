@@ -141,7 +141,7 @@ export async function critiqueScoutTrackGaps(params: {
   const ctrl = new AbortController();
   const onParentAbort = () => ctrl.abort();
   params.signal.addEventListener('abort', onParentAbort, { once: true });
-  const timeout = setTimeout(() => ctrl.abort(), 22_000);
+  const timeout = setTimeout(() => ctrl.abort(), 36_000);
 
   try {
     const compactSources = params.evidence
@@ -158,7 +158,8 @@ export async function critiqueScoutTrackGaps(params: {
       model: params.scoutMember.model,
       thinkingLevel: params.thinkingLevel,
       maxOutputTokens: 900,
-      timeoutMs: 20_000,
+      timeoutMs: 24_000,
+      maxRetries: 1,
       signal: ctrl.signal,
       responseMimeType: 'application/json',
       isSubAgent: true,
@@ -225,7 +226,7 @@ export async function synthesizeScoutTrackBrief(params: {
   const scoutCtrl = new AbortController();
   const onParentAbort = () => scoutCtrl.abort();
   params.signal.addEventListener('abort', onParentAbort, { once: true });
-  const timeout = setTimeout(() => scoutCtrl.abort(), 28_000);
+  const timeout = setTimeout(() => scoutCtrl.abort(), 44_000);
 
   try {
     const compactSources = params.evidence
@@ -247,7 +248,8 @@ export async function synthesizeScoutTrackBrief(params: {
       model: params.scoutMember.model,
       thinkingLevel: params.thinkingLevel ?? 'LOW',
       maxOutputTokens: 1600,
-      timeoutMs: 26_000,
+      timeoutMs: 28_000,
+      maxRetries: 1,
       signal: scoutCtrl.signal,
       responseMimeType: 'application/json',
       isSubAgent: true,

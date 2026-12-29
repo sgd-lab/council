@@ -10,6 +10,7 @@ import {
   type CoherenceIssue,
 } from '../../council/coherenceTypes';
 import { AlertTriangle } from 'lucide-react';
+import { OptionSelect } from '../ui';
 
 interface CoherenceTraceMatrixProps {
   nodes: ArgumentNode[];
@@ -453,19 +454,26 @@ export function CoherenceTraceMatrix({
           <label className="text-[11px] text-ink-muted" htmlFor="coherence-matrix-chapter-filter">
             Chapter
           </label>
-          <select
+          <OptionSelect
             id="coherence-matrix-chapter-filter"
+            ariaLabel="Filter trace matrix by chapter"
             value={chapterFilter}
-            onChange={(e) => setChapterFilter(e.target.value)}
-            className="text-[11.5px] bg-surface border border-hairline rounded px-2 py-1 text-ink focus:outline-none focus:border-ink/40"
-          >
-            <option value="all">All chapters ({chapters.length})</option>
-            {chapters.map((ch) => (
-              <option key={ch.chapterId} value={ch.chapterId}>
-                Ch. {ch.orderIndex + 1}: {ch.title}
-              </option>
-            ))}
-          </select>
+            onChange={setChapterFilter}
+            options={[
+              {
+                value: 'all',
+                label: 'All chapters',
+                meta: `${chapters.length}`,
+              },
+              ...chapters.map((ch) => ({
+                value: ch.chapterId,
+                label: `Ch. ${ch.orderIndex + 1}: ${ch.title}`,
+              })),
+            ]}
+            size="xs"
+            minMenuWidth="w-[240px]"
+            className="max-w-[220px] bg-surface"
+          />
 
           <label className="inline-flex items-center gap-1.5 text-[11.5px] text-ink-muted cursor-pointer ml-2 select-none">
             <input

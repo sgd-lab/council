@@ -24,11 +24,17 @@ export function MenuPopup({
 }) {
   return (
     <MenuPrimitive.Portal>
-      <MenuPrimitive.Positioner sideOffset={sideOffset} align={align} side={side} className="z-50">
+      <MenuPrimitive.Positioner
+        sideOffset={sideOffset}
+        align={align}
+        side={side}
+        collisionPadding={8}
+        className="z-[90]"
+      >
         <MenuPrimitive.Popup
           data-slot="menu-popup"
           className={cn(
-            'min-w-[168px] rounded-xl border border-hairline-strong bg-elevated text-ink shadow-[var(--shadow-popover)] p-1 outline-none transition-[opacity,transform] duration-120 data-[starting-style]:opacity-0 data-[starting-style]:scale-97 data-[ending-style]:opacity-0 data-[ending-style]:scale-97',
+            'min-w-[168px] rounded-xl popover-surface border border-hairline-strong text-ink p-1 outline-none origin-[var(--transform-origin)] transition-[opacity,transform] duration-140 ease-out data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.97] data-[side=bottom]:data-[starting-style]:-translate-y-1 data-[side=top]:data-[starting-style]:translate-y-1 data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.97]',
             className,
           )}
           {...props}
@@ -51,10 +57,10 @@ export function MenuItem({
     <MenuPrimitive.Item
       data-slot="menu-item"
       className={cn(
-        'flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] outline-none transition-colors data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
+        'flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
         variant === 'destructive'
           ? 'text-destructive data-[highlighted]:bg-error-tint data-[highlighted]:text-destructive'
-          : 'text-ink-secondary data-[highlighted]:bg-recessed data-[highlighted]:text-ink',
+          : 'text-ink-secondary data-[highlighted]:bg-recessed/85 data-[highlighted]:text-ink',
         className,
       )}
       {...props}

@@ -2,10 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  GripVertical,
   ListTree,
   Search,
   X,
@@ -24,6 +27,7 @@ interface StudioOutlineSidebarProps {
   wordCount: number;
   readMinutes: number;
   onJumpToNode: (node: TocNode) => void;
+  onReorderSection?: (sourceId: string, targetId: string, position: 'before' | 'after') => void;
   onClose: () => void;
 }
 
@@ -72,10 +76,13 @@ export function StudioOutlineSidebar({
   wordCount,
   readMinutes,
   onJumpToNode,
+  onReorderSection,
   onClose,
 }: StudioOutlineSidebarProps) {
   const [filterQuery, setFilterQuery] = useState('');
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+  const [dragSourceId, setDragSourceId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' } | null>(null);
   const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(min-width: 768px)').matches
@@ -148,12 +155,23 @@ export function StudioOutlineSidebar({
 
   const clampedProgress = Math.round(Math.min(100, Math.max(0, readProgress)));
 
-  const renderNode = (node: TocNode, depth: number) => {
+  const canReorder = Boolean(onReorderSection) && filterQuery.trim().length === 0;
+
+  const renderNode = (node: TocNode, depth: number, siblings: TocNode[], siblingIdx: number) => {
     const isActive = activeHeadingId === node.id;
     const isAncestor = activeAncestors.has(node.id);
     const hasChildren = node.children.length > 0;
     const isExpanded = filterQuery.trim().length > 0 || !collapsedIds.has(node.id);
     const wordsLabel = formatCompactWords(node.wordCount);
+    const isDraggable = canReorder && !node.isReferences;
+    const isDragging = dragSourceId === node.id;
+    const isDropBefore = dropTarget?.id === node.id && dropTarget.position === 'before';
+    const isDropAfter = dropTarget?.id === node.id && dropTarget.position === 'after';
+
+    const prevSibling = siblingIdx > 0 ? siblings[siblingIdx - 1] : null;
+    const nextSibling = siblingIdx < siblings.length - 1 ? siblings[siblingIdx + 1] : null;
+    const canMoveUp = isDraggable && Boolean(prevSibling && !prevSibling.isReferences);
+    const canMoveDown = isDraggable && Boolean(nextSibling && !nextSibling.isReferences);
 
     const indentPx = Math.min(depth, 3) * 12;
     const levelTextClass = node.isReferences
@@ -168,8 +186,56 @@ export function StudioOutlineSidebar({
 
     return (
       <div key={node.id} className="relative">
+        {isDropBefore && (
+          <div
+            aria-hidden="true"
+            className="h-[2px] rounded-full bg-accent mx-2 mb-0.5 pointer-events-none"
+          />
+        )}
         <div
-          className="group relative flex items-center"
+          draggable={isDraggable}
+          onDragStart={(e) => {
+            if (!isDraggable) return;
+            setDragSourceId(node.id);
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', node.id);
+          }}
+          onDragEnd={() => {
+            setDragSourceId(null);
+            setDropTarget(null);
+          }}
+          onDragOver={(e) => {
+            if (!isDraggable || !dragSourceId || dragSourceId === node.id) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            const rect = e.currentTarget.getBoundingClientRect();
+            const position: 'before' | 'after' =
+              e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+            setDropTarget((prev) =>
+              prev && prev.id === node.id && prev.position === position ? prev : { id: node.id, position },
+            );
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setDropTarget((prev) => (prev?.id === node.id ? null : prev));
+            }
+          }}
+          onDrop={(e) => {
+            if (!isDraggable || !onReorderSection) return;
+            e.preventDefault();
+            const sourceId = dragSourceId || e.dataTransfer.getData('text/plain');
+            const rect = e.currentTarget.getBoundingClientRect();
+            const position: 'before' | 'after' =
+              e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+            setDragSourceId(null);
+            setDropTarget(null);
+            if (sourceId && sourceId !== node.id) {
+              onReorderSection(sourceId, node.id, position);
+            }
+          }}
+          className={`group relative flex items-center transition-opacity ${
+            isDragging ? 'opacity-45' : ''
+          }`}
           style={{ paddingLeft: `${indentPx}px` }}
         >
           {depth > 0 && (
@@ -197,6 +263,14 @@ export function StudioOutlineSidebar({
                 <ChevronRight className="w-3 h-3" aria-hidden="true" />
               )}
             </button>
+          ) : isDraggable ? (
+            <span
+              title="Drag to reorder section"
+              aria-hidden="true"
+              className="w-4 h-5 shrink-0 inline-flex items-center justify-center text-ink-faint/50 opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing transition-opacity"
+            >
+              <GripVertical className="w-3 h-3" />
+            </span>
           ) : (
             <span className="w-4 shrink-0" aria-hidden="true" />
           )}
@@ -258,11 +332,52 @@ export function StudioOutlineSidebar({
               </span>
             )}
           </button>
+
+          {(canMoveUp || canMoveDown) && (
+            <div className="shrink-0 flex items-center opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity ml-0.5">
+              {canMoveUp && prevSibling && (
+                <button
+                  type="button"
+                  data-testid={`toc-move-up-${node.id}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onReorderSection?.(node.id, prevSibling.id, 'before');
+                  }}
+                  title={`Move "${node.text}" up`}
+                  aria-label={`Move section ${node.text} up`}
+                  className="p-0.5 rounded text-ink-faint hover:text-ink hover:bg-recessed transition-colors"
+                >
+                  <ArrowUp className="w-3 h-3" aria-hidden="true" />
+                </button>
+              )}
+              {canMoveDown && nextSibling && (
+                <button
+                  type="button"
+                  data-testid={`toc-move-down-${node.id}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onReorderSection?.(node.id, nextSibling.id, 'after');
+                  }}
+                  title={`Move "${node.text}" down`}
+                  aria-label={`Move section ${node.text} down`}
+                  className="p-0.5 rounded text-ink-faint hover:text-ink hover:bg-recessed transition-colors"
+                >
+                  <ArrowDown className="w-3 h-3" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
         </div>
+        {isDropAfter && (
+          <div
+            aria-hidden="true"
+            className="h-[2px] rounded-full bg-accent mx-2 mt-0.5 pointer-events-none"
+          />
+        )}
 
         {hasChildren && isExpanded && (
           <div className="mt-0.5 space-y-0.5">
-            {node.children.map((child) => renderNode(child, depth + 1))}
+            {node.children.map((child, idx) => renderNode(child, depth + 1, node.children, idx))}
           </div>
         )}
       </div>
@@ -384,7 +499,7 @@ export function StudioOutlineSidebar({
             No sections match &ldquo;{filterQuery}&rdquo;
           </div>
         ) : (
-          displayedTree.map((node) => renderNode(node, 0))
+          displayedTree.map((node, idx) => renderNode(node, 0, displayedTree, idx))
         )}
       </nav>
     </div>

@@ -58,6 +58,9 @@ export interface UseCommandPaletteActionsOptions {
     opts?: { reportMode?: ReportSurfaceMode },
   ) => void;
   handleStartNewChat: () => void;
+  handleCreateBlankDocument?: () => void;
+  onOpenImportManuscript?: () => void;
+  onOpenWholeThesisExport?: () => void;
   handleWakeAllPieces: () => Promise<void>;
   handleRunCitationAudit: () => Promise<void>;
   handleAllocateModels: () => Promise<void>;
@@ -99,6 +102,9 @@ export function buildCommandPaletteActions({
   handleReopenClosedTab,
   navigateToMode,
   handleStartNewChat,
+  handleCreateBlankDocument,
+  onOpenImportManuscript,
+  onOpenWholeThesisExport,
   handleWakeAllPieces,
   handleRunCitationAudit,
   handleAllocateModels,
@@ -111,6 +117,43 @@ export function buildCommandPaletteActions({
   }
 
   const list: CommandPaletteAction[] = [
+    ...(handleCreateBlankDocument
+      ? [
+          {
+            id: 'authoring-new-document',
+            group: 'Actions' as const,
+            icon: 'action' as const,
+            label: 'New Document · Blank Manuscript',
+            hint: 'Open full-width draft editor with starter templates',
+            shortcut: 'Alt+Shift+N',
+            onSelect: handleCreateBlankDocument,
+          },
+        ]
+      : []),
+    ...(onOpenImportManuscript
+      ? [
+          {
+            id: 'authoring-import-manuscript',
+            group: 'Actions' as const,
+            icon: 'action' as const,
+            label: 'Import Manuscript (.docx, .md, .tex)',
+            hint: 'Continue writing an existing Word, Markdown, or LaTeX paper',
+            onSelect: onOpenImportManuscript,
+          },
+        ]
+      : []),
+    ...(onOpenWholeThesisExport
+      ? [
+          {
+            id: 'authoring-export-whole-thesis',
+            group: 'Actions' as const,
+            icon: 'action' as const,
+            label: 'Export Whole Thesis (Multi-Chapter)',
+            hint: 'Compile ordered chapters, title page, TOC & unified bibliography',
+            onSelect: onOpenWholeThesisExport,
+          },
+        ]
+      : []),
     {
       id: 'tab-home',
       group: 'Navigation',
@@ -456,6 +499,9 @@ export function useCommandPaletteActions(
     handleReopenClosedTab,
     navigateToMode,
     handleStartNewChat,
+    handleCreateBlankDocument,
+    onOpenImportManuscript,
+    onOpenWholeThesisExport,
     handleWakeAllPieces,
     handleRunCitationAudit,
     handleAllocateModels,
@@ -499,6 +545,9 @@ export function useCommandPaletteActions(
       handleReopenClosedTab,
       navigateToMode,
       handleStartNewChat,
+      handleCreateBlankDocument,
+      onOpenImportManuscript,
+      onOpenWholeThesisExport,
       handleWakeAllPieces,
       handleRunCitationAudit,
       handleAllocateModels,
@@ -539,6 +588,9 @@ export function useCommandPaletteActions(
     handleReopenClosedTab,
     navigateToMode,
     handleStartNewChat,
+    handleCreateBlankDocument,
+    onOpenImportManuscript,
+    onOpenWholeThesisExport,
     handleWakeAllPieces,
     handleRunCitationAudit,
     handleAllocateModels,

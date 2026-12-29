@@ -1,6 +1,6 @@
 import { memo, useMemo, useState } from 'react';
 import { ArrowRight, CheckCircle2, Circle, X } from 'lucide-react';
-import { Button } from './ui';
+import { Badge, Button, StaggerItem } from './ui';
 
 export const ONBOARDING_DISMISSED_KEY = 'council.onboardingDismissed.v1';
 export const ONBOARDING_AUDIT_SEEN_KEY = 'council.onboardingAuditSeen.v1';
@@ -165,7 +165,7 @@ export const OnboardingChecklistCard = memo(function OnboardingChecklistCard({
     <section
       aria-label="Getting started checklist"
       data-testid="onboarding-checklist-card"
-      className="rounded-xl border border-border bg-surface p-4 space-y-3"
+      className="rounded-xl surface-glass p-4 space-y-3"
     >
       <div className="flex items-start justify-between gap-3">
         <div className="space-y-0.5 min-w-0">
@@ -173,9 +173,9 @@ export const OnboardingChecklistCard = memo(function OnboardingChecklistCard({
             <h2 className="text-[13px] font-semibold text-foreground">
               Getting Started
             </h2>
-            <span className="font-mono tabular-nums text-[11px] text-muted-foreground">
+            <Badge variant={completedCount > 0 ? 'accent' : 'count'}>
               {completedCount}/{steps.length} complete
-            </span>
+            </Badge>
           </div>
           <p className="text-xs text-muted-foreground">
             Four quick steps to run your first citation-audited research workflow.
@@ -201,44 +201,43 @@ export const OnboardingChecklistCard = memo(function OnboardingChecklistCard({
         />
       </div>
 
-      <ul className="divide-y divide-border border-t border-border">
-        {steps.map((step) => (
-          <li
-            key={step.id}
-            className="py-2.5 first:pt-2.5 last:pb-0 flex items-center justify-between gap-3"
-          >
-            <div className="flex items-start gap-2.5 min-w-0">
-              {step.completed ? (
-                <CheckCircle2
-                  className="w-4 h-4 text-signal-done shrink-0 mt-0.5"
-                  aria-hidden="true"
-                />
-              ) : (
-                <Circle className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" aria-hidden="true" />
-              )}
-              <div className="min-w-0 space-y-0.5">
-                <div
-                  className={`text-[12.5px] font-medium leading-snug ${
-                    step.completed ? 'text-muted-foreground line-through' : 'text-foreground'
-                  }`}
-                >
-                  {step.title}
+      <ul className="divide-y divide-border/80 border-t border-border/80">
+        {steps.map((step, idx) => (
+          <li key={step.id} className="py-2.5 first:pt-2.5 last:pb-0">
+            <StaggerItem index={idx} className="flex items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                {step.completed ? (
+                  <CheckCircle2
+                    className="w-4 h-4 text-signal-done shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Circle className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" aria-hidden="true" />
+                )}
+                <div className="min-w-0 space-y-0.5">
+                  <div
+                    className={`text-[12.5px] font-medium leading-snug ${
+                      step.completed ? 'text-muted-foreground line-through' : 'text-foreground'
+                    }`}
+                  >
+                    {step.title}
+                  </div>
+                  <p className="text-[11.5px] text-muted-foreground leading-snug">{step.description}</p>
                 </div>
-                <p className="text-[11.5px] text-muted-foreground leading-snug">{step.description}</p>
               </div>
-            </div>
-            {!step.completed && (
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() => triggerStep(step.id)}
-                data-testid={`onboarding-step-${step.id}`}
-                className="shrink-0"
-              >
-                <span>{step.actionLabel}</span>
-                <ArrowRight className="w-3 h-3" aria-hidden="true" />
-              </Button>
-            )}
+              {!step.completed && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => triggerStep(step.id)}
+                  data-testid={`onboarding-step-${step.id}`}
+                  className="shrink-0"
+                >
+                  <span>{step.actionLabel}</span>
+                  <ArrowRight className="w-3 h-3" aria-hidden="true" />
+                </Button>
+              )}
+            </StaggerItem>
           </li>
         ))}
       </ul>

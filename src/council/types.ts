@@ -1429,6 +1429,8 @@ export type LibraryDocumentKind =
   | 'image'
   | 'other';
 
+export type LibraryReadingStatus = 'to_read' | 'reading' | 'read' | 'key_paper';
+
 export interface LibraryDocumentMetadata {
   id: string;
   sha256: string;
@@ -1450,6 +1452,7 @@ export interface LibraryDocumentMetadata {
   keyPoints: string[];
   entities?: string[];
   tags: string[];
+  readingStatus?: LibraryReadingStatus;
   collectionIds: string[];
   linkedCouncilIds: string[];
   ocrEngine?: string;
@@ -1725,7 +1728,7 @@ export interface CopilotAssistResult {
   }>;
 }
 
-export type CslStyleId =
+export type BuiltinCslStyleId =
   | 'apa'
   | 'ieee'
   | 'nature'
@@ -1733,6 +1736,8 @@ export type CslStyleId =
   | 'mla'
   | 'vancouver'
   | 'harvard';
+
+export type CslStyleId = BuiltinCslStyleId | `custom:${string}`;
 
 export interface VisualProvenance {
   status: 'data_bound' | 'illustrative_unverified';
@@ -2883,4 +2888,52 @@ export interface FeatureCacheStatsSnapshot {
   lastHeapUsedBytes: number;
   peakHeapDeltaBytes: number;
 }
+
+export type ThesisExportFormat = 'docx' | 'tex' | 'typ' | 'md';
+
+export interface ThesisFrontmatter {
+  title: string;
+  subtitle?: string;
+  author?: string;
+  institution?: string;
+  department?: string;
+  degree?: string;
+  date?: string;
+  abstract?: string;
+  dedication?: string;
+}
+
+export interface ThesisExportOptions {
+  format: ThesisExportFormat;
+  cslStyle: CslStyleId;
+  includeTitlePage: boolean;
+  includeTableOfContents: boolean;
+  numberChapters: boolean;
+  numberSections: boolean;
+  includeBibliography: boolean;
+  pageBreakBetweenChapters: boolean;
+}
+
+export interface ThesisPreflightChapterSummary {
+  chapterNumber: number;
+  chapterId?: string;
+  sessionId: string;
+  title: string;
+  wordCount: number;
+  citedCount: number;
+  sectionCount: number;
+}
+
+export interface ThesisPreflightSummary {
+  contentHash: string;
+  chapterCount: number;
+  totalWordCount: number;
+  uniqueCitationCount: number;
+  deduplicatedCount: number;
+  totalFigureCount: number;
+  totalTableCount: number;
+  warnings: string[];
+  chapters: ThesisPreflightChapterSummary[];
+}
+
 

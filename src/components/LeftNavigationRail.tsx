@@ -37,6 +37,7 @@ import type { CouncilSummary } from '../council/types';
 import type { LibraryCollection, LibraryDocument } from '../council/client';
 import { VAULT_ACCEPT_ATTRIBUTE } from '../council/ragCore';
 import { COUNCIL_MOTION } from '../design/motion';
+import { applyOptimisticUpdate } from '../design/statusAndOptimisticHelpers';
 import { LATEST_RELEASE_VERSION } from '../council/whatsNew';
 import { cn, formatUsd } from '../lib/utils';
 import { CouncilLogo } from './CouncilLogo';
@@ -45,6 +46,7 @@ import { useVirtualRows } from './matrix/useVirtualRows';
 import type { SettingsSectionId, WorkspaceTabKind } from './WorkspaceTabBar';
 import {
   Button,
+  EmptyState,
   Input,
   Kbd,
   Menu,
@@ -72,6 +74,7 @@ export interface LeftNavigationRailProps {
   onBackToApp: () => void;
   onCreateDeepResearch: () => void;
   onCreateBlankReport: () => void;
+  onOpenImportManuscript?: () => void;
   onCreateCollection: (name: string) => Promise<void>;
   onUploadFiles: (files: File[]) => Promise<void>;
   onOpenImportModal: () => void;
@@ -380,6 +383,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     onOpenSettings,
     onCreateDeepResearch,
     onCreateBlankReport,
+    onOpenImportManuscript,
     onCreateCollection,
     onUploadFiles,
     onOpenImportModal,
@@ -443,6 +447,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
 
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [optimisticTitles, setOptimisticTitles] = useState<Record<string, string>>({});
   const renameCanceledRef = useRef(false);
 
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -519,6 +524,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     const q = chatQuery.trim().toLowerCase();
     const visible = summaries
       .filter((s) => s.id !== pendingDelete?.id)
+      .map((s) => (optimisticTitles[s.id] ? { ...s, title: optimisticTitles[s.id]! } : s))
       .filter((s) => (!q ? true : s.title.toLowerCase().includes(q)))
       .sort((a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''));
 
@@ -592,10 +598,23 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
       const next = renameDraft.trim();
       setRenamingId(null);
       if (next && next !== originalTitle) {
-        await onRenameSession(id, next);
+        await applyOptimisticUpdate({
+          captureSnapshot: () => optimisticTitles,
+          applyOptimistic: () => setOptimisticTitles((prev) => ({ ...prev, [id]: next })),
+          rollback: (snapshot) => setOptimisticTitles(snapshot),
+          commit: () => onRenameSession(id, next),
+          onSuccess: () => {
+            setOptimisticTitles((prev) => {
+              if (!(id in prev)) return prev;
+              const copy = { ...prev };
+              delete copy[id];
+              return copy;
+            });
+          },
+        });
       }
     },
-    [renameDraft, onRenameSession],
+    [renameDraft, onRenameSession, optimisticTitles],
   );
 
   const handleSubmitFolder = async (e: FormEvent) => {
@@ -744,10 +763,24 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
             >
               <FilePlus2 className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
               <div className="min-w-0 flex-1">
-                <div className="font-medium leading-tight">Blank Report</div>
-                <div className="text-[11px] text-muted-foreground truncate">Clean manuscript studio</div>
+                <div className="font-medium leading-tight">New Document</div>
+                <div className="text-[11px] text-muted-foreground truncate">Full-width draft + templates</div>
               </div>
             </MenuItem>
+            {onOpenImportManuscript && (
+              <MenuItem
+                onClick={() => {
+                  onOpenImportManuscript();
+                  onCloseMobile();
+                }}
+              >
+                <Upload className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium leading-tight">Import Manuscript</div>
+                  <div className="text-[11px] text-muted-foreground truncate">Open .docx, .md, or .tex</div>
+                </div>
+              </MenuItem>
+            )}
             <MenuItem
               onClick={() => {
                 setSegment('files');
@@ -840,32 +873,45 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
             hasAgents ? 'grid-cols-3' : 'grid-cols-2',
           )}
         >
-          {((hasAgents ? ['chats', 'files', 'agents'] : ['chats', 'files']) as ReadonlyArray<'chats' | 'files' | 'agents'>).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              role="tab"
-              aria-selected={segment === tab}
-              onClick={() => setSegment(tab)}
-              data-testid={`rail-segment-${tab}`}
-              className={cn(
-                'h-6 rounded-md text-[11px] font-medium transition-colors inline-flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
-                segment === tab
-                  ? 'bg-surface text-foreground shadow-2xs'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
-            >
-              {tab === 'agents' && (
-                <TopologyStarIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-              )}
-              <span>{tab === 'chats' ? 'Sessions' : tab === 'files' ? 'Files' : 'Agents'}</span>
-              {tab === 'agents' && activeLeafAgentCount > 0 && (
-                <span className="font-mono text-[10px] text-accent tabular-nums">
-                  {activeLeafAgentCount}
+          {((hasAgents ? ['chats', 'files', 'agents'] : ['chats', 'files']) as ReadonlyArray<'chats' | 'files' | 'agents'>).map((tab) => {
+            const active = segment === tab;
+            return (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSegment(tab)}
+                data-testid={`rail-segment-${tab}`}
+                className={cn(
+                  'relative h-6 rounded-md text-[11px] font-medium transition-colors inline-flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+                  active
+                    ? 'text-foreground'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="rail-explorer-segment-thumb"
+                    transition={COUNCIL_MOTION.springSnappy}
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-md bg-surface shadow-2xs"
+                  />
+                )}
+                <span className="relative z-10 inline-flex items-center gap-1">
+                  {tab === 'agents' && (
+                    <TopologyStarIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  )}
+                  <span>{tab === 'chats' ? 'Sessions' : tab === 'files' ? 'Files' : 'Agents'}</span>
+                  {tab === 'agents' && activeLeafAgentCount > 0 && (
+                    <span className="font-mono text-[10px] text-accent tabular-nums">
+                      {activeLeafAgentCount}
+                    </span>
+                  )}
                 </span>
-              )}
-            </button>
-          ))}
+              </button>
+            );
+          })}
         </div>
 
         {segment === 'agents' ? (
@@ -901,9 +947,34 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
 
             <div className="flex-1 min-h-0 overflow-y-auto pb-2 space-y-1">
               {totalVisibleSessions === 0 ? (
-                <p className="px-2 py-3 text-xs text-muted-foreground">
-                  {chatQuery.trim() ? 'No matching sessions.' : 'No research sessions yet.'}
-                </p>
+                <EmptyState
+                  compact
+                  data-testid="rail-sessions-empty"
+                  title={chatQuery.trim() ? 'No matching sessions' : 'No research sessions yet'}
+                  description={
+                    chatQuery.trim()
+                      ? `Nothing matched “${chatQuery.trim()}”.`
+                      : 'Launch a multi-agent investigation or start a clean manuscript.'
+                  }
+                  action={
+                    chatQuery.trim() ? (
+                      <Button variant="outline" size="xs" onClick={() => setChatQuery('')}>
+                        Clear filter
+                      </Button>
+                    ) : (
+                      <Button
+                        size="xs"
+                        onClick={() => {
+                          onCreateDeepResearch();
+                          onCloseMobile();
+                        }}
+                      >
+                        <Plus className="size-3" aria-hidden="true" />
+                        <span>New Research</span>
+                      </Button>
+                    )
+                  }
+                />
               ) : (
                 shelves.map((shelf) => {
                   const isCollapsed = collapsedShelves[shelf.id];

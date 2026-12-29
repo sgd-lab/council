@@ -1,6 +1,12 @@
 import type { CslStyleId, EvidenceRecord } from './types';
+import {
+  DEFAULT_CUSTOM_CSL_RULES,
+  isCustomCslStyleId,
+  type CustomCslParsedRules,
+  type CustomCslStyleRecord,
+} from './cslCustomRules';
 
-export type { CslStyleId };
+export type { CslStyleId, CustomCslStyleRecord };
 
 export interface CslStyleMeta {
   id: CslStyleId;
@@ -8,6 +14,8 @@ export interface CslStyleMeta {
   shortLabel: string;
   citationMode: 'author-date' | 'numeric' | 'superscript' | 'author-page';
   description: string;
+  isCustom?: boolean;
+  category?: string;
 }
 
 export const CSL_STYLES: readonly CslStyleMeta[] = [
@@ -63,15 +71,78 @@ export const CSL_STYLES: readonly CslStyleMeta[] = [
 ] as const;
 
 const CSL_STYLE_SET = new Set<string>(CSL_STYLES.map((s) => s.id));
+const customStyleRegistry = new Map<string, CustomCslStyleRecord>();
+
+export function registerCustomCslStyle(record: CustomCslStyleRecord): void {
+  if (!record?.id) return;
+  customStyleRegistry.set(record.id.trim().toLowerCase(), record);
+}
+
+export function registerCustomCslStyles(records: readonly CustomCslStyleRecord[]): void {
+  customStyleRegistry.clear();
+  for (const record of records) {
+    registerCustomCslStyle(record);
+  }
+}
+
+export function unregisterCustomCslStyle(id: string): void {
+  customStyleRegistry.delete(id.trim().toLowerCase());
+}
+
+export function clearCustomCslStyles(): void {
+  customStyleRegistry.clear();
+}
+
+export function getCustomCslStyle(id: string): CustomCslStyleRecord | undefined {
+  return customStyleRegistry.get(id.trim().toLowerCase());
+}
+
+export function getAllCslStyles(): CslStyleMeta[] {
+  const customMetas: CslStyleMeta[] = Array.from(customStyleRegistry.values()).map((rec) => ({
+    id: rec.id as CslStyleId,
+    label: rec.title,
+    shortLabel: rec.shortTitle,
+    citationMode: rec.citationMode,
+    description: `Custom .csl (${rec.citationMode}, ${rec.rules.sortBibliography === 'alpha' ? 'alphabetical' : 'citation order'})`,
+    isCustom: true,
+    category: rec.category,
+  }));
+  return [...CSL_STYLES, ...customMetas];
+}
+
+export function getCslStyleMeta(styleId: CslStyleId): CslStyleMeta | undefined {
+  const clean = styleId.trim().toLowerCase();
+  const builtin = CSL_STYLES.find((s) => s.id === clean);
+  if (builtin) return builtin;
+  const custom = customStyleRegistry.get(clean);
+  if (!custom) return undefined;
+  return {
+    id: custom.id as CslStyleId,
+    label: custom.title,
+    shortLabel: custom.shortTitle,
+    citationMode: custom.citationMode,
+    description: `Custom .csl (${custom.citationMode})`,
+    isCustom: true,
+    category: custom.category,
+  };
+}
+
+function resolveCustomRules(style: CslStyleId): CustomCslParsedRules | null {
+  if (!isCustomCslStyleId(style)) return null;
+  return customStyleRegistry.get(style.trim().toLowerCase())?.rules ?? DEFAULT_CUSTOM_CSL_RULES;
+}
 
 export function isCslStyleId(value: unknown): value is CslStyleId {
-  return typeof value === 'string' && CSL_STYLE_SET.has(value.trim().toLowerCase());
+  if (typeof value !== 'string') return false;
+  const clean = value.trim().toLowerCase();
+  return CSL_STYLE_SET.has(clean) || isCustomCslStyleId(clean);
 }
 
 export function normalizeCslStyle(value: unknown, fallback: CslStyleId = 'apa'): CslStyleId {
   if (typeof value === 'string') {
     const clean = value.trim().toLowerCase();
     if (CSL_STYLE_SET.has(clean)) return clean as CslStyleId;
+    if (isCustomCslStyleId(clean)) return clean as CslStyleId;
   }
   return fallback;
 }
@@ -264,6 +335,33 @@ export function formatSingleInlineCitation(
             : `${first} et al.`;
       return ev.vaultPageNumber ? `${auth} ${ev.vaultPageNumber}` : auth;
     }
+    default: {
+      const rules = resolveCustomRules(style);
+      if (rules) {
+        if (rules.citationMode === 'numeric' || rules.citationMode === 'superscript') {
+          return String(refNum);
+        }
+        const auth =
+          authors.length === 1
+            ? first
+            : authors.length === 2 && rules.etAlMin > 2
+              ? `${first} ${rules.andText} ${second}`
+              : authors.length >= rules.etAlMin
+                ? `${authors.slice(0, Math.max(1, rules.etAlUseFirst)).map((a) => a.family).join(', ')} et al.`
+                : `${authors.slice(0, -1).map((a) => a.family).join(', ')} ${rules.andText} ${authors[authors.length - 1]!.family}`;
+        if (rules.citationMode === 'author-page') {
+          return ev.vaultPageNumber ? `${auth} ${ev.vaultPageNumber}` : auth;
+        }
+        return `${auth}${rules.authorYearDelimiter}${year}`;
+      }
+      const auth =
+        authors.length === 1
+          ? first
+          : authors.length === 2
+            ? `${first} & ${second}`
+            : `${first} et al.`;
+      return `${auth}, ${year}`;
+    }
   }
 }
 
@@ -272,6 +370,15 @@ export function formatCitationGroup(
   style: CslStyleId,
 ): string {
   if (evList.length === 0) return '';
+  const customRules = resolveCustomRules(style);
+  if (customRules) {
+    if (customRules.citationMode === 'superscript') {
+      const nums = evList.map((item) => item.refNum);
+      return `^${nums.join(',')}`;
+    }
+    const parts = evList.map((item) => formatSingleInlineCitation(item.ev, style, item.refNum));
+    return `${customRules.inlinePrefix}${parts.join(customRules.inlineDelimiter)}${customRules.inlineSuffix}`;
+  }
   if (style === 'ieee') {
     const nums = evList.map((item) => item.refNum);
     return `[${nums.join(', ')}]`;
@@ -328,9 +435,32 @@ export function formatInlineCitationsInMarkdown(
 
   // Memoize author-date / author-page inline labels per ev.id so repeated citations
   // across large manuscripts avoid re-parsing author names and corporate regexes.
-  const isNumericStyle = style === 'ieee' || style === 'vancouver' || style === 'nature';
+  const customRules = resolveCustomRules(style);
+  const isNumericStyle =
+    style === 'ieee' ||
+    style === 'vancouver' ||
+    style === 'nature' ||
+    customRules?.citationMode === 'numeric' ||
+    customRules?.citationMode === 'superscript';
   const inlineLabelCache = isNumericStyle ? null : new Map<string, string>();
   const singleWrappedCache = isNumericStyle ? null : new Map<string, string>();
+
+  const wrapNumericList = (nums: number[]): string => {
+    if (customRules) {
+      if (customRules.citationMode === 'superscript') return `^${nums.join(',')}`;
+      return `${customRules.inlinePrefix}${nums.join(customRules.inlineDelimiter)}${customRules.inlineSuffix}`;
+    }
+    if (style === 'ieee') return `[${nums.join(', ')}]`;
+    if (style === 'vancouver') return `(${nums.join(', ')})`;
+    return `^${nums.join(',')}`;
+  };
+
+  const wrapAuthorParts = (parts: string[]): string => {
+    if (customRules) {
+      return `${customRules.inlinePrefix}${parts.join(customRules.inlineDelimiter)}${customRules.inlineSuffix}`;
+    }
+    return `(${parts.join('; ')})`;
+  };
 
   const replaceCitations = (segment: string): string => {
     if (segment.indexOf('[ev-') === -1) return segment;
@@ -343,9 +473,7 @@ export function formatInlineCitationsInMarkdown(
         if (!ev) return full;
         const refNum = assignNumber(id);
         if (isNumericStyle) {
-          if (style === 'ieee') return `[${refNum}]`;
-          if (style === 'vancouver') return `(${refNum})`;
-          return `^${refNum}`;
+          return wrapNumericList([refNum]);
         }
         let wrapped = singleWrappedCache!.get(id);
         if (wrapped === undefined) {
@@ -354,7 +482,7 @@ export function formatInlineCitationsInMarkdown(
             label = formatSingleInlineCitation(ev, style, refNum);
             inlineLabelCache!.set(id, label);
           }
-          wrapped = `(${label})`;
+          wrapped = wrapAuthorParts([label]);
           singleWrappedCache!.set(id, wrapped);
         }
         return wrapped;
@@ -369,9 +497,7 @@ export function formatInlineCitationsInMarkdown(
           nums.push(assignNumber(id));
         }
         if (nums.length === 0) return full;
-        if (style === 'ieee') return `[${nums.join(', ')}]`;
-        if (style === 'vancouver') return `(${nums.join(', ')})`;
-        return `^${nums.join(',')}`;
+        return wrapNumericList(nums);
       }
 
       const parts: string[] = [];
@@ -389,7 +515,7 @@ export function formatInlineCitationsInMarkdown(
         parts.push(label);
       }
       if (parts.length === 0) return full;
-      return `(${parts.join('; ')})`;
+      return wrapAuthorParts(parts);
     });
   };
 
@@ -572,6 +698,29 @@ function formatReferenceEntryWithParsed(
           : '.';
       return `${auth} (${year}) '${title}'${venuePart}${locPart}`.replace(/\s+/g, ' ').trim();
     }
+    default: {
+      const rules = resolveCustomRules(style) ?? DEFAULT_CUSTOM_CSL_RULES;
+      const auth =
+        rules.andText === '&' ? formatAuthorsApa(authors) : formatAuthorsHarvard(authors);
+      const formattedTitle =
+        rules.titleQuotes === 'double'
+          ? `"${title}."`
+          : rules.titleQuotes === 'single'
+            ? `'${title}'.`
+            : `${title}.`;
+      const venuePart = venue ? (rules.journalItalic ? ` *${venue}*.` : ` ${venue}.`) : '';
+      const locPart = locator ? ` ${locator}` : '';
+      const prefix =
+        rules.citationMode === 'numeric'
+          ? `${rules.inlinePrefix}${index}${rules.inlineSuffix} `
+          : rules.citationMode === 'superscript'
+            ? `${index}. `
+            : '';
+      if (rules.yearPosition === 'end') {
+        return `${prefix}${auth}. ${formattedTitle}${venuePart} (${year}).${locPart}`.replace(/\s+/g, ' ').trim();
+      }
+      return `${prefix}${auth} (${year}). ${formattedTitle}${venuePart}${locPart}`.replace(/\s+/g, ' ').trim();
+    }
   }
 }
 
@@ -596,7 +745,10 @@ export function formatBibliography(
   citedOrder?: string[],
 ): FormattedBibliographyItem[] {
   const active = evidence.filter((e) => !e.isRetracted);
-  const isNumericOrder = style === 'ieee' || style === 'nature' || style === 'vancouver';
+  const customRules = resolveCustomRules(style);
+  const isNumericOrder = customRules
+    ? customRules.sortBibliography === 'citation-order'
+    : style === 'ieee' || style === 'nature' || style === 'vancouver';
 
   // Precompute parsed authors, year, and sort fields ONCE per item (avoids O(E log E) re-parsing)
   const decorated = active.map((ev) => {
@@ -649,12 +801,13 @@ export function formatReportMarkdownWithCsl(
     style,
   );
   const bibliography = formatBibliography(evidence, style, citedOrder);
-  const heading = style === 'mla' ? 'Works Cited' : 'References';
-  const refLines = bibliography.map((item) =>
-    style === 'ieee' || style === 'nature' || style === 'vancouver'
-      ? item.formatted
-      : `- ${item.formatted}`,
-  );
+  const customRules = resolveCustomRules(style);
+  const heading =
+    customRules?.bibliographyHeading ?? (style === 'mla' ? 'Works Cited' : 'References');
+  const isNumberedList = customRules
+    ? customRules.citationMode === 'numeric' || customRules.citationMode === 'superscript'
+    : style === 'ieee' || style === 'nature' || style === 'vancouver';
+  const refLines = bibliography.map((item) => (isNumberedList ? item.formatted : `- ${item.formatted}`));
 
   const combined =
     refLines.length > 0

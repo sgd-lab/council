@@ -5,6 +5,7 @@ import { councilClient } from '../../council/client';
 import { triggerBlobDownload } from '../../council/downloadHelper';
 import type { RoundTripImportRecord } from '../../council/roundTripTypes';
 import { GitMergeAiIcon } from '../icons';
+import { Skeleton } from '../ui';
 
 export interface ResponseLetterModalProps {
   open: boolean;
@@ -398,9 +399,24 @@ export const ResponseLetterModal = memo(function ResponseLetterModal({
           )}
 
           {loading ? (
-            <div className="flex flex-col items-center justify-center py-16 text-ink-muted gap-2">
-              <Loader2 className="h-5 w-5 animate-spin text-accent" />
-              <span className="text-xs">Formatting point-by-point response letter…</span>
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label="Formatting point-by-point response letter"
+              className="mx-auto max-w-3xl space-y-4 rounded-xl border border-hairline bg-paper p-6 shadow-xs"
+            >
+              <Skeleton className="h-6 w-2/3" />
+              <Skeleton className="h-3.5 w-1/3" />
+              <div className="space-y-2.5 pt-2">
+                <Skeleton className="h-3.5 w-full" />
+                <Skeleton className="h-3.5 w-[94%]" />
+                <Skeleton className="h-3.5 w-[82%]" />
+              </div>
+              <div className="rounded-lg border border-hairline bg-desk/50 p-4 space-y-2">
+                <Skeleton className="h-3.5 w-1/2" />
+                <Skeleton className="h-3 w-full" />
+                <Skeleton className="h-3 w-[88%]" />
+              </div>
             </div>
           ) : viewMode === 'preview' ? (
             <div

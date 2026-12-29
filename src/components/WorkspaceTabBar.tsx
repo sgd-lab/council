@@ -14,6 +14,7 @@ import {
   PinOff,
   Plus,
   RotateCcw,
+  Search,
   ShieldOff,
   Sun,
   WifiOff,
@@ -25,7 +26,18 @@ import { COUNCIL_MOTION } from '../design/motion';
 import type { StreamHealthInfo } from '../council/longChatTypes';
 import type { AirGapStatus } from '../council/types';
 import { cn } from '../lib/utils';
-import { Button, Input, Popover, PopoverPopup, PopoverTrigger, Tooltip } from './ui';
+import {
+  ActionTooltipContent,
+  Button,
+  EdgeFadeRow,
+  Input,
+  Kbd,
+  Popover,
+  PopoverPopup,
+  PopoverTrigger,
+  SegmentedControl,
+  Tooltip,
+} from './ui';
 
 export type WorkspaceTabKind = 'home' | 'session' | 'library' | 'pdf' | 'settings';
 
@@ -77,6 +89,7 @@ export interface WorkspaceTabBarProps {
   onResyncStream?: () => void;
   airGapStatus?: AirGapStatus | null;
   onOpenPrivacySettings?: () => void;
+  onOpenCommandPalette?: () => void;
   theme: CouncilTheme;
   onChangeTheme: (theme: CouncilTheme) => void;
 }
@@ -121,6 +134,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
   onResyncStream,
   airGapStatus,
   onOpenPrivacySettings,
+  onOpenCommandPalette,
   theme,
   onChangeTheme,
 }: WorkspaceTabBarProps) {
@@ -185,20 +199,12 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
     <header
       data-testid="workspace-tab-bar"
       className={cn(
-        'print:hidden h-[52px] shrink-0 bg-background border-b border-border flex items-center justify-between gap-2 px-2.5 select-none safe-area-top',
-        railCollapsed && 'lg:pl-12',
+        'floating-top-navbar print:hidden relative z-30 h-[46px] lg:h-[48px] shrink-0 flex items-center justify-between gap-2 px-2.5 lg:px-3 select-none safe-area-top',
+        railCollapsed && 'lg:pl-11',
       )}
     >
-      {/* Left: Mobile sidebar trigger + crisp tab strip */}
-      <div
-        onDoubleClick={(e) => {
-          if (e.target === e.currentTarget) {
-            onNewTab();
-          }
-        }}
-        title="Double-click empty space to open a new tab"
-        className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto no-scrollbar h-full"
-      >
+      {/* Left: Mobile sidebar trigger + edge-faded tab strip */}
+      <div className="flex items-center gap-1 min-w-0 flex-1 h-full">
         <Button
           variant="ghost"
           size="icon-sm"
@@ -209,6 +215,16 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
         >
           <PanelLeftOpen className="size-4" aria-hidden="true" />
         </Button>
+
+        <EdgeFadeRow
+          onDoubleClick={(e) => {
+            if (e.target === e.currentTarget) {
+              onNewTab();
+            }
+          }}
+          title="Double-click empty space to open a new tab"
+          className="flex items-center gap-1 min-w-0 flex-1 h-full"
+        >
 
         <div
           role="tablist"
@@ -262,11 +278,19 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                 className={cn(
                   'group relative h-8 max-w-[200px] min-w-[84px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs cursor-pointer transition-colors shrink-0 border',
                   active
-                    ? 'bg-surface text-foreground border-border shadow-2xs font-medium'
+                    ? 'text-foreground border-transparent font-medium'
                     : 'bg-transparent text-muted-foreground border-transparent hover:bg-surface/65 hover:text-foreground',
                 )}
               >
-                <span className={active ? 'text-foreground' : 'text-muted-foreground group-hover:text-foreground'}>
+                {active && (
+                  <motion.span
+                    layoutId="workspace-active-tab-pill"
+                    transition={COUNCIL_MOTION.springSnappy}
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-lg bg-surface border border-border shadow-2xs pointer-events-none"
+                  />
+                )}
+                <span className={cn('relative z-10', active ? 'text-foreground' : 'text-muted-foreground group-hover:text-foreground')}>
                   <TabIcon kind={tab.kind} />
                 </span>
                 {isRenaming ? (
@@ -288,16 +312,16 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                     onBlur={() => void commitTabRename(tab)}
                     autoFocus
                     aria-label={`Rename ${tab.title}`}
-                    className="h-6 px-1.5 text-xs min-w-[80px] bg-surface border-accent"
+                    className="relative z-10 h-6 px-1.5 text-xs min-w-[80px] bg-surface border-accent"
                   />
                 ) : (
-                  <span className="truncate flex-1 text-left">{tab.title}</span>
+                  <span className="relative z-10 truncate flex-1 text-left">{tab.title}</span>
                 )}
                 {isPinned ? (
                   <span
                     title="Pinned tab (right-click to unpin)"
                     aria-label="Pinned tab"
-                    className="size-4 rounded inline-flex items-center justify-center text-accent shrink-0"
+                    className="relative z-10 size-4 rounded inline-flex items-center justify-center text-accent shrink-0"
                   >
                     <Pin className="size-2.5" aria-hidden="true" />
                   </span>
@@ -311,7 +335,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
                       onCloseTab(tab.id);
                     }}
                     className={cn(
-                      'size-4 rounded inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-recessed transition-opacity shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+                      'relative z-10 size-4 rounded inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-recessed transition-opacity shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
                       active
                         ? 'opacity-75 hover:opacity-100'
                         : 'opacity-0 group-hover:opacity-80 group-focus-within:opacity-100 touch-reveal',
@@ -324,7 +348,16 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
             );
           })}
 
-          <Tooltip content="New Tab (Alt+N)">
+          <Tooltip
+            side="bottom"
+            content={
+              <ActionTooltipContent
+                title="New Tab"
+                description="Open a fresh Home Launchpad workspace"
+                shortcut="Alt+N"
+              />
+            }
+          >
             <Button
               variant="ghost"
               size="icon-xs"
@@ -337,6 +370,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
             </Button>
           </Tooltip>
         </div>
+        </EdgeFadeRow>
       </div>
 
       {/* Tab Right-Click Context Menu */}
@@ -352,7 +386,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
             exit={COUNCIL_MOTION.popoverSpring.exit}
             transition={COUNCIL_MOTION.popoverSpring.transition}
             style={{ left: contextMenu.x, top: contextMenu.y }}
-            className="fixed z-50 w-56 popover-surface rounded-xl p-1 space-y-0.5 border border-border-strong"
+            className="fixed z-50 w-56 surface-glass-strong rounded-xl p-1 space-y-0.5"
           >
             {onTogglePinTab && (
               <button
@@ -465,12 +499,49 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
         )}
       </AnimatePresence>
 
-      {/* Right: Panel layout toggles + single Air-Gap badge + Theme switcher (zero duplicate panel tabs) */}
+      {/* Right: Command Palette search + panel toggles + Air-Gap + Theme SegmentedControl */}
       <div className="flex items-center gap-1.5 shrink-0">
+        {onOpenCommandPalette && (
+          <Tooltip
+            side="bottom"
+            content={
+              <ActionTooltipContent
+                title="Command Palette"
+                description="Jump to sessions, library docs, themes & actions"
+                shortcut="⌘K"
+              />
+            }
+          >
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              aria-label="Open command palette (⌘K)"
+              data-testid="tabbar-command-palette-btn"
+              className="hidden md:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-border bg-surface/75 hover:bg-surface text-xs text-muted-foreground hover:text-foreground transition-colors shadow-2xs outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            >
+              <Search className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden xl:inline text-[11.5px]">Search</span>
+              <Kbd className="text-[10px] px-1 py-0 bg-recessed/80 border-border">⌘K</Kbd>
+            </button>
+          </Tooltip>
+        )}
+
         {isSessionTab && (
           <div className="hidden lg:flex items-center gap-1">
             {onToggleMaximize && studioOpen && (
-              <Tooltip content={isMaximized ? 'Restore split workspace' : 'Maximize studio workspace'}>
+              <Tooltip
+                side="bottom"
+                content={
+                  <ActionTooltipContent
+                    title={isMaximized ? 'Restore Split View' : 'Focus Studio'}
+                    description={
+                      isMaximized
+                        ? 'Return to side-by-side chat and manuscript view'
+                        : 'Expand Publication Studio across the full viewport'
+                    }
+                  />
+                }
+              >
                 <Button
                   variant="ghost"
                   size="icon-xs"
@@ -487,7 +558,19 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
               </Tooltip>
             )}
 
-            <Tooltip content={studioOpen ? 'Hide Studio panel' : 'Show Studio panel'}>
+            <Tooltip
+              side="bottom"
+              content={
+                <ActionTooltipContent
+                  title={studioOpen ? 'Hide Studio Panel' : 'Open Studio Panel'}
+                  description={
+                    studioOpen
+                      ? 'Collapse manuscript, matrix & draft audit pane'
+                      : 'Show manuscript editor, matrix & draft audit beside chat'
+                  }
+                />
+              }
+            >
               <Button
                 variant={studioOpen ? 'outline' : 'ghost'}
                 size="xs"
@@ -618,40 +701,32 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
           )}
         </Button>
 
-        {/* Compact Theme Switcher */}
-        <div
-          role="group"
-          aria-label="Paper theme"
+        {/* Tactile Paper Theme Segmented Control */}
+        <SegmentedControl<CouncilTheme>
+          value={theme}
+          onChange={onChangeTheme}
+          ariaLabel="Paper theme"
+          layoutId="tabbar-theme-thumb"
+          size="xs"
+          iconOnly
           data-testid="theme-switcher"
-          className="hidden sm:inline-flex items-center p-0.5 rounded-lg bg-recessed/70 border border-border"
-        >
-          {COUNCIL_THEMES.map((t) => {
-            const active = theme === t.id;
-            return (
-              <Tooltip key={t.id} content={`${t.label} — ${t.folioName}`}>
-                <button
-                  type="button"
-                  onClick={() => onChangeTheme(t.id)}
-                  aria-pressed={active}
-                  aria-label={`${t.label} theme (${t.folioName})`}
-                  data-testid={`theme-btn-${t.id}`}
-                  className={cn(
-                    'relative size-6 rounded-md inline-flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
-                    active ? 'bg-surface text-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  {t.id === 'light' ? (
-                    <Sun className="size-3" aria-hidden="true" />
-                  ) : t.id === 'sepia' ? (
-                    <BooksMethodIcon className="size-3" aria-hidden="true" />
-                  ) : (
-                    <Moon className="size-3" aria-hidden="true" />
-                  )}
-                </button>
-              </Tooltip>
-            );
-          })}
-        </div>
+          className="hidden sm:inline-flex"
+          options={COUNCIL_THEMES.map((t) => ({
+            value: t.id,
+            label: t.label,
+            ariaLabel: `${t.label} theme (${t.folioName})`,
+            tooltip: `${t.label} — ${t.folioName}`,
+            testId: `theme-btn-${t.id}`,
+            icon:
+              t.id === 'light' ? (
+                <Sun className="size-3" aria-hidden="true" />
+              ) : t.id === 'sepia' ? (
+                <BooksMethodIcon className="size-3" aria-hidden="true" />
+              ) : (
+                <Moon className="size-3" aria-hidden="true" />
+              ),
+          }))}
+        />
       </div>
     </header>
   );

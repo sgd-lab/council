@@ -50,11 +50,16 @@ export function SelectPopup({
 }) {
   return (
     <SelectPrimitive.Portal>
-      <SelectPrimitive.Positioner sideOffset={sideOffset} align={align} className="z-50">
+      <SelectPrimitive.Positioner
+        sideOffset={sideOffset}
+        align={align}
+        collisionPadding={8}
+        className="z-[90]"
+      >
         <SelectPrimitive.Popup
           data-slot="select-popup"
           className={cn(
-            'min-w-[160px] max-h-72 overflow-y-auto rounded-xl border border-border-strong bg-surface-raised text-foreground shadow-[var(--shadow-popover)] p-1 outline-none',
+            'min-w-[160px] max-h-72 overflow-y-auto rounded-xl popover-surface border border-hairline-strong text-foreground p-1 outline-none origin-[var(--transform-origin)] transition-[opacity,transform] duration-140 ease-out data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.97] data-[side=bottom]:data-[starting-style]:-translate-y-1 data-[side=top]:data-[starting-style]:translate-y-1 data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.97]',
             className,
           )}
           {...props}

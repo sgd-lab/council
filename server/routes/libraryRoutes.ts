@@ -1,5 +1,6 @@
 import express from 'express';
 import fs from 'node:fs';
+import { z } from 'zod';
 import {
   cleanupUploadedFiles,
   createDiskUploadMiddleware,
@@ -9,8 +10,10 @@ import {
   MAX_VAULT_BATCH_FILES,
   MAX_VAULT_FILE_BYTES,
 } from '../../src/council/ragCore';
+import type { LibraryReadingStatus } from '../../src/council/types';
 import {
   batchDeleteLibraryDocuments,
+  batchUpdateLibraryDocuments,
   createDocumentAnnotation,
   createLibraryCollection,
   deleteDocumentAnnotation,
@@ -19,18 +22,26 @@ import {
   exportDocumentAnnotations,
   getLibraryDocumentDetail,
   getLibraryDocumentFile,
+  getLibraryReadingStatusCounts,
   hasLibraryDocument,
   listAllLibraryTags,
   listDocumentAnnotations,
   listLibraryCollections,
   listLibraryDocuments,
   listLibraryDocumentsPage,
+  mergeLibraryDocuments,
   migrateAllLegacyVaultsOnStartup,
+  scanLibraryDuplicates,
   setDocumentCouncilLink,
   updateDocumentAnnotation,
   updateLibraryCollection,
   updateLibraryDocumentMetadata,
 } from '../libraryDb';
+import {
+  propagateLibraryMetadataToSessions,
+  remapMergedVaultDocInSessions,
+} from '../engine/librarySessionSync';
+import { broadcastSession, getCouncilSession } from '../councilEngine';
 import {
   askLibraryQuestion,
   ingestLibraryDocument,
@@ -41,6 +52,85 @@ import {
   importIdentifiersIntoLibrary,
   importReferencesIntoLibrary,
 } from '../importers';
+
+const ReadingStatusSchema = z.enum(['to_read', 'reading', 'read', 'key_paper']);
+
+const SafeOptionalHttpUrlSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine(
+    (val) => {
+      if (!val) return true;
+      try {
+        const u = new URL(val);
+        return u.protocol === 'http:' || u.protocol === 'https:';
+      } catch {
+        return false;
+      }
+    },
+    { message: 'Source URL must be a valid http:// or https:// URL.' },
+  );
+
+const OptionalYearSchema = z
+  .union([
+    z.null(),
+    z.number().int().min(1400).max(2100),
+  ]);
+
+const UpdateLibraryDocumentSchema = z.object({
+  title: z.string().trim().min(1, 'Title cannot be empty.').max(320).optional(),
+  tags: z.array(z.string().trim().max(48)).max(60).optional(),
+  readingStatus: ReadingStatusSchema.optional(),
+  collectionIds: z.array(z.string().trim().min(1).max(120)).max(30).optional(),
+  authors: z.array(z.string().trim().max(120)).max(40).optional(),
+  year: OptionalYearSchema.optional(),
+  venue: z.string().trim().max(240).nullable().optional(),
+  doi: z.string().trim().max(200).nullable().optional(),
+  arxivId: z.string().trim().max(100).nullable().optional(),
+  pmid: z.string().trim().max(60).nullable().optional(),
+  sourceUrl: SafeOptionalHttpUrlSchema.nullable().optional(),
+  executiveSummary: z.string().max(12000).nullable().optional(),
+  propagateToSessions: z.boolean().optional(),
+});
+
+const BatchUpdateLibraryDocumentsSchema = z
+  .object({
+    ids: z.array(z.string().trim().min(1).max(120)).min(1).max(500),
+    readingStatus: ReadingStatusSchema.optional(),
+    addTags: z.array(z.string().trim().min(1).max(48)).max(20).optional(),
+    removeTags: z.array(z.string().trim().min(1).max(48)).max(20).optional(),
+  })
+  .refine(
+    (val) => Boolean(val.readingStatus || (val.addTags && val.addTags.length > 0) || (val.removeTags && val.removeTags.length > 0)),
+    { message: 'Provide a reading status or tag update.' },
+  );
+
+const MergeLibraryDuplicatesSchema = z
+  .object({
+    primaryId: z.string().trim().min(1).max(120),
+    duplicateIds: z.array(z.string().trim().min(1).max(120)).min(1).max(50),
+    resolved: z
+      .object({
+        title: z.string().trim().min(1).max(320).optional(),
+        authors: z.array(z.string().trim().max(120)).max(40).optional(),
+        year: OptionalYearSchema.optional(),
+        venue: z.string().trim().max(240).nullable().optional(),
+        doi: z.string().trim().max(200).nullable().optional(),
+        arxivId: z.string().trim().max(100).nullable().optional(),
+        pmid: z.string().trim().max(60).nullable().optional(),
+        sourceUrl: SafeOptionalHttpUrlSchema.nullable().optional(),
+        executiveSummary: z.string().max(12000).optional(),
+        readingStatus: ReadingStatusSchema.optional(),
+        tags: z.array(z.string().trim().max(48)).max(60).optional(),
+        collectionIds: z.array(z.string().trim().min(1).max(120)).max(30).optional(),
+      })
+      .optional(),
+  })
+  .refine(
+    (val) => val.duplicateIds.some((id) => id !== val.primaryId),
+    { message: 'At least one duplicate document must differ from the primary document.' },
+  );
 
 export function createLibraryRouter(): express.Router {
   const router = express.Router();
@@ -80,12 +170,20 @@ export function createLibraryRouter(): express.Router {
         typeof req.query.kind === 'string' && req.query.kind.trim()
           ? req.query.kind.trim()
           : undefined;
+      const rawReadingStatus =
+        typeof req.query.readingStatus === 'string' && req.query.readingStatus.trim()
+          ? req.query.readingStatus.trim()
+          : undefined;
+      const parsedStatus = rawReadingStatus ? ReadingStatusSchema.safeParse(rawReadingStatus) : null;
+      const readingStatus: LibraryReadingStatus | undefined =
+        parsedStatus && parsedStatus.success ? parsedStatus.data : undefined;
 
       const hasPagination =
         req.query.limit !== undefined || req.query.offset !== undefined;
 
       const collections = listLibraryCollections();
       const tags = listAllLibraryTags();
+      const readingStatusCounts = getLibraryReadingStatusCounts();
 
       if (hasPagination) {
         const parsedLimit = Number(req.query.limit);
@@ -95,6 +193,7 @@ export function createLibraryRouter(): express.Router {
           offset: Number.isFinite(parsedOffset) ? parsedOffset : 0,
           collectionId,
           tag,
+          readingStatus,
           search: q,
           councilId,
           kind,
@@ -103,6 +202,7 @@ export function createLibraryRouter(): express.Router {
           documents: page.documents,
           collections,
           tags,
+          readingStatusCounts,
           total: page.total,
           limit: page.limit,
           offset: page.offset,
@@ -111,8 +211,8 @@ export function createLibraryRouter(): express.Router {
         return;
       }
 
-      const documents = listLibraryDocuments({ collectionId, tag, q, councilId, kind });
-      res.json({ documents, collections, tags });
+      const documents = listLibraryDocuments({ collectionId, tag, readingStatus, q, councilId, kind });
+      res.json({ documents, collections, tags, readingStatusCounts });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Unable to load Library documents.',
@@ -280,33 +380,143 @@ export function createLibraryRouter(): express.Router {
 
   router.patch('/api/library/documents/:docId', (req, res) => {
     try {
-      const body = req.body ?? {};
-      const patch: {
-        title?: string;
-        tags?: string[];
-        collectionIds?: string[];
-        authors?: string[];
-        year?: number | null;
-        venue?: string | null;
-        doi?: string | null;
-      } = {};
-      if (typeof body.title === 'string') patch.title = body.title;
-      if (Array.isArray(body.tags)) patch.tags = body.tags.map(String);
-      if (Array.isArray(body.collectionIds)) patch.collectionIds = body.collectionIds.map(String);
-      if (Array.isArray(body.authors)) patch.authors = body.authors.map(String);
-      if (body.year === null || typeof body.year === 'number') patch.year = body.year;
-      if (body.venue === null || typeof body.venue === 'string') patch.venue = body.venue;
-      if (body.doi === null || typeof body.doi === 'string') patch.doi = body.doi;
-
+      const parsed = UpdateLibraryDocumentSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Invalid document metadata payload.',
+        });
+        return;
+      }
+      const { propagateToSessions = true, ...patch } = parsed.data;
       const updated = updateLibraryDocumentMetadata(req.params.docId, patch);
       if (!updated) {
         res.status(404).json({ error: 'Library document not found.' });
         return;
       }
-      res.json({ document: updated });
+
+      const hasBibChange =
+        patch.title !== undefined ||
+        patch.authors !== undefined ||
+        patch.year !== undefined ||
+        patch.venue !== undefined ||
+        patch.doi !== undefined ||
+        patch.sourceUrl !== undefined;
+
+      let syncedSessions = 0;
+      if (propagateToSessions && hasBibChange) {
+        const syncRes = propagateLibraryMetadataToSessions(updated, {
+          getLiveSession: (cid) => getCouncilSession(cid) ?? null,
+          onSessionMutated: (session) => broadcastSession(session, { immediate: true }),
+        });
+        syncedSessions = syncRes.updatedSessionIds.length;
+      }
+
+      res.json({
+        document: updated,
+        readingStatusCounts: getLibraryReadingStatusCounts(),
+        syncedSessions,
+      });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to update document metadata.',
+      });
+    }
+  });
+
+  router.post('/api/library/documents/batch-update', (req, res) => {
+    try {
+      const parsed = BatchUpdateLibraryDocumentsSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Invalid batch update payload.',
+        });
+        return;
+      }
+      const documents = batchUpdateLibraryDocuments(parsed.data.ids, {
+        readingStatus: parsed.data.readingStatus,
+        addTags: parsed.data.addTags,
+        removeTags: parsed.data.removeTags,
+      });
+      res.json({
+        ok: true,
+        documents,
+        updatedCount: documents.length,
+        readingStatusCounts: getLibraryReadingStatusCounts(),
+        tags: listAllLibraryTags(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Batch update failed.',
+      });
+    }
+  });
+
+  // ── Duplicate Detection & Merging ───────────────────────────────────────────
+
+  router.get('/api/library/duplicates', (req, res) => {
+    try {
+      const bypassCache = req.query.refresh === '1' || req.query.refresh === 'true';
+      const scan = scanLibraryDuplicates({ bypassCache });
+      res.json(scan);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to scan library duplicates.',
+      });
+    }
+  });
+
+  router.post('/api/library/duplicates/merge', async (req, res) => {
+    try {
+      const parsed = MergeLibraryDuplicatesSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Invalid duplicate merge request.',
+        });
+        return;
+      }
+
+      const mergeResult = mergeLibraryDocuments({
+        primaryId: parsed.data.primaryId,
+        duplicateIds: parsed.data.duplicateIds,
+        resolved: parsed.data.resolved,
+      });
+
+      // Clean up QuoteGuard shingles for merged duplicate IDs
+      if (mergeResult.removedIds.length > 0) {
+        try {
+          const { removeLibraryDocumentShingles } = await import('../engine/quoteGuardIndex');
+          for (const id of mergeResult.removedIds) {
+            removeLibraryDocumentShingles(id);
+          }
+        } catch (shingleErr) {
+          console.warn('[libraryRoutes] Failed to remove quoteGuard shingles after merge:', shingleErr);
+        }
+      }
+
+      // Remap vaultDocId references in saved/live sessions to the surviving primary doc
+      const sessionSync = remapMergedVaultDocInSessions(
+        mergeResult.document,
+        mergeResult.removedIds,
+        {
+          getLiveSession: (cid) => getCouncilSession(cid) ?? null,
+          onSessionMutated: (session) => broadcastSession(session, { immediate: true }),
+        },
+      );
+
+      res.json({
+        ok: true,
+        document: mergeResult.document,
+        removedIds: mergeResult.removedIds,
+        mergedCount: mergeResult.mergedCount,
+        transferredAnnotations: mergeResult.transferredAnnotations,
+        adoptedContentFromId: mergeResult.adoptedContentFromId,
+        remappedSessions: sessionSync.updatedSessionIds.length,
+        readingStatusCounts: getLibraryReadingStatusCounts(),
+        tags: listAllLibraryTags(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to merge duplicate papers.',
       });
     }
   });

@@ -214,6 +214,7 @@ export interface LibraryDocument {
   chunkCount?: number;
   sizeBytes?: number;
   tags: string[];
+  readingStatus?: import('./types').LibraryReadingStatus;
   collectionIds: string[];
   linkedCouncilIds: string[];
   doi?: string;
@@ -232,10 +233,110 @@ export interface LibraryDocument {
   kind?: string;
 }
 
+export type LibraryReadingStatusCounts = Record<import('./types').LibraryReadingStatus, number>;
+
 export interface LibrarySnapshot {
   documents: LibraryDocument[];
   collections: LibraryCollection[];
   tags: string[];
+  readingStatusCounts?: LibraryReadingStatusCounts;
+}
+
+export interface LibraryDuplicateCandidate
+  extends Omit<
+    LibraryDocument,
+    | 'authors'
+    | 'year'
+    | 'venue'
+    | 'doi'
+    | 'arxivId'
+    | 'pmid'
+    | 'sourceUrl'
+    | 'executiveSummary'
+    | 'readingStatus'
+    | 'hasFile'
+    | 'pageCount'
+    | 'wordCount'
+    | 'createdAt'
+    | 'updatedAt'
+  > {
+  sha256: string;
+  authors: string[];
+  year?: number | null;
+  venue?: string | null;
+  doi?: string | null;
+  arxivId?: string | null;
+  pmid?: string | null;
+  sourceUrl?: string | null;
+  executiveSummary?: string | null;
+  readingStatus: import('./types').LibraryReadingStatus;
+  hasFile: boolean;
+  pageCount: number;
+  wordCount: number;
+  annotationCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LibrarySuggestedMergedMetadata {
+  title: string;
+  authors: string[];
+  year: number | null;
+  venue: string | null;
+  doi: string | null;
+  arxivId: string | null;
+  pmid: string | null;
+  sourceUrl: string | null;
+  executiveSummary: string;
+  readingStatus: import('./types').LibraryReadingStatus;
+  tags: string[];
+  collectionIds: string[];
+  linkedCouncilIds: string[];
+}
+
+export interface LibraryDuplicateCluster {
+  clusterId: string;
+  matchReason: 'exact_file' | 'exact_doi' | 'exact_identifier' | 'similar_title';
+  matchLabel: string;
+  confidence: number;
+  suggestedPrimaryId: string;
+  documents: LibraryDuplicateCandidate[];
+  suggestedMerged: LibrarySuggestedMergedMetadata;
+}
+
+export interface LibraryDuplicateScanResponse {
+  fingerprint: string;
+  clusters: LibraryDuplicateCluster[];
+  totalDuplicateDocuments: number;
+  scannedCount: number;
+}
+
+export interface LibraryDocumentMetadataPatch {
+  title?: string;
+  tags?: string[];
+  readingStatus?: import('./types').LibraryReadingStatus;
+  collectionIds?: string[];
+  authors?: string[];
+  year?: number | null;
+  venue?: string | null;
+  doi?: string | null;
+  arxivId?: string | null;
+  pmid?: string | null;
+  sourceUrl?: string | null;
+  executiveSummary?: string | null;
+  propagateToSessions?: boolean;
+}
+
+export interface LibraryMergeResponse {
+  ok: true;
+  document: LibraryDocument;
+  removedIds: string[];
+  mergedCount: number;
+  transferredAnnotations: number;
+  adoptedContentFromId: string | null;
+  remappedSessions: number;
+  readingStatusCounts?: LibraryReadingStatusCounts;
+  tags?: string[];
 }
 
 export interface LibraryDocumentDetail extends LibraryDocument {
@@ -254,6 +355,33 @@ export interface LibraryDocumentDetail extends LibraryDocument {
 export interface LibraryImportResult {
   documents: LibraryDocument[];
   errors: Array<{ filename?: string; input?: string; error: string }>;
+}
+
+export interface ManuscriptImportMatchedDoc {
+  docId: string;
+  title: string;
+  authors: string[];
+  year?: number;
+  doi?: string;
+  matchReason: 'doi' | 'citation_key' | 'title';
+  matchedToken?: string;
+}
+
+export interface ManuscriptImportPreviewPayload {
+  format: 'docx' | 'md' | 'tex';
+  filename: string;
+  contentHash: string;
+  title: string;
+  markdown: string;
+  wordCount: number;
+  headingCount: number;
+  footnoteCount: number;
+  tableCount: number;
+  mathBlockCount: number;
+  citationKeys: string[];
+  detectedDois: string[];
+  warnings: string[];
+  matchedLibraryDocs: ManuscriptImportMatchedDoc[];
 }
 
 export interface LibraryHit {
@@ -559,10 +687,16 @@ export class CouncilClient {
   }
 
   // ── Global library ────────────────────────────────────────────────
-  getLibrary(filter?: { collectionId?: string; tag?: string; q?: string }): Promise<LibrarySnapshot> {
+  getLibrary(filter?: {
+    collectionId?: string;
+    tag?: string;
+    readingStatus?: import('./types').LibraryReadingStatus;
+    q?: string;
+  }): Promise<LibrarySnapshot> {
     const params = new URLSearchParams();
     if (filter?.collectionId) params.set('collectionId', filter.collectionId);
     if (filter?.tag) params.set('tag', filter.tag);
+    if (filter?.readingStatus) params.set('readingStatus', filter.readingStatus);
     if (filter?.q) params.set('q', filter.q);
     const qs = params.toString();
     return this.request(`/api/library/documents${qs ? `?${qs}` : ''}`);
@@ -622,11 +756,62 @@ export class CouncilClient {
 
   updateLibraryDocument(
     docId: string,
-    patch: { title?: string; tags?: string[]; collectionIds?: string[] },
-  ): Promise<{ document: LibraryDocument }> {
+    patch: LibraryDocumentMetadataPatch,
+  ): Promise<{
+    document: LibraryDocument;
+    readingStatusCounts?: LibraryReadingStatusCounts;
+    syncedSessions?: number;
+  }> {
     return this.request(`/api/library/documents/${encodeURIComponent(docId)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
+    });
+  }
+
+  batchUpdateLibraryDocuments(payload: {
+    ids: string[];
+    readingStatus?: import('./types').LibraryReadingStatus;
+    addTags?: string[];
+    removeTags?: string[];
+  }): Promise<{
+    ok: true;
+    documents: LibraryDocument[];
+    updatedCount: number;
+    readingStatusCounts?: LibraryReadingStatusCounts;
+    tags?: string[];
+  }> {
+    return this.request('/api/library/documents/batch-update', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  scanLibraryDuplicates(opts?: { refresh?: boolean; signal?: AbortSignal }): Promise<LibraryDuplicateScanResponse> {
+    const qs = opts?.refresh ? '?refresh=1' : '';
+    return this.request(`/api/library/duplicates${qs}`, { signal: opts?.signal });
+  }
+
+  mergeLibraryDuplicates(payload: {
+    primaryId: string;
+    duplicateIds: string[];
+    resolved?: {
+      title?: string;
+      authors?: string[];
+      year?: number | null;
+      venue?: string | null;
+      doi?: string | null;
+      arxivId?: string | null;
+      pmid?: string | null;
+      sourceUrl?: string | null;
+      executiveSummary?: string;
+      readingStatus?: import('./types').LibraryReadingStatus;
+      tags?: string[];
+      collectionIds?: string[];
+    };
+  }): Promise<LibraryMergeResponse> {
+    return this.request('/api/library/duplicates/merge', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   }
 
@@ -4228,6 +4413,343 @@ export class CouncilClient {
     const contentType = res.headers.get('Content-Type') ?? 'application/octet-stream';
     const blob = await res.blob();
     return { blob, filename, contentType };
+  }
+
+  async linkLibraryDocToEvidence(
+    councilId: string,
+    payload: { docId: string; pageNumber?: number; excerpt?: string },
+    signal?: AbortSignal,
+  ): Promise<{ session: CouncilSession; evidence: EvidenceRecord; created: boolean }> {
+    const res = await fetch(`/api/councils/${encodeURIComponent(councilId)}/evidence/from-library`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Failed to cite Library paper (${res.status})`);
+    }
+    return (await res.json()) as { session: CouncilSession; evidence: EvidenceRecord; created: boolean };
+  }
+
+  async previewImportedManuscript(
+    file: File,
+    signal?: AbortSignal,
+  ): Promise<{ preview: ManuscriptImportPreviewPayload }> {
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await fetch('/api/councils/import-manuscript/preview', {
+      method: 'POST',
+      body: formData,
+      signal,
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Failed to parse manuscript (${res.status})`);
+    }
+    return (await res.json()) as { preview: ManuscriptImportPreviewPayload };
+  }
+
+  async commitImportedManuscript(
+    payload: {
+      title: string;
+      markdown: string;
+      mode: 'new' | 'replace';
+      councilId?: string;
+      matchedLibraryDocIds?: string[];
+    },
+    signal?: AbortSignal,
+  ): Promise<{ session: CouncilSession; linkedEvidenceCount: number }> {
+    const res = await fetch('/api/councils/import-manuscript/commit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Failed to import manuscript (${res.status})`);
+    }
+    return (await res.json()) as { session: CouncilSession; linkedEvidenceCount: number };
+  }
+
+  async previewWholeThesisExport(
+    payload: {
+      projectId?: string;
+      chapters?: Array<{ chapterId?: string; sessionId: string; title?: string }>;
+      frontmatter: import('./types').ThesisFrontmatter;
+      format: import('./types').ThesisExportFormat;
+      cslStyle: import('./types').CslStyleId;
+      includeTitlePage: boolean;
+      includeTableOfContents: boolean;
+      numberChapters: boolean;
+      numberSections: boolean;
+      includeBibliography: boolean;
+      pageBreakBetweenChapters: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; summary: import('./types').ThesisPreflightSummary }> {
+    const res = await fetch('/api/projects/thesis-export/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Thesis preflight failed (${res.status})`);
+    }
+    return (await res.json()) as { ok: true; summary: import('./types').ThesisPreflightSummary };
+  }
+
+  async exportWholeThesis(
+    payload: {
+      projectId?: string;
+      chapters?: Array<{ chapterId?: string; sessionId: string; title?: string }>;
+      frontmatter: import('./types').ThesisFrontmatter;
+      format: import('./types').ThesisExportFormat;
+      cslStyle: import('./types').CslStyleId;
+      includeTitlePage: boolean;
+      includeTableOfContents: boolean;
+      numberChapters: boolean;
+      numberSections: boolean;
+      includeBibliography: boolean;
+      pageBreakBetweenChapters: boolean;
+      saveFrontmatter?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ blob: Blob; filename: string; contentType: string }> {
+    const res = await fetch('/api/projects/thesis-export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Whole-thesis export failed (${res.status})`);
+    }
+    const disposition = res.headers.get('Content-Disposition') ?? '';
+    const match = disposition.match(/filename="?([^";]+)"?/i);
+    const filename = match?.[1] || `thesis-${payload.cslStyle}.${payload.format}`;
+    const contentType = res.headers.get('Content-Type') ?? 'application/octet-stream';
+    const blob = await res.blob();
+    return { blob, filename, contentType };
+  }
+
+  // ── Phase 4: Custom CSL Styles ────────────────────────────────────────────
+
+  async listCustomCslStyles(
+    signal?: AbortSignal,
+  ): Promise<{ styles: import('./cslCustomRules').CustomCslStyleRecord[] }> {
+    const res = await fetch('/api/csl-styles', { signal });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Failed to load custom citation styles (${res.status})`);
+    }
+    return (await res.json()) as {
+      styles: import('./cslCustomRules').CustomCslStyleRecord[];
+    };
+  }
+
+  async uploadCustomCslStyle(
+    payload: { xml: string; filename?: string },
+    signal?: AbortSignal,
+  ): Promise<{
+    style: import('./cslCustomRules').CustomCslStyleRecord;
+    preview: { inline: string; bibliography: string };
+    warnings: string[];
+  }> {
+    const res = await fetch('/api/csl-styles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Failed to import CSL style (${res.status})`);
+    }
+    return (await res.json()) as {
+      style: import('./cslCustomRules').CustomCslStyleRecord;
+      preview: { inline: string; bibliography: string };
+      warnings: string[];
+    };
+  }
+
+  async deleteCustomCslStyle(styleId: string): Promise<{ ok: true; deleted: boolean }> {
+    const res = await fetch(`/api/csl-styles/${encodeURIComponent(styleId)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Failed to delete CSL style (${res.status})`);
+    }
+    return (await res.json()) as { ok: true; deleted: boolean };
+  }
+
+  // ── Phase 4: Cross-Chapter Find & Replace ─────────────────────────────────
+
+  async findAcrossProject(
+    projectId: string,
+    payload: {
+      query: string;
+      caseSensitive?: boolean;
+      wholeWord?: boolean;
+      useRegex?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<{
+    ok: true;
+    totalMatches: number;
+    chapters: Array<{
+      chapterId: string;
+      sessionId: string;
+      title: string;
+      orderIndex: number;
+      matchCount: number;
+      matches: Array<{
+        index: number;
+        length: number;
+        lineNumber: number;
+        matchedText: string;
+        previewBefore: string;
+        previewAfter: string;
+      }>;
+    }>;
+  }> {
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/find`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Cross-chapter search failed (${res.status})`);
+    }
+    return (await res.json()) as {
+      ok: true;
+      totalMatches: number;
+      chapters: Array<{
+        chapterId: string;
+        sessionId: string;
+        title: string;
+        orderIndex: number;
+        matchCount: number;
+        matches: Array<{
+          index: number;
+          length: number;
+          lineNumber: number;
+          matchedText: string;
+          previewBefore: string;
+          previewAfter: string;
+        }>;
+      }>;
+    };
+  }
+
+  async replaceAcrossProject(
+    projectId: string,
+    payload: {
+      query: string;
+      replacement: string;
+      caseSensitive?: boolean;
+      wholeWord?: boolean;
+      useRegex?: boolean;
+      sessionIds?: string[];
+    },
+    signal?: AbortSignal,
+  ): Promise<{
+    ok: true;
+    totalReplacements: number;
+    affectedChapters: number;
+    undoSnapshots: Array<{
+      chapterId: string;
+      sessionId: string;
+      title: string;
+      previousMarkdown: string;
+      replacementCount: number;
+    }>;
+  }> {
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/replace`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Cross-chapter replace failed (${res.status})`);
+    }
+    return (await res.json()) as {
+      ok: true;
+      totalReplacements: number;
+      affectedChapters: number;
+      undoSnapshots: Array<{
+        chapterId: string;
+        sessionId: string;
+        title: string;
+        previousMarkdown: string;
+        replacementCount: number;
+      }>;
+    };
+  }
+
+  async undoProjectReplace(
+    projectId: string,
+    snapshots: Array<{ sessionId: string; previousMarkdown: string }>,
+  ): Promise<{ ok: true; restoredCount: number }> {
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/replace/undo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ snapshots }),
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Failed to undo cross-chapter replace (${res.status})`);
+    }
+    return (await res.json()) as { ok: true; restoredCount: number };
+  }
+
+  // ── Phase 4: Per-Chapter Writing Goals ────────────────────────────────────
+
+  async getSessionWritingGoal(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<{ sessionId: string; targetWords: number; updatedAt: string | null }> {
+    const res = await fetch(`/api/projects/goals/${encodeURIComponent(sessionId)}`, { signal });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Failed to load writing goal (${res.status})`);
+    }
+    return (await res.json()) as {
+      sessionId: string;
+      targetWords: number;
+      updatedAt: string | null;
+    };
+  }
+
+  async setSessionWritingGoal(
+    sessionId: string,
+    targetWords: number,
+  ): Promise<{ ok: true; sessionId: string; targetWords: number; updatedAt: string }> {
+    const res = await fetch(`/api/projects/goals/${encodeURIComponent(sessionId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetWords }),
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Failed to save writing goal (${res.status})`);
+    }
+    return (await res.json()) as {
+      ok: true;
+      sessionId: string;
+      targetWords: number;
+      updatedAt: string;
+    };
   }
 }
 

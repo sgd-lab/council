@@ -38,7 +38,7 @@ import {
 import { useAbortableQuery } from '../../hooks/useAbortableQuery';
 import { FileDiffIcon } from '../icons';
 import type { StudioFeatureComponentProps } from '../studio/featurePanelRegistry';
-import { Button, Input, Spinner } from '../ui';
+import { Button, Input, OptionSelect, Spinner } from '../ui';
 import { useVirtualRows } from './useVirtualRows';
 
 type SortColumn =
@@ -504,22 +504,26 @@ export default function DisagreementPanel({
             </label>
           )}
           {savedAnalyses.length > 1 && (
-            <select
+            <OptionSelect
               id="disagreement-history-select"
+              ariaLabel="Saved disagreement analyses"
               value={selectedHistoryId ?? ''}
-              onChange={(e) => {
-                const found = savedAnalyses.find((item) => item.id === e.target.value);
+              onChange={(nextId) => {
+                const found = savedAnalyses.find((item) => item.id === nextId);
                 if (found) handleSelectHistory(found);
               }}
-              className="h-7 max-w-[190px] rounded-md border border-hairline bg-surface px-2 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-accent"
-            >
-              {savedAnalyses.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.analysis.claimText.slice(0, 44)}
-                  {item.analysis.claimText.length > 44 ? '…' : ''}
-                </option>
-              ))}
-            </select>
+              options={savedAnalyses.map((item) => ({
+                value: item.id,
+                label:
+                  item.analysis.claimText.length > 44
+                    ? `${item.analysis.claimText.slice(0, 44)}…`
+                    : item.analysis.claimText,
+              }))}
+              align="right"
+              size="xs"
+              minMenuWidth="w-[280px]"
+              className="max-w-[190px] bg-surface"
+            />
           )}
 
           {activeAnalysis && (
@@ -1179,24 +1183,25 @@ export default function DisagreementPanel({
                                 <label className="sr-only" htmlFor={`edit-dir-${row.docId}`}>
                                   Direction
                                 </label>
-                                <select
+                                <OptionSelect<StudyDirection>
                                   id={`edit-dir-${row.docId}`}
-                                  data-testid={`edit-direction-${row.docId}`}
+                                  testId={`edit-direction-${row.docId}`}
+                                  ariaLabel="Direction"
                                   value={editingRow.direction}
-                                  onChange={(e) =>
+                                  onChange={(nextDir) =>
                                     setEditingRow({
                                       ...editingRow,
-                                      direction: e.target.value as StudyDirection,
+                                      direction: nextDir,
                                     })
                                   }
-                                  className="h-7 rounded border border-hairline bg-surface px-1.5 text-xs text-ink"
-                                >
-                                  {STUDY_DIRECTIONS.map((d) => (
-                                    <option key={d} value={d}>
-                                      {STUDY_DIRECTION_META[d].label}
-                                    </option>
-                                  ))}
-                                </select>
+                                  options={STUDY_DIRECTIONS.map((d) => ({
+                                    value: d,
+                                    label: STUDY_DIRECTION_META[d].label,
+                                  }))}
+                                  size="xs"
+                                  minMenuWidth="w-[180px]"
+                                  className="bg-surface"
+                                />
                               </td>
                               <td className="py-1.5 px-1.5">
                                 <input

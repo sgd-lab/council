@@ -62,6 +62,17 @@ export interface ThemeDerivedTokens {
   readonly shadowSm: string;
   readonly shadowMd: string;
   readonly shadowLg: string;
+  readonly atmosphereA: string;
+  readonly atmosphereB: string;
+  readonly atmosphereC: string;
+  readonly cursorGlow: string;
+  readonly grainOpacity: string;
+  readonly halftoneDot: string;
+  readonly glassBg: string;
+  readonly glassStrongBg: string;
+  readonly glassBorder: string;
+  readonly glassSpecular: string;
+  readonly scrimBg: string;
 }
 
 export interface ThemeDefinition {
@@ -397,6 +408,17 @@ export function deriveThemeTokens(theme: ThemeDefinition): ThemeDerivedTokens {
       shadowSm: 'rgba(0, 0, 0, 0.25)',
       shadowMd: 'rgba(0, 0, 0, 0.42)',
       shadowLg: 'rgba(0, 0, 0, 0.65)',
+      atmosphereA: 'color-mix(in oklab, var(--c-accent) 16%, transparent)',
+      atmosphereB: 'rgba(52, 211, 153, 0.075)',
+      atmosphereC: 'rgba(148, 163, 184, 0.08)',
+      cursorGlow: 'color-mix(in oklab, var(--c-accent) 18%, transparent)',
+      grainOpacity: '0.036',
+      halftoneDot: 'rgba(245, 245, 245, 0.085)',
+      glassBg: 'rgba(17, 17, 20, 0.74)',
+      glassStrongBg: 'rgba(22, 22, 26, 0.88)',
+      glassBorder: 'rgba(255, 255, 255, 0.11)',
+      glassSpecular: 'rgba(255, 255, 255, 0.13)',
+      scrimBg: 'rgba(0, 0, 0, 0.72)',
     };
   }
 
@@ -424,6 +446,17 @@ export function deriveThemeTokens(theme: ThemeDefinition): ThemeDerivedTokens {
       shadowSm: 'rgba(30, 25, 21, 0.04)',
       shadowMd: 'rgba(30, 25, 21, 0.08)',
       shadowLg: 'rgba(30, 25, 21, 0.16)',
+      atmosphereA: 'rgba(154, 74, 8, 0.085)',
+      atmosphereB: 'color-mix(in oklab, var(--c-accent) 7%, transparent)',
+      atmosphereC: 'rgba(122, 102, 74, 0.09)',
+      cursorGlow: 'rgba(154, 74, 8, 0.09)',
+      grainOpacity: '0.042',
+      halftoneDot: 'rgba(31, 27, 22, 0.09)',
+      glassBg: 'rgba(250, 247, 240, 0.80)',
+      glassStrongBg: 'rgba(253, 251, 247, 0.90)',
+      glassBorder: 'rgba(31, 27, 22, 0.11)',
+      glassSpecular: 'rgba(255, 252, 244, 0.78)',
+      scrimBg: 'rgba(28, 23, 18, 0.46)',
     };
   }
 
@@ -450,6 +483,17 @@ export function deriveThemeTokens(theme: ThemeDefinition): ThemeDerivedTokens {
     shadowSm: 'rgba(24, 24, 27, 0.04)',
     shadowMd: 'rgba(24, 24, 27, 0.07)',
     shadowLg: 'rgba(24, 24, 27, 0.14)',
+    atmosphereA: 'color-mix(in oklab, var(--c-accent) 8.5%, transparent)',
+    atmosphereB: 'rgba(4, 120, 87, 0.055)',
+    atmosphereC: 'rgba(113, 113, 122, 0.065)',
+    cursorGlow: 'color-mix(in oklab, var(--c-accent) 10%, transparent)',
+    grainOpacity: '0.032',
+    halftoneDot: 'rgba(24, 24, 27, 0.075)',
+    glassBg: 'rgba(255, 255, 255, 0.76)',
+    glassStrongBg: 'rgba(255, 255, 255, 0.88)',
+    glassBorder: 'rgba(24, 24, 27, 0.09)',
+    glassSpecular: 'rgba(255, 255, 255, 0.85)',
+    scrimBg: 'rgba(18, 20, 24, 0.42)',
   };
 }
 
@@ -530,6 +574,19 @@ export function buildThemeCssVariables(theme: ThemeDefinition): Record<string, s
     '--shadow-paper': `0 1px 2px ${derived.shadowSm}, 0 10px 26px -14px ${derived.shadowMd}`,
     '--shadow-elevated': `0 2px 6px ${derived.shadowSm}, 0 14px 32px -12px ${derived.shadowMd}`,
     '--shadow-popover': `0 4px 14px -2px ${derived.shadowMd}, 0 20px 44px -12px ${derived.shadowLg}`,
+
+    // Atmospheric surfaces, grain, glass & cursor light tokens
+    '--c-atmosphere-a': derived.atmosphereA,
+    '--c-atmosphere-b': derived.atmosphereB,
+    '--c-atmosphere-c': derived.atmosphereC,
+    '--c-cursor-glow': derived.cursorGlow,
+    '--c-grain-opacity': derived.grainOpacity,
+    '--c-halftone-dot': derived.halftoneDot,
+    '--c-glass-bg': derived.glassBg,
+    '--c-glass-strong-bg': derived.glassStrongBg,
+    '--c-glass-border': derived.glassBorder,
+    '--c-glass-specular': derived.glassSpecular,
+    '--c-scrim-bg': derived.scrimBg,
   };
 }
 

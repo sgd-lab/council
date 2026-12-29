@@ -52,8 +52,8 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
   try {
     db.exec('PRAGMA foreign_keys = ON;');
     const result = runMigrations(db, PROJECTS_DB_MIGRATIONS);
-    assert.deepEqual(result.applied, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
-    assert.equal(result.toVersion, 12);
+    assert.deepEqual(result.applied, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+    assert.equal(result.toVersion, 13);
 
     const tables = (
       db
@@ -78,6 +78,8 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
     assert.ok(tables.includes('roundtrip_items'));
     assert.ok(tables.includes('writing_record_events'));
     assert.ok(tables.includes('meta_analysis_studies'));
+    assert.ok(tables.includes('custom_csl_styles'));
+    assert.ok(tables.includes('session_writing_goals'));
 
     const indexes = (
       db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{
@@ -178,7 +180,7 @@ test('PROJECTS_DB_MIGRATIONS creates tables, composite indexes, CHECK constraint
 
     // Rollback cleanly to version 0
     const rolledBack = rollbackMigrations(db, PROJECTS_DB_MIGRATIONS, 0);
-    assert.deepEqual(rolledBack.rolledBack, [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+    assert.deepEqual(rolledBack.rolledBack, [13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
     assert.equal(rolledBack.toVersion, 0);
     const tablesAfter = (
       db

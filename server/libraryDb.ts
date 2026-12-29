@@ -19,8 +19,21 @@ import type {
   LibraryCollection,
   LibraryDocumentKind,
   LibraryDocumentMetadata,
+  LibraryReadingStatus,
   PdfBbox,
 } from '../src/council/types';
+import {
+  normalizeDoiInput,
+  normalizeReadingStatus,
+  pickHighestReadingStatus,
+} from '../src/council/libraryReadingStatus';
+import {
+  buildMergedDocumentPreview,
+  clearLibraryDuplicateCache,
+  detectLibraryDuplicateClusters,
+  type DuplicateCandidateDoc,
+  type DuplicateScanResult,
+} from './engine/libraryDeduplicator';
 import {
   buildHighlightedSnippet,
   tokenizeForBm25,
@@ -179,6 +192,7 @@ export interface UpsertLibraryDocumentInput {
   keyPoints?: string[];
   entities?: string[];
   tags?: string[];
+  readingStatus?: LibraryReadingStatus;
   ocrEngine?: string;
   embeddingModel?: string;
   status?: VaultProcessingStatus;
@@ -198,6 +212,7 @@ export interface ListLibraryDocumentsFilter {
   q?: string;
   councilId?: string;
   kind?: string;
+  readingStatus?: LibraryReadingStatus;
 }
 
 const DEFAULT_DB_PATH = path.resolve(process.cwd(), '.council-workspaces', 'library.db');
@@ -563,6 +578,7 @@ function storeVectorBucketWithCap(key: string, bucket: VectorDimBucket): void {
 export function invalidateVectorCache(): void {
   vectorCacheByKey.clear();
   vectorCacheDbPath = null;
+  clearLibraryDuplicateCache();
 }
 
 export function getVectorCacheStats(): {
@@ -1551,6 +1567,28 @@ export const LIBRARY_DB_MIGRATIONS: SchemaMigration[] = [
       }
     },
   },
+  {
+    version: 4,
+    name: 'library_reading_status_v4',
+    up(db) {
+      const cols = db.prepare('PRAGMA table_info(documents)').all() as Array<{ name: string }>;
+      const colNames = new Set(cols.map((c) => c.name));
+      if (!colNames.has('reading_status')) {
+        db.exec("ALTER TABLE documents ADD COLUMN reading_status TEXT NOT NULL DEFAULT 'to_read';");
+      }
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_documents_reading_status ON documents(reading_status);
+      `);
+    },
+    down(db) {
+      db.exec('DROP INDEX IF EXISTS idx_documents_reading_status;');
+      const cols = db.prepare('PRAGMA table_info(documents)').all() as Array<{ name: string }>;
+      const colNames = new Set(cols.map((c) => c.name));
+      if (colNames.has('reading_status')) {
+        db.exec('ALTER TABLE documents DROP COLUMN reading_status;');
+      }
+    },
+  },
 ];
 
 export function runLibraryTransaction<T>(fn: (db: DatabaseSync) => T): T {
@@ -1810,6 +1848,7 @@ interface DocumentRow {
   key_points_json: string;
   entities_json: string;
   tags_json: string;
+  reading_status?: string | null;
   ocr_engine: string;
   embedding_model: string;
   status: string;
@@ -1884,6 +1923,7 @@ function hydrateDocumentRows(
         keyPoints: safeJsonParse<string[]>(row.key_points_json, []),
         entities: safeJsonParse<string[]>(row.entities_json, []),
         tags: safeJsonParse<string[]>(row.tags_json, []),
+        readingStatus: normalizeReadingStatus(row.reading_status),
         collectionIds: collRows.map((r) => r.collection_id),
         linkedCouncilIds,
         ocrEngine: row.ocr_engine || 'local-parser',
@@ -2007,6 +2047,7 @@ function hydrateDocumentRows(
       keyPoints: safeJsonParse<string[]>(row.key_points_json, []),
       entities: safeJsonParse<string[]>(row.entities_json, []),
       tags: safeJsonParse<string[]>(row.tags_json, []),
+      readingStatus: normalizeReadingStatus(row.reading_status),
       collectionIds: collMap.get(row.id) ?? [],
       linkedCouncilIds,
       ocrEngine: row.ocr_engine || 'local-parser',
@@ -2073,6 +2114,7 @@ export function upsertLibraryDocument(input: UpsertLibraryDocumentInput): Librar
       ? chunks.find((c) => c.embeddingModel)?.embeddingModel || 'vector-embedded'
       : 'bm25-lexical');
   const tags = normalizeTags(input.tags);
+  const readingStatus = normalizeReadingStatus(input.readingStatus);
   const authors = (input.authors ?? []).map((a) => String(a).trim()).filter(Boolean);
   const keyPoints = (input.keyPoints ?? []).map((k) => String(k).trim()).filter(Boolean);
   const entities = (input.entities ?? []).map((e) => String(e).trim()).filter(Boolean);
@@ -2086,11 +2128,11 @@ export function upsertLibraryDocument(input: UpsertLibraryDocumentInput): Librar
       `INSERT INTO documents (
         id, sha256, filename, file_path, title, authors_json, year, venue, doi, arxiv_id, pmid, source_url,
         kind, mime_type, size_bytes, page_count, word_count, executive_summary, key_points_json,
-        entities_json, tags_json, ocr_engine, embedding_model, status, error_message, created_at, updated_at
+        entities_json, tags_json, reading_status, ocr_engine, embedding_model, status, error_message, created_at, updated_at
       ) VALUES (
         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
       ON CONFLICT(id) DO UPDATE SET
         sha256 = excluded.sha256,
@@ -2113,6 +2155,7 @@ export function upsertLibraryDocument(input: UpsertLibraryDocumentInput): Librar
         key_points_json = excluded.key_points_json,
         entities_json = excluded.entities_json,
         tags_json = excluded.tags_json,
+        reading_status = CASE WHEN documents.reading_status != 'to_read' THEN documents.reading_status ELSE excluded.reading_status END,
         ocr_engine = excluded.ocr_engine,
         embedding_model = excluded.embedding_model,
         status = excluded.status,
@@ -2140,6 +2183,7 @@ export function upsertLibraryDocument(input: UpsertLibraryDocumentInput): Librar
       JSON.stringify(keyPoints),
       JSON.stringify(entities),
       JSON.stringify(tags),
+      readingStatus,
       input.ocrEngine ?? 'local-parser',
       embeddingModel,
       input.status ?? 'ready',
@@ -2314,6 +2358,7 @@ function buildDocumentsWhereClause(filter: {
   collectionId?: string;
   kind?: string;
   tag?: string;
+  readingStatus?: LibraryReadingStatus;
   search?: string;
   q?: string;
 }): { whereSql: string; params: Array<string | number> } {
@@ -2334,6 +2379,10 @@ function buildDocumentsWhereClause(filter: {
     where.push('LOWER(d.kind) = ?');
     params.push(filter.kind.trim().toLowerCase());
   }
+  if (filter.readingStatus) {
+    where.push('d.reading_status = ?');
+    params.push(normalizeReadingStatus(filter.readingStatus));
+  }
   if (filter.tag && filter.tag.trim()) {
     where.push('EXISTS (SELECT 1 FROM json_each(d.tags_json) WHERE LOWER(value) = ?)');
     params.push(filter.tag.trim().toLowerCase());
@@ -2342,9 +2391,9 @@ function buildDocumentsWhereClause(filter: {
   if (searchRaw) {
     const q = `%${searchRaw.toLowerCase()}%`;
     where.push(
-      '(LOWER(d.title) LIKE ? OR LOWER(d.filename) LIKE ? OR LOWER(COALESCE(d.doi, \'\')) LIKE ? OR LOWER(d.authors_json) LIKE ? OR LOWER(d.tags_json) LIKE ?)',
+      "(LOWER(d.title) LIKE ? OR LOWER(d.filename) LIKE ? OR LOWER(COALESCE(d.doi, '')) LIKE ? OR LOWER(COALESCE(d.venue, '')) LIKE ? OR LOWER(d.authors_json) LIKE ? OR LOWER(d.tags_json) LIKE ?)",
     );
-    params.push(q, q, q, q, q);
+    params.push(q, q, q, q, q, q);
   }
 
   return {
@@ -2357,6 +2406,7 @@ export interface ListLibraryDocumentsPageParams {
   limit?: number;
   offset?: number;
   tag?: string;
+  readingStatus?: LibraryReadingStatus;
   search?: string;
   q?: string;
   collectionId?: string;
@@ -2592,40 +2642,117 @@ export function getLibraryDocumentFile(
   };
 }
 
+export interface UpdateLibraryDocumentPatch {
+  title?: string;
+  tags?: string[];
+  readingStatus?: LibraryReadingStatus;
+  collectionIds?: string[];
+  authors?: string[];
+  year?: number | null;
+  venue?: string | null;
+  doi?: string | null;
+  arxivId?: string | null;
+  pmid?: string | null;
+  sourceUrl?: string | null;
+  executiveSummary?: string | null;
+}
+
+export function getLibraryReadingStatusCounts(): Record<LibraryReadingStatus, number> {
+  const db = getLibraryDb();
+  const counts: Record<LibraryReadingStatus, number> = {
+    to_read: 0,
+    reading: 0,
+    read: 0,
+    key_paper: 0,
+  };
+  const rows = prepareCached(
+    db,
+    'SELECT reading_status, COUNT(*) AS cnt FROM documents GROUP BY reading_status',
+  ).all() as Array<{ reading_status: string | null; cnt: number }>;
+  for (const r of rows) {
+    const key = normalizeReadingStatus(r.reading_status);
+    counts[key] += Number(r.cnt) || 0;
+  }
+  return counts;
+}
+
 export function updateLibraryDocumentMetadata(
   docId: string,
-  patch: {
-    title?: string;
-    tags?: string[];
-    collectionIds?: string[];
-    authors?: string[];
-    year?: number | null;
-    venue?: string | null;
-    doi?: string | null;
-  },
+  patch: UpdateLibraryDocumentPatch,
 ): LibraryDocumentFull | null {
   const db = getLibraryDb();
   const existing = db.prepare('SELECT * FROM documents WHERE id = ?').get(docId) as DocumentRow | undefined;
   if (!existing) return null;
 
   const now = new Date().toISOString();
-  const nextTitle = patch.title !== undefined && patch.title.trim() ? patch.title.trim() : existing.title;
+  const nextTitle = patch.title !== undefined && patch.title.trim() ? patch.title.trim().slice(0, 320) : existing.title;
   const nextTagsJson =
     patch.tags !== undefined ? JSON.stringify(normalizeTags(patch.tags)) : existing.tags_json;
+  const nextReadingStatus =
+    patch.readingStatus !== undefined
+      ? normalizeReadingStatus(patch.readingStatus)
+      : normalizeReadingStatus(existing.reading_status);
   const nextAuthorsJson =
     patch.authors !== undefined
-      ? JSON.stringify(patch.authors.map((a) => String(a).trim()).filter(Boolean))
+      ? JSON.stringify(patch.authors.map((a) => String(a).trim()).filter(Boolean).slice(0, 40))
       : existing.authors_json;
   const nextYear = patch.year !== undefined ? patch.year : existing.year;
-  const nextVenue = patch.venue !== undefined ? patch.venue : existing.venue;
-  const nextDoi = patch.doi !== undefined ? patch.doi : existing.doi;
+  const nextVenue =
+    patch.venue !== undefined
+      ? patch.venue === null
+        ? null
+        : patch.venue.trim() || null
+      : existing.venue;
+  const nextDoi =
+    patch.doi !== undefined
+      ? patch.doi === null
+        ? null
+        : normalizeDoiInput(patch.doi) || null
+      : existing.doi;
+  const nextArxivId =
+    patch.arxivId !== undefined
+      ? patch.arxivId === null
+        ? null
+        : patch.arxivId.trim() || null
+      : existing.arxiv_id;
+  const nextPmid =
+    patch.pmid !== undefined
+      ? patch.pmid === null
+        ? null
+        : patch.pmid.trim() || null
+      : existing.pmid;
+  const nextSourceUrl =
+    patch.sourceUrl !== undefined
+      ? patch.sourceUrl === null
+        ? null
+        : patch.sourceUrl.trim() || null
+      : existing.source_url;
+  const nextExecutiveSummary =
+    patch.executiveSummary !== undefined
+      ? (patch.executiveSummary ?? '').trim()
+      : existing.executive_summary;
 
   runInTransaction(db, () => {
     db.prepare(
       `UPDATE documents
-       SET title = ?, tags_json = ?, authors_json = ?, year = ?, venue = ?, doi = ?, updated_at = ?
+       SET title = ?, tags_json = ?, reading_status = ?, authors_json = ?, year = ?, venue = ?,
+           doi = ?, arxiv_id = ?, pmid = ?, source_url = ?, executive_summary = ?, updated_at = ?
        WHERE id = ?`,
-    ).run(nextTitle, nextTagsJson, nextAuthorsJson, nextYear, nextVenue, nextDoi, now, docId);
+    ).run(
+      nextTitle,
+      nextTagsJson,
+      nextReadingStatus,
+      nextAuthorsJson,
+      nextYear,
+      nextVenue,
+      nextDoi,
+      nextArxivId,
+      nextPmid,
+      nextSourceUrl,
+      nextExecutiveSummary,
+      now,
+      docId,
+    );
 
     if (nextTitle !== existing.title) {
       const existingChunks = prepareCached(
@@ -2661,8 +2788,407 @@ export function updateLibraryDocumentMetadata(
     }
   });
 
+  clearLibraryDuplicateCache();
   const updatedRow = db.prepare('SELECT * FROM documents WHERE id = ?').get(docId) as DocumentRow | undefined;
   return updatedRow ? hydrateDocumentRows(db, [updatedRow])[0] : null;
+}
+
+export function batchUpdateLibraryDocuments(
+  docIds: readonly string[],
+  patch: {
+    readingStatus?: LibraryReadingStatus;
+    addTags?: string[];
+    removeTags?: string[];
+  },
+): LibraryDocumentFull[] {
+  const uniqueIds = Array.from(new Set(docIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return [];
+  const db = getLibraryDb();
+  const now = new Date().toISOString();
+  const addClean = normalizeTags(patch.addTags);
+  const removeSet = new Set(normalizeTags(patch.removeTags));
+  const nextStatus = patch.readingStatus ? normalizeReadingStatus(patch.readingStatus) : null;
+
+  const updatedIds: string[] = [];
+  runInTransaction(db, () => {
+    const selectStmt = prepareCached(db, 'SELECT id, tags_json, reading_status FROM documents WHERE id = ?');
+    const updateStmt = prepareCached(
+      db,
+      'UPDATE documents SET tags_json = ?, reading_status = ?, updated_at = ? WHERE id = ?',
+    );
+    for (const id of uniqueIds) {
+      const row = selectStmt.get(id) as { id: string; tags_json: string; reading_status: string | null } | undefined;
+      if (!row) continue;
+      const currentTags = safeJsonParse<string[]>(row.tags_json, []);
+      let nextTags = currentTags;
+      if (addClean.length > 0 || removeSet.size > 0) {
+        const merged = new Set(normalizeTags(currentTags));
+        for (const t of addClean) merged.add(t);
+        for (const t of removeSet) merged.delete(t);
+        nextTags = Array.from(merged);
+      }
+      const statusToStore = nextStatus ?? normalizeReadingStatus(row.reading_status);
+      updateStmt.run(JSON.stringify(nextTags), statusToStore, now, id);
+      updatedIds.push(id);
+    }
+  });
+
+  if (updatedIds.length === 0) return [];
+  clearLibraryDuplicateCache();
+  const placeholders = updatedIds.map(() => '?').join(',');
+  const rows = db
+    .prepare(`SELECT * FROM documents WHERE id IN (${placeholders})`)
+    .all(...updatedIds) as unknown as DocumentRow[];
+  return hydrateDocumentRows(db, rows);
+}
+
+export function getLibraryAnnotationCountsByDoc(): Map<string, number> {
+  const db = getLibraryDb();
+  const rows = prepareCached(
+    db,
+    'SELECT doc_id, COUNT(*) AS cnt FROM annotations GROUP BY doc_id',
+  ).all() as Array<{ doc_id: string; cnt: number }>;
+  const map = new Map<string, number>();
+  for (const r of rows) {
+    map.set(r.doc_id, Number(r.cnt) || 0);
+  }
+  return map;
+}
+
+export function scanLibraryDuplicates(opts?: { bypassCache?: boolean }): DuplicateScanResult {
+  const docs = listLibraryDocuments();
+  const annCounts = getLibraryAnnotationCountsByDoc();
+  const candidates: DuplicateCandidateDoc[] = docs.map((d) => ({
+    id: d.id,
+    sha256: d.sha256,
+    filename: d.filename,
+    title: d.title,
+    authors: d.authors ?? [],
+    year: d.year ?? null,
+    venue: d.venue ?? null,
+    doi: d.doi ?? null,
+    arxivId: d.arxivId ?? null,
+    pmid: d.pmid ?? null,
+    sourceUrl: d.sourceUrl ?? null,
+    executiveSummary: d.executiveSummary ?? '',
+    tags: d.tags ?? [],
+    readingStatus: normalizeReadingStatus(d.readingStatus),
+    collectionIds: d.collectionIds ?? [],
+    linkedCouncilIds: d.linkedCouncilIds ?? [],
+    hasFile: Boolean(d.hasFile),
+    pageCount: d.pageCount ?? 0,
+    wordCount: d.wordCount ?? 0,
+    chunkCount: d.chunkCount ?? 0,
+    annotationCount: annCounts.get(d.id) ?? 0,
+    createdAt: d.createdAt,
+    updatedAt: d.updatedAt,
+  }));
+  return detectLibraryDuplicateClusters(candidates, opts);
+}
+
+export interface MergeLibraryDocumentsInput {
+  primaryId: string;
+  duplicateIds: string[];
+  resolved?: {
+    title?: string;
+    authors?: string[];
+    year?: number | null;
+    venue?: string | null;
+    doi?: string | null;
+    arxivId?: string | null;
+    pmid?: string | null;
+    sourceUrl?: string | null;
+    executiveSummary?: string;
+    readingStatus?: LibraryReadingStatus;
+    tags?: string[];
+    collectionIds?: string[];
+  };
+}
+
+export interface MergeLibraryDocumentsResult {
+  document: LibraryDocumentFull;
+  removedIds: string[];
+  mergedCount: number;
+  transferredAnnotations: number;
+  adoptedContentFromId: string | null;
+}
+
+export function mergeLibraryDocuments(input: MergeLibraryDocumentsInput): MergeLibraryDocumentsResult {
+  const primaryId = input.primaryId.trim();
+  const duplicateIds = Array.from(
+    new Set(input.duplicateIds.map((id) => id.trim()).filter((id) => id && id !== primaryId)),
+  );
+  if (!primaryId || duplicateIds.length === 0) {
+    throw new Error('Select a primary paper and at least one duplicate paper to merge.');
+  }
+
+  const db = getLibraryDb();
+  const allIds = [primaryId, ...duplicateIds];
+  const placeholders = allIds.map(() => '?').join(',');
+  const rawRows = db
+    .prepare(`SELECT * FROM documents WHERE id IN (${placeholders})`)
+    .all(...allIds) as unknown as DocumentRow[];
+
+  const rowById = new Map(rawRows.map((r) => [r.id, r]));
+  const primaryRow = rowById.get(primaryId);
+  if (!primaryRow) {
+    throw new Error(`Primary library document "${primaryId}" not found.`);
+  }
+  const missingDup = duplicateIds.find((id) => !rowById.has(id));
+  if (missingDup) {
+    throw new Error(`Duplicate library document "${missingDup}" not found.`);
+  }
+
+  const hydratedAll = hydrateDocumentRows(db, rawRows);
+  const annCounts = getLibraryAnnotationCountsByDoc();
+  const candidates: DuplicateCandidateDoc[] = hydratedAll.map((d) => ({
+    id: d.id,
+    sha256: d.sha256,
+    filename: d.filename,
+    title: d.title,
+    authors: d.authors ?? [],
+    year: d.year ?? null,
+    venue: d.venue ?? null,
+    doi: d.doi ?? null,
+    arxivId: d.arxivId ?? null,
+    pmid: d.pmid ?? null,
+    sourceUrl: d.sourceUrl ?? null,
+    executiveSummary: d.executiveSummary ?? '',
+    tags: d.tags ?? [],
+    readingStatus: normalizeReadingStatus(d.readingStatus),
+    collectionIds: d.collectionIds ?? [],
+    linkedCouncilIds: d.linkedCouncilIds ?? [],
+    hasFile: Boolean(d.hasFile),
+    pageCount: d.pageCount ?? 0,
+    wordCount: d.wordCount ?? 0,
+    chunkCount: d.chunkCount ?? 0,
+    annotationCount: annCounts.get(d.id) ?? 0,
+    createdAt: d.createdAt,
+    updatedAt: d.updatedAt,
+  }));
+
+  const { suggestedMerged } = buildMergedDocumentPreview(candidates, primaryId);
+  const res = input.resolved ?? {};
+
+  const finalTitle = (res.title !== undefined && res.title.trim() ? res.title.trim() : suggestedMerged.title).slice(0, 320);
+  const finalAuthors =
+    res.authors !== undefined
+      ? res.authors.map((a) => a.trim()).filter(Boolean).slice(0, 40)
+      : suggestedMerged.authors;
+  const finalYear = res.year !== undefined ? res.year : suggestedMerged.year;
+  const finalVenue =
+    res.venue !== undefined ? (res.venue === null ? null : res.venue.trim() || null) : suggestedMerged.venue;
+  const finalDoi =
+    res.doi !== undefined
+      ? res.doi === null
+        ? null
+        : normalizeDoiInput(res.doi) || null
+      : suggestedMerged.doi;
+  const finalArxivId =
+    res.arxivId !== undefined ? (res.arxivId === null ? null : res.arxivId.trim() || null) : suggestedMerged.arxivId;
+  const finalPmid =
+    res.pmid !== undefined ? (res.pmid === null ? null : res.pmid.trim() || null) : suggestedMerged.pmid;
+  const finalSourceUrl =
+    res.sourceUrl !== undefined
+      ? res.sourceUrl === null
+        ? null
+        : res.sourceUrl.trim() || null
+      : suggestedMerged.sourceUrl;
+  const finalExecutiveSummary =
+    res.executiveSummary !== undefined ? res.executiveSummary.trim() : suggestedMerged.executiveSummary;
+  const finalReadingStatus =
+    res.readingStatus !== undefined
+      ? normalizeReadingStatus(res.readingStatus)
+      : pickHighestReadingStatus(candidates.map((c) => c.readingStatus));
+  const finalTags = normalizeTags(res.tags ?? suggestedMerged.tags);
+  const finalCollectionIds = Array.from(
+    new Set((res.collectionIds ?? suggestedMerged.collectionIds).filter(Boolean)),
+  );
+
+  // Determine whether a duplicate has a better binary file / extracted pages if the primary lacks them.
+  const primaryHasFile = Boolean(resolveLibraryFilePath(primaryRow.file_path));
+  let contentDonorRow: DocumentRow | null = null;
+  if (!primaryHasFile) {
+    const donorsWithFile = duplicateIds
+      .map((id) => rowById.get(id)!)
+      .filter((r) => Boolean(resolveLibraryFilePath(r.file_path)))
+      .sort((a, b) => (b.page_count - a.page_count) || (b.word_count - a.word_count));
+    if (donorsWithFile.length > 0) {
+      contentDonorRow = donorsWithFile[0]!;
+    }
+  }
+  if (!contentDonorRow && primaryRow.page_count === 0) {
+    const donorsWithPages = duplicateIds
+      .map((id) => rowById.get(id)!)
+      .filter((r) => r.page_count > 0)
+      .sort((a, b) => (b.page_count - a.page_count) || (b.word_count - a.word_count));
+    if (donorsWithPages.length > 0) {
+      contentDonorRow = donorsWithPages[0]!;
+    }
+  }
+
+  const candidateFilesToCheck = new Set<string>();
+  for (const dupId of duplicateIds) {
+    const fp = rowById.get(dupId)?.file_path;
+    if (fp) candidateFilesToCheck.add(fp);
+  }
+
+  const now = new Date().toISOString();
+  let transferredAnnotations = 0;
+  const stillReferencedFiles = new Set<string>();
+
+  runInTransaction(db, () => {
+    // 1. Update canonical primary document metadata (and adopt donor file/metrics if primary lacked content)
+    const nextFilePath = contentDonorRow?.file_path ?? primaryRow.file_path;
+    const nextFilename = contentDonorRow ? contentDonorRow.filename : primaryRow.filename;
+    const nextSha256 = contentDonorRow ? contentDonorRow.sha256 : primaryRow.sha256;
+    const nextKind = contentDonorRow ? contentDonorRow.kind : primaryRow.kind;
+    const nextMimeType = contentDonorRow ? contentDonorRow.mime_type : primaryRow.mime_type;
+    const nextSizeBytes = contentDonorRow ? contentDonorRow.size_bytes : primaryRow.size_bytes;
+    const nextPageCount = contentDonorRow ? contentDonorRow.page_count : primaryRow.page_count;
+    const nextWordCount = contentDonorRow ? contentDonorRow.word_count : primaryRow.word_count;
+
+    db.prepare(
+      `UPDATE documents
+       SET sha256 = ?, filename = ?, file_path = ?, title = ?, authors_json = ?, year = ?, venue = ?,
+           doi = ?, arxiv_id = ?, pmid = ?, source_url = ?, kind = ?, mime_type = ?, size_bytes = ?,
+           page_count = ?, word_count = ?, executive_summary = ?, tags_json = ?, reading_status = ?,
+           updated_at = ?
+       WHERE id = ?`,
+    ).run(
+      nextSha256,
+      nextFilename,
+      nextFilePath,
+      finalTitle,
+      JSON.stringify(finalAuthors),
+      finalYear,
+      finalVenue,
+      finalDoi,
+      finalArxivId,
+      finalPmid,
+      finalSourceUrl,
+      nextKind,
+      nextMimeType,
+      nextSizeBytes,
+      nextPageCount,
+      nextWordCount,
+      finalExecutiveSummary,
+      JSON.stringify(finalTags),
+      finalReadingStatus,
+      now,
+      primaryId,
+    );
+
+    // 2. If adopting content from a donor duplicate, move its pages, chunks, tables, and metrics cleanly
+    if (contentDonorRow) {
+      deleteFtsChunksForDocs(db, [primaryId, contentDonorRow.id]);
+      db.prepare('DELETE FROM document_pages WHERE doc_id = ?').run(primaryId);
+      db.prepare('DELETE FROM document_chunks WHERE doc_id = ?').run(primaryId);
+      db.prepare('DELETE FROM document_tables WHERE doc_id = ?').run(primaryId);
+      db.prepare('DELETE FROM document_metrics WHERE doc_id = ?').run(primaryId);
+
+      db.prepare('UPDATE document_pages SET doc_id = ? WHERE doc_id = ?').run(primaryId, contentDonorRow.id);
+      db.prepare('UPDATE document_chunks SET doc_id = ? WHERE doc_id = ?').run(primaryId, contentDonorRow.id);
+      db.prepare('UPDATE document_tables SET doc_id = ? WHERE doc_id = ?').run(primaryId, contentDonorRow.id);
+      db.prepare('UPDATE document_metrics SET doc_id = ? WHERE doc_id = ?').run(primaryId, contentDonorRow.id);
+    }
+
+    // 3. Transfer all annotations from duplicate docs to primaryId
+    const dupPlaceholders = duplicateIds.map(() => '?').join(',');
+    const annRes = db
+      .prepare(`UPDATE annotations SET doc_id = ?, updated_at = ? WHERE doc_id IN (${dupPlaceholders})`)
+      .run(primaryId, now, ...duplicateIds);
+    transferredAnnotations = Number(annRes.changes) || 0;
+
+    // 4. Union collections onto primaryId
+    db.prepare('DELETE FROM document_collections WHERE doc_id = ?').run(primaryId);
+    const checkColl = db.prepare('SELECT id FROM collections WHERE id = ?');
+    const insColl = db.prepare(
+      'INSERT OR IGNORE INTO document_collections (doc_id, collection_id, added_at) VALUES (?, ?, ?)',
+    );
+    for (const cid of finalCollectionIds) {
+      if (checkColl.get(cid)) {
+        insColl.run(primaryId, cid, now);
+      }
+    }
+
+    // 5. Union council links onto primaryId
+    const insCouncil = db.prepare(
+      'INSERT OR IGNORE INTO council_documents (council_id, doc_id, linked_at) VALUES (?, ?, ?)',
+    );
+    for (const cid of suggestedMerged.linkedCouncilIds) {
+      insCouncil.run(cid, primaryId, now);
+    }
+
+    // 6. Remap citation_graph_nodes.in_library_doc_id references
+    db.prepare(
+      `UPDATE citation_graph_nodes SET in_library_doc_id = ?, updated_at = ? WHERE in_library_doc_id IN (${dupPlaceholders})`,
+    ).run(primaryId, now, ...duplicateIds);
+
+    // 7. Delete duplicate documents (and their FTS entries)
+    deleteFtsChunksForDocs(db, duplicateIds);
+    db.prepare(`DELETE FROM documents WHERE id IN (${dupPlaceholders})`).run(...duplicateIds);
+
+    // 8. Rebuild FTS entries for primaryId so search immediately reflects finalTitle & adopted chunks
+    const primaryChunks = db
+      .prepare('SELECT id, section_heading, text FROM document_chunks WHERE doc_id = ?')
+      .all(primaryId) as Array<{ id: string; section_heading: string; text: string }>;
+    deleteFtsChunksForDocs(db, [primaryId]);
+    if (primaryChunks.length > 0) {
+      const insFts = prepareCached(
+        db,
+        'INSERT INTO document_chunks_fts (chunk_id, doc_id, doc_title, section_heading, text) VALUES (?, ?, ?, ?, ?)',
+      );
+      const insFtsMap = prepareCached(
+        db,
+        'INSERT OR REPLACE INTO document_chunks_fts_map (fts_rowid, doc_id) VALUES (?, ?)',
+      );
+      for (const c of primaryChunks) {
+        const ftsRes = insFts.run(c.id, primaryId, finalTitle, c.section_heading, c.text);
+        insFtsMap.run(Number(ftsRes.lastInsertRowid), primaryId);
+      }
+    }
+
+    // 9. Check which duplicate files are still referenced by any surviving document
+    if (candidateFilesToCheck.size > 0) {
+      const fileList = Array.from(candidateFilesToCheck);
+      const fpPlaceholders = fileList.map(() => '?').join(',');
+      const refRows = db
+        .prepare(`SELECT DISTINCT file_path FROM documents WHERE file_path IN (${fpPlaceholders})`)
+        .all(...fileList) as Array<{ file_path: string }>;
+      for (const r of refRows) stillReferencedFiles.add(r.file_path);
+    }
+  });
+
+  invalidateVectorCache();
+  clearLibraryDuplicateCache();
+
+  // Safely delete unreferenced duplicate binary files on disk
+  for (const fp of candidateFilesToCheck) {
+    if (stillReferencedFiles.has(fp)) continue;
+    const abs = resolveLibraryFilePath(fp);
+    if (abs) {
+      try {
+        fs.unlinkSync(abs);
+      } catch {
+        void 0;
+      }
+    }
+  }
+
+  const finalRow = db.prepare('SELECT * FROM documents WHERE id = ?').get(primaryId) as DocumentRow | undefined;
+  if (!finalRow) {
+    throw new Error(`Merged primary document "${primaryId}" could not be reloaded.`);
+  }
+  const hydratedFinal = hydrateDocumentRows(db, [finalRow])[0]!;
+
+  return {
+    document: hydratedFinal,
+    removedIds: duplicateIds,
+    mergedCount: duplicateIds.length,
+    transferredAnnotations,
+    adoptedContentFromId: contentDonorRow?.id ?? null,
+  };
 }
 
 export function deleteLibraryDocument(docId: string): boolean {

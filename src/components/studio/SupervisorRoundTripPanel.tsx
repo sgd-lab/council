@@ -39,6 +39,7 @@ import {
 } from '../icons';
 import type { StudioFeatureComponentProps } from './featurePanelRegistry';
 import { ResponseLetterModal } from './ResponseLetterModal';
+import { Button, EmptyState, OptionSelect, Skeleton } from '../ui';
 
 type RoundTripFilterTab = 'all' | 'accept' | 'answer' | 'find_evidence' | 'resolved';
 
@@ -608,18 +609,21 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
               isDragging ? 'ring-2 ring-accent bg-accent/10 p-1' : ''
             }`}
           >
-            <select
-              aria-label="Select imported Word review"
+            <OptionSelect
+              ariaLabel="Select imported Word review"
               value={activeImport.id}
-              onChange={(e) => void loadSessionImports(e.target.value)}
-              className="flex-1 min-w-0 rounded-lg border border-hairline bg-surface px-2.5 py-1.5 text-[11.5px] text-ink focus:outline-none focus:border-accent"
-            >
-              {imports.map((imp) => (
-                <option key={imp.id} value={imp.id}>
-                  {imp.filename} · {imp.reviewerName} ({imp.summary.totalItems})
-                </option>
-              ))}
-            </select>
+              onChange={(nextId) => void loadSessionImports(nextId)}
+              options={imports.map((imp) => ({
+                value: imp.id,
+                label: imp.filename,
+                description: imp.reviewerName,
+                meta: `${imp.summary.totalItems}`,
+              }))}
+              size="sm"
+              fullWidth
+              minMenuWidth="w-[280px]"
+              className="flex-1 min-w-0 bg-surface"
+            />
             <button
               type="button"
               disabled={uploading}
@@ -782,25 +786,51 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
       {/* Task List Body */}
       <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
         {loading ? (
-          <div className="flex flex-col items-center justify-center py-14 text-ink-muted gap-2">
-            <Loader2 className="h-5 w-5 animate-spin text-accent" />
-            <span className="text-xs">Loading supervisor review imports…</span>
+          <div
+            role="status"
+            aria-busy="true"
+            aria-label="Loading supervisor review imports"
+            className="space-y-2.5 py-2"
+          >
+            {Array.from({ length: 3 }).map((_, idx) => (
+              <div key={idx} className="rounded-xl border border-hairline bg-desk/50 p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <Skeleton className="h-4 w-1/2" />
+                  <Skeleton className="h-4 w-16 rounded-full" />
+                </div>
+                <Skeleton className="h-3 w-full" />
+                <Skeleton className="h-3 w-[84%]" />
+              </div>
+            ))}
           </div>
         ) : !activeImport ? (
-          <div className="rounded-xl border border-hairline bg-desk/50 p-5 text-center space-y-2">
-            <GitMergeAiIcon className="mx-auto h-7 w-7 text-accent/80" aria-hidden />
-            <h3 className="text-xs font-semibold text-ink">No Word Round-Trip Imported Yet</h3>
-            <p className="text-[11.5px] text-ink-muted leading-relaxed">
-              Export your manuscript to Word (.docx) from Studio—Council automatically embeds
-              invisible citation bookmarks—then drop your supervisor&apos;s commented/redlined
-              .docx back here to triage edits, attach Vault evidence, apply changes safely, and
-              export a Point-by-Point Response Letter.
-            </p>
-          </div>
+          <EmptyState
+            bordered
+            icon={<GitMergeAiIcon className="h-5 w-5 text-accent" aria-hidden="true" />}
+            title="No Word Round-Trip imported yet"
+            description="Export your manuscript to Word (.docx) from Studio—Council embeds invisible citation bookmarks—then drop your supervisor's commented or redlined .docx here to triage edits and draft a Point-by-Point Response Letter."
+          />
         ) : visibleItems.length === 0 ? (
-          <div className="rounded-xl border border-hairline bg-desk/50 p-5 text-center text-xs text-ink-muted">
-            No review tasks match the current filter.
-          </div>
+          <EmptyState
+            compact
+            bordered
+            title="No review tasks match this filter"
+            description="Clear the search query or switch the filter tab to inspect remaining supervisor items."
+            action={
+              (searchTerm.trim() || filterTab !== 'all') ? (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    setSearchTerm('');
+                    setFilterTab('all');
+                  }}
+                >
+                  Reset filter
+                </Button>
+              ) : undefined
+            }
+          />
         ) : (
           visibleItems.map((item) => {
             const isBusy = busyItemId === item.id;

@@ -36,6 +36,21 @@ import {
   resolveLatestProtocolSafe,
   toProtocolManifestEntry,
 } from '../engine/researchProtocol';
+import { hydrateCustomCslStylesIntoFormatter } from '../customCslStore';
+import { resolveScholarlyCrossRefsInMarkdown } from '../../src/council/scholarlyNodes';
+
+function withResolvedCrossRefs(session: CouncilSession, markdownOverride?: string): CouncilSession {
+  const rawMarkdown = typeof markdownOverride === 'string' ? markdownOverride : session.report?.markdown || '';
+  const resolved = resolveScholarlyCrossRefsInMarkdown(rawMarkdown);
+  if (resolved === session.report?.markdown) return session;
+  return {
+    ...session,
+    report: {
+      ...session.report,
+      markdown: resolved,
+    },
+  };
+}
 
 function safeFileSlug(raw: string): string {
   return (
@@ -87,21 +102,16 @@ export function createExportRouter(): Router {
         includeReferences?: unknown;
         markdown?: unknown;
       };
+      hydrateCustomCslStylesIntoFormatter();
       const style = normalizeCslStyle(body.style ?? req.query.style, 'apa');
       const includeReferences = parseIncludeReferencesParam(
         body.includeReferences ?? req.query.includeReferences,
         true,
       );
-      const exportSession =
-        typeof body.markdown === 'string'
-          ? {
-              ...session,
-              report: {
-                ...session.report,
-                markdown: body.markdown,
-              },
-            }
-          : session;
+      const exportSession = withResolvedCrossRefs(
+        session,
+        typeof body.markdown === 'string' ? body.markdown : undefined,
+      );
       const protocolRecord = resolveLatestProtocolSafe(session.id);
       const protocolEntry = protocolRecord ? toProtocolManifestEntry(protocolRecord) : null;
       const buffer = await exportReportToDocxBuffer(exportSession, style, {
@@ -133,11 +143,12 @@ export function createExportRouter(): Router {
         res.status(404).json({ error: 'Council session not found' });
         return;
       }
+      hydrateCustomCslStylesIntoFormatter();
       const style = normalizeCslStyle(req.query.style, 'ieee');
       const includeReferences = parseIncludeReferencesParam(req.query.includeReferences, true);
       const protocolRecord = resolveLatestProtocolSafe(session.id);
       const protocolEntry = protocolRecord ? toProtocolManifestEntry(protocolRecord) : null;
-      const typst = exportReportToTypst(session, style, {
+      const typst = exportReportToTypst(withResolvedCrossRefs(session), style, {
         includeReferences,
         protocol: protocolEntry,
       });
@@ -305,21 +316,23 @@ export function createExportRouter(): Router {
         res.status(404).json({ error: 'Council session not found' });
         return;
       }
+      hydrateCustomCslStylesIntoFormatter();
       const format = String(req.query.format ?? 'md').trim().toLowerCase();
       const style = normalizeCslStyle(req.query.style, 'apa');
       const includeReferences = parseIncludeReferencesParam(req.query.includeReferences, true);
       const slug = safeFileSlug(session.report?.title || session.title || session.id);
       const protocolRecord = resolveLatestProtocolSafe(session.id);
       const protocolEntry = protocolRecord ? toProtocolManifestEntry(protocolRecord) : null;
+      const resolvedSession = withResolvedCrossRefs(session);
 
       if (format === 'tex' || format === 'latex') {
-        const tex = exportReportToLaTeX(session, style, {
+        const tex = exportReportToLaTeX(resolvedSession, style, {
           includeReferences,
           protocol: protocolEntry,
         });
         res.setHeader('Content-Type', 'application/x-tex; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Content-Disposition', `attachment; filename="${slug}-${style}.tex"`);
+        res.setHeader('Content-Disposition', `attachment; filename="${slug}-${style}.tex"`);
         res.send(tex);
         return;
       }
@@ -331,12 +344,12 @@ export function createExportRouter(): Router {
         );
         res.setHeader('Content-Type', 'application/x-bibtex; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Content-Disposition', `attachment; filename="${slug}.bib"`);
+        res.setHeader('Content-Disposition', `attachment; filename="${slug}.bib"`);
         res.send(bibtex);
         return;
       }
 
-      const bodyOnly = stripManuscriptReferences(session.report?.markdown || '');
+      const bodyOnly = stripManuscriptReferences(resolvedSession.report?.markdown || '');
       const baseMarkdown = includeReferences
         ? formatReportMarkdownWithCsl(bodyOnly, session.evidence ?? [], style).markdown
         : `${formatInlineCitationsInMarkdown(bodyOnly, session.evidence ?? [], style).markdown}\n`;

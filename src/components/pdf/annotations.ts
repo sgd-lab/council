@@ -43,6 +43,8 @@ export interface CitedPdfQuotePayload {
   page: number;
   quote: string;
   note?: string;
+  mode?: 'quote' | 'paraphrase';
+  evidenceId?: string;
 }
 
 export interface ZoteroAnnotationExportItem {

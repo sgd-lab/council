@@ -27,8 +27,9 @@ import type {
 } from '../council/types';
 import type { buildCitationStatusMaps } from '../council/citationStatus';
 import { COUNCIL_MOTION } from '../design/motion';
+import { deriveStormStepperStages } from '../design/progressStepperHelpers';
 import { CitationBadge } from './CitationBadge';
-import { Button, InlineButton, Spinner } from './ui';
+import { Button, InlineButton, ProgressStepper, Spinner } from './ui';
 
 type CitationMaps = { evidenceMap: Map<string, EvidenceRecord> } & ReturnType<typeof buildCitationStatusMaps>;
 
@@ -287,6 +288,16 @@ export const StormTelemetryStrip = memo(function StormTelemetryStrip({
     })).filter((g) => g.nodes.length > 0);
   }, [dagNodes]);
 
+  const stormStepperStages = useMemo(
+    () =>
+      deriveStormStepperStages({
+        stateMachineState: effectiveState,
+        dagNodes,
+        optimisticAborted,
+      }),
+    [effectiveState, dagNodes, optimisticAborted],
+  );
+
   if (!hasTelemetry) return null;
 
   const hasTechnicalDetails =
@@ -337,6 +348,14 @@ export const StormTelemetryStrip = memo(function StormTelemetryStrip({
           </InlineButton>
         )}
       </div>
+
+      {/* 4-stage STORM workflow stepper (Prepare -> Decompose -> Critique -> Synthesize) */}
+      <ProgressStepper
+        variant="compact"
+        ariaLabel="STORM peer review stages"
+        data-testid="storm-progress-stepper"
+        stages={stormStepperStages}
+      />
 
       {/* Calm thin progress bar */}
       {(stageMeta.active || nodeCounts.total > 0) && (
