@@ -1591,6 +1591,9 @@ export const ReportStudioView = memo(function ReportStudioView({
               onRefreshProvenance={handleRefreshProvenance}
               onExitReviewerMode={handleExitReviewerMode}
               onNavigateClaim={handleNavigateClaim}
+              onQuickReviewDecision={(claim, decision) =>
+                void handleSaveClaimReview({ claim, decision, note: claim.review?.note ?? '' })
+              }
               readingMode={readingMode}
               focusWritingMode={focusWritingMode}
               fontStyle={fontStyle}
