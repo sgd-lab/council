@@ -32,6 +32,7 @@ import {
   Maximize2,
   Plus,
   RefreshCw,
+  Search,
   ShieldAlert,
   X,
   ZoomIn,
@@ -62,6 +63,7 @@ interface CitationFlowNodeData extends Record<string, unknown> {
   clusterLabel: string;
   isMissing: boolean;
   sizeScale: number;
+  dimmed?: boolean;
 }
 
 interface SelectionStore {
@@ -131,7 +133,7 @@ function clusterColorFor(clusterId?: number | null): string {
 }
 
 const CitationNodeCard = memo(function CitationNodeCard({ data }: NodeProps<CitationFlowNode>) {
-  const { node, clusterColorVar, clusterLabel, isMissing, sizeScale } = data;
+  const { node, clusterColorVar, clusterLabel, isMissing, sizeScale, dimmed = false } = data;
   const isSelected = useIsCitationSelected(node.paperKey);
   const widthPx = Math.round(188 + sizeScale * 56);
   const borderColor = isSelected
@@ -149,9 +151,9 @@ const CitationNodeCard = memo(function CitationNodeCard({ data }: NodeProps<Cita
           ? 'color-mix(in srgb, var(--c-warn-tint) 42%, var(--c-paper))'
           : 'var(--c-paper)',
       }}
-      className={`relative rounded-xl border px-3 py-2 text-ink transition-colors ${
+      className={`relative rounded-xl border px-3 py-2 text-ink transition-[colors,opacity] duration-150 ${
         isSelected ? 'ring-2 ring-accent/40' : ''
-      } ${node.isSeminal ? 'border-[1.5px]' : ''}`}
+      } ${node.isSeminal ? 'border-[1.5px]' : ''} ${dimmed ? 'opacity-25' : 'opacity-100'}`}
     >
       <Handle
         type="target"
@@ -221,10 +223,12 @@ const CitationFlowCanvas = memo(function CitationFlowCanvas({
   nodes,
   edges,
   onSelectNode,
+  onHoverNode,
 }: {
   nodes: CitationFlowNode[];
   edges: Edge[];
   onSelectNode: (key: string | null) => void;
+  onHoverNode: (key: string | null) => void;
 }) {
   const { zoomIn, zoomOut, fitView } = useReactFlow();
 
@@ -239,6 +243,8 @@ const CitationFlowCanvas = memo(function CitationFlowCanvas({
         minZoom={0.2}
         maxZoom={2.2}
         onNodeClick={(_e, n) => onSelectNode(n.id)}
+        onNodeMouseEnter={(_e, n) => onHoverNode(n.id)}
+        onNodeMouseLeave={() => onHoverNode(null)}
         onPaneClick={() => onSelectNode(null)}
         proOptions={{ hideAttribution: true }}
       >
@@ -295,8 +301,10 @@ export const CitationGraphView = memo(function CitationGraphView({
     () => new Set(ALL_RELATIONS),
   );
   const [missingOnly, setMissingOnly] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
   const [showMissingDrawer, setShowMissingDrawer] = useState(true);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const selectionStoreRef = useRef<SelectionStore | null>(null);
   if (selectionStoreRef.current === null) {
     selectionStoreRef.current = createSelectionStore();
@@ -424,10 +432,19 @@ export const CitationGraphView = memo(function CitationGraphView({
   );
 
   const visibleNodesRaw = useMemo(() => {
-    const list = payload?.nodes ?? [];
-    if (!missingOnly) return list;
-    return list.filter((n) => missingKeySet.has(n.paperKey) || n.isSeed);
-  }, [payload?.nodes, missingOnly, missingKeySet]);
+    let list = payload?.nodes ?? [];
+    if (missingOnly) {
+      list = list.filter((n) => missingKeySet.has(n.paperKey) || n.isSeed);
+    }
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter((n) => {
+        const hay = `${n.title} ${n.year ?? ''} ${n.doi ?? ''} ${(n.authors ?? []).join(' ')}`.toLowerCase();
+        return hay.includes(q);
+      });
+    }
+    return list;
+  }, [payload?.nodes, missingOnly, missingKeySet, searchQuery]);
 
   const visibleNodeIdSet = useMemo(
     () => new Set(visibleNodesRaw.map((n) => n.paperKey)),
@@ -500,6 +517,18 @@ export const CitationGraphView = memo(function CitationGraphView({
     [visibleNodesRaw],
   );
 
+  const activeFocusKey = hoveredKey ?? selectedKey;
+
+  const egoNeighborSet = useMemo(() => {
+    if (!activeFocusKey) return null;
+    const set = new Set<string>([activeFocusKey]);
+    for (const e of visibleEdgesRaw) {
+      if (e.sourceKey === activeFocusKey) set.add(e.targetKey);
+      else if (e.targetKey === activeFocusKey) set.add(e.sourceKey);
+    }
+    return set;
+  }, [activeFocusKey, visibleEdgesRaw]);
+
   const flowNodes = useMemo<CitationFlowNode[]>(
     () =>
       visibleNodesRaw.map((node, idx) => {
@@ -510,6 +539,7 @@ export const CitationGraphView = memo(function CitationGraphView({
         const cid = typeof node.clusterId === 'number' ? node.clusterId : 0;
         const cluster = clusterById.get(cid);
         const scale = Math.log10((node.citationCount ?? 0) + 1) / maxCitations;
+        const dimmed = Boolean(egoNeighborSet && !egoNeighborSet.has(node.paperKey));
         return {
           id: node.paperKey,
           type: 'citation',
@@ -520,16 +550,19 @@ export const CitationGraphView = memo(function CitationGraphView({
             clusterLabel: cluster?.label ?? `Cluster ${cid + 1}`,
             isMissing: missingKeySet.has(node.paperKey),
             sizeScale: Math.min(1, Math.max(0, scale)),
+            dimmed,
           },
         };
       }),
-    [visibleNodesRaw, layoutPositions, clusterById, maxCitations, missingKeySet],
+    [visibleNodesRaw, layoutPositions, clusterById, maxCitations, missingKeySet, egoNeighborSet],
   );
 
   const flowEdges = useMemo<Edge[]>(
     () =>
       visibleEdgesRaw.map((e, idx) => {
         const meta = EDGE_RELATION_META[e.relation];
+        const isEgoEdge =
+          !activeFocusKey || e.sourceKey === activeFocusKey || e.targetKey === activeFocusKey;
         return {
           id: `${e.sourceKey}-${e.targetKey}-${e.relation}-${idx}`,
           source: e.sourceKey,
@@ -539,8 +572,12 @@ export const CitationGraphView = memo(function CitationGraphView({
           label: e.relation === 'co_cited' && e.weight > 1 ? `×${e.weight}` : undefined,
           style: {
             stroke: meta.color,
-            strokeWidth: e.relation === 'co_cited' ? Math.min(3, 1 + e.weight * 0.4) : 1.4,
+            strokeWidth:
+              (e.relation === 'co_cited' ? Math.min(3, 1 + e.weight * 0.4) : 1.4) +
+              (activeFocusKey && isEgoEdge ? 0.6 : 0),
             strokeDasharray: meta.dashed ? '5 4' : undefined,
+            opacity: isEgoEdge ? 1 : 0.14,
+            transition: 'opacity 150ms ease',
           },
           markerEnd:
             e.relation === 'cites' || e.relation === 'cited_by'
@@ -548,7 +585,7 @@ export const CitationGraphView = memo(function CitationGraphView({
               : undefined,
         };
       }),
-    [visibleEdgesRaw],
+    [visibleEdgesRaw, activeFocusKey],
   );
 
   const selectedNode = useMemo(
@@ -673,17 +710,41 @@ export const CitationGraphView = memo(function CitationGraphView({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowMissingDrawer((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-hairline bg-desk text-[11px] font-medium text-ink-secondary hover:text-ink"
-          >
+          <div className="flex items-center gap-1.5">
+            <div className="relative">
+              <Search className="w-3 h-3 text-ink-muted absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter papers…"
+                aria-label="Filter papers in citation graph"
+                data-testid="citation-graph-search"
+                className="w-40 sm:w-48 pl-6 pr-6 py-1 rounded-md bg-desk border border-hairline text-[11px] text-ink placeholder:text-ink-muted focus:outline-none focus:border-accent"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear paper search"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowMissingDrawer((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-hairline bg-desk text-[11px] font-medium text-ink-secondary hover:text-ink"
+            >
             <BooksMethodIcon className="w-3 h-3 text-signal-warn" />
             <span>Missing Key Papers</span>
             <span className="font-mono tabular-nums text-[10.5px] text-signal-warn">
               {missingPapers.length}
             </span>
-          </button>
+            </button>
+          </div>
         </div>
 
         {(payload?.clusters?.length ?? 0) > 0 && (
@@ -787,6 +848,7 @@ export const CitationGraphView = memo(function CitationGraphView({
                 nodes={flowNodes}
                 edges={flowEdges}
                 onSelectNode={setSelectedKey}
+                onHoverNode={setHoveredKey}
               />
             </ReactFlowProvider>
           </SelectedCitationContext.Provider>

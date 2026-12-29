@@ -768,29 +768,95 @@ export const RevisionHistoryDrawer = memo(function RevisionHistoryDrawer({
                   </div>
                 ) : (
                   <div className="rounded-xl border border-hairline bg-paper overflow-hidden divide-y divide-hairline/40">
-                    {(computedDiff?.lines ?? []).map((row, idx) => (
-                      <div
-                        key={idx}
-                        className={`px-3 py-0.5 whitespace-pre-wrap break-words flex gap-2 ${
-                          row.type === 'add'
-                            ? 'bg-done-tint text-signal-done'
-                            : row.type === 'remove'
-                              ? 'bg-error-tint text-signal-error'
-                              : 'text-ink-secondary'
-                        }`}
-                      >
-                        <span className="w-7 text-right text-[10px] opacity-55 tabular-nums shrink-0 select-none">
-                          {row.oldLineNo ?? ''}
-                        </span>
-                        <span className="w-7 text-right text-[10px] opacity-55 tabular-nums shrink-0 select-none">
-                          {row.newLineNo ?? ''}
-                        </span>
-                        <span className="select-none opacity-65 w-3 shrink-0">
-                          {row.type === 'add' ? '+' : row.type === 'remove' ? '-' : ' '}
-                        </span>
-                        <span className="min-w-0 flex-1">{row.text || ' '}</span>
-                      </div>
-                    ))}
+                    {(() => {
+                      const lines = computedDiff?.lines ?? [];
+                      const nodes: React.ReactNode[] = [];
+                      let i = 0;
+                      while (i < lines.length) {
+                        const row = lines[i];
+                        if (row.type === 'remove') {
+                          const removes: typeof lines = [];
+                          const adds: typeof lines = [];
+                          while (i < lines.length && lines[i].type === 'remove') {
+                            removes.push(lines[i]);
+                            i += 1;
+                          }
+                          while (i < lines.length && lines[i].type === 'add') {
+                            adds.push(lines[i]);
+                            i += 1;
+                          }
+                          const pairCount = Math.min(removes.length, adds.length);
+                          removes.forEach((rem, rIdx) => {
+                            const pairedAdd = rIdx < pairCount ? adds[rIdx] : null;
+                            nodes.push(
+                              <div
+                                key={`rem-${i}-${rIdx}`}
+                                className="px-3 py-0.5 whitespace-pre-wrap break-words flex gap-2 bg-error-tint text-signal-error"
+                              >
+                                <span className="w-7 text-right text-[10px] opacity-55 tabular-nums shrink-0 select-none">
+                                  {rem.oldLineNo ?? ''}
+                                </span>
+                                <span className="w-7 text-right text-[10px] opacity-55 tabular-nums shrink-0 select-none">
+                                  {rem.newLineNo ?? ''}
+                                </span>
+                                <span className="select-none opacity-65 w-3 shrink-0">-</span>
+                                <span className="min-w-0 flex-1">
+                                  {pairedAdd
+                                    ? renderInlineWordHighlighted(rem.text, pairedAdd.text, 'left')
+                                    : (rem.text || ' ')}
+                                </span>
+                              </div>,
+                            );
+                          });
+                          adds.forEach((add, aIdx) => {
+                            const pairedRem = aIdx < pairCount ? removes[aIdx] : null;
+                            nodes.push(
+                              <div
+                                key={`add-${i}-${aIdx}`}
+                                className="px-3 py-0.5 whitespace-pre-wrap break-words flex gap-2 bg-done-tint text-signal-done"
+                              >
+                                <span className="w-7 text-right text-[10px] opacity-55 tabular-nums shrink-0 select-none">
+                                  {add.oldLineNo ?? ''}
+                                </span>
+                                <span className="w-7 text-right text-[10px] opacity-55 tabular-nums shrink-0 select-none">
+                                  {add.newLineNo ?? ''}
+                                </span>
+                                <span className="select-none opacity-65 w-3 shrink-0">+</span>
+                                <span className="min-w-0 flex-1">
+                                  {pairedRem
+                                    ? renderInlineWordHighlighted(pairedRem.text, add.text, 'right')
+                                    : (add.text || ' ')}
+                                </span>
+                              </div>,
+                            );
+                          });
+                          continue;
+                        }
+                        nodes.push(
+                          <div
+                            key={`ctx-${i}`}
+                            className={`px-3 py-0.5 whitespace-pre-wrap break-words flex gap-2 ${
+                              row.type === 'add'
+                                ? 'bg-done-tint text-signal-done'
+                                : 'text-ink-secondary'
+                            }`}
+                          >
+                            <span className="w-7 text-right text-[10px] opacity-55 tabular-nums shrink-0 select-none">
+                              {row.oldLineNo ?? ''}
+                            </span>
+                            <span className="w-7 text-right text-[10px] opacity-55 tabular-nums shrink-0 select-none">
+                              {row.newLineNo ?? ''}
+                            </span>
+                            <span className="select-none opacity-65 w-3 shrink-0">
+                              {row.type === 'add' ? '+' : ' '}
+                            </span>
+                            <span className="min-w-0 flex-1">{row.text || ' '}</span>
+                          </div>,
+                        );
+                        i += 1;
+                      }
+                      return nodes;
+                    })()}
                   </div>
                 )}
               </div>
