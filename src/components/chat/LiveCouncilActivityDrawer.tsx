@@ -11,6 +11,7 @@ import type { CouncilMember } from '../../council/types';
 import { cn } from '../../lib/utils';
 import { ChessPieceIcon } from '../ChessPieceIcon';
 import { useVirtualRows } from '../matrix/useVirtualRows';
+import { formatElapsedSeconds } from './ElapsedTicker';
 import { deriveCouncilStepperStages } from '../../design/progressStepperHelpers';
 import { InlineButton, ProgressStepper, Spinner } from '../ui';
 import { formatModelBadge } from './chatHelpers';
@@ -179,11 +180,13 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
   onOpenSubAgentChat,
 }: LiveCouncilActivityDrawerProps) {
   const [expanded, setExpanded] = useState(isRunning);
+  const [userCollapsed, setUserCollapsed] = useState(false);
   const [expandedThoughtIds, setExpandedThoughtIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    if (isRunning) setExpanded(true);
-  }, [isRunning]);
+    if (isRunning && !userCollapsed) setExpanded(true);
+    if (!isRunning) setUserCollapsed(false);
+  }, [isRunning, userCollapsed]);
 
   const virtual = useVirtualRows({
     totalCount: expanded ? activities.length : 0,
@@ -235,9 +238,9 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
   const { runningCount, searchCount, totalDurationMs } = activityMetrics;
   const workedLabel =
     elapsedSec && elapsedSec > 0
-      ? `Worked for ${elapsedSec}s`
+      ? `Worked for ${formatElapsedSeconds(elapsedSec)}`
       : totalDurationMs > 0
-        ? `Worked for ${Math.max(1, Math.round(totalDurationMs / 1000))}s`
+        ? `Worked for ${formatElapsedSeconds(Math.max(1, Math.round(totalDurationMs / 1000)))}`
         : null;
 
   return (
@@ -245,7 +248,13 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
       <div className="flex items-center justify-between gap-2 py-0.5">
         <button
           type="button"
-          onClick={() => setExpanded((v) => !v)}
+          onClick={() =>
+            setExpanded((v) => {
+              const next = !v;
+              if (isRunning) setUserCollapsed(!next);
+              return next;
+            })
+          }
           aria-expanded={expanded}
           className="group inline-flex items-center gap-2 min-w-0 h-7 px-1.5 -ml-1.5 rounded-md text-left text-[12px] text-ink-muted hover:text-ink hover:bg-desk/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
         >

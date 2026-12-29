@@ -82,7 +82,7 @@ export function getProviderBrandMeta(provider?: string | null): ProviderBrandMet
 
 export function formatCompactTokens(tokens?: number): string | null {
   if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens <= 0) return null;
-  if (tokens < 1000) return `${Math.round(tokens)}t`;
+  if (tokens < 1000) return `${Math.round(tokens)}`;
   if (tokens < 100_000) return `${(tokens / 1000).toFixed(1)}k`;
   return `${Math.round(tokens / 1000)}k`;
 }

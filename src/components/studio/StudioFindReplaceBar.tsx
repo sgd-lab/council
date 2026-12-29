@@ -377,7 +377,7 @@ export function StudioFindReplaceBar({
                     { value: 'chapter', label: 'This Chapter', testId: 'find-scope-chapter' },
                     {
                       value: 'project',
-                      label: projectName ? `All Chapters` : 'All Chapters',
+                      label: projectName ? `All (${projectName.slice(0, 18)})` : 'All Chapters',
                       testId: 'find-scope-project',
                     },
                   ]}
@@ -551,7 +551,7 @@ export function StudioFindReplaceBar({
                 disabled={!query || totalMatches === 0 || replacing}
                 onClick={() => void handleReplaceAll()}
                 data-testid="find-replace-all-btn"
-                className="h-8 px-3 rounded-lg bg-accent text-white text-[11.5px] font-medium hover:opacity-90 disabled:opacity-40 transition-opacity whitespace-nowrap inline-flex items-center gap-1.5"
+                className="h-8 px-3 rounded-lg bg-primary text-on-primary text-[11.5px] font-medium hover:opacity-90 disabled:opacity-40 transition-opacity whitespace-nowrap inline-flex items-center gap-1.5"
               >
                 {replacing && <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />}
                 <span>{scope === 'project' ? 'Replace All Chapters' : 'Replace All'}</span>

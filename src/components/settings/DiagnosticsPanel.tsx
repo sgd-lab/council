@@ -107,8 +107,9 @@ export const DiagnosticsPanel = memo(function DiagnosticsPanel() {
         copyTimerRef.current = null;
         setCopied(false);
       }, 1800);
-    } catch {
+    } catch (err) {
       setCopied(false);
+      setError(err instanceof Error ? `Clipboard copy failed: ${err.message}` : 'Clipboard copy failed — browser denied clipboard access.');
     }
   };
 
