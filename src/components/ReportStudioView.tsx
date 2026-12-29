@@ -645,6 +645,8 @@ export const ReportStudioView = memo(function ReportStudioView({
           : (currentIdx + (direction === 'next' ? 1 : -1) + queue.length) % queue.length;
       setInspectedEvidenceId(null);
       setShowHistoryDrawer(false);
+      setShowCommentsDrawer(false);
+      setActiveFeatureDrawerId(null);
       setSelectedClaimId(queue[nextIdx].claimId);
     },
     [filteredReviewerClaims, provenanceData?.sentences, selectedClaimId],
@@ -711,9 +713,13 @@ export const ReportStudioView = memo(function ReportStudioView({
 
   const handleInspectClaimFromDossier = useCallback(
     async (claimCheck: CitationCheck) => {
+      const targetSessionId = session.id;
       setInspectedEvidenceId(null);
       setShowHistoryDrawer(false);
+      setShowCommentsDrawer(false);
+      setActiveFeatureDrawerId(null);
       const data = provenanceData ?? (await fetchProvenance());
+      if (activeSessionIdRef.current !== targetSessionId) return;
       if (!data) return;
       const byExact = data.sentences.find(
         (s) =>
@@ -736,7 +742,7 @@ export const ReportStudioView = memo(function ReportStudioView({
         showToast('Could not match that citation check to a sentence in the current draft.', 3200);
       }
     },
-    [provenanceData, fetchProvenance, showToast],
+    [session.id, provenanceData, fetchProvenance, showToast],
   );
 
   const inspectedEvidence = inspectedEvidenceId ? evidenceMap.get(inspectedEvidenceId) ?? null : null;
