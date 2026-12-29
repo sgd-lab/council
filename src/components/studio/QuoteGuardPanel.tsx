@@ -44,6 +44,7 @@ import { MyersCharDiffView } from '../editor/QuoteGuardPopover';
 import type { StudioFeatureComponentProps } from './featurePanelRegistry';
 import { SealCheckIcon } from '../icons';
 import { Button, Spinner } from '../ui';
+import { IssueStepperBar } from './IssueStepperBar';
 
 type QuoteGuardTabId = 'altered' | 'borrowed' | 'notes';
 
@@ -63,6 +64,7 @@ export function QuoteGuardPanel({
 }: StudioFeatureComponentProps) {
   const sessionId = session.id;
   const [activeTab, setActiveTab] = useState<QuoteGuardTabId>('altered');
+  const [issueStepIdx, setIssueStepIdx] = useState(0);
   const [settings, setSettings] = useState<QuoteGuardSettings>(() => loadQuoteGuardSettings());
   const [dismissedKeys, setDismissedKeys] = useState<string[]>(() =>
     loadDismissedQuoteGuardKeys(sessionId),
@@ -635,6 +637,19 @@ export function QuoteGuardPanel({
         })}
       </nav>
 
+      {(activeTab === 'altered' ? alteredQuotes.length : activeTab === 'borrowed' ? borrowedSpans.length : 0) > 0 && (
+        <IssueStepperBar
+          total={activeTab === 'altered' ? alteredQuotes.length : borrowedSpans.length}
+          currentIndex={issueStepIdx}
+          label={activeTab === 'altered' ? 'Quote' : 'Match'}
+          onStep={(idx) => {
+            setIssueStepIdx(idx);
+            const list = activeTab === 'altered' ? alteredQuotes : borrowedSpans;
+            const hit = list[idx];
+            if (hit) requestJumpToQuoteGuardHit(sessionId, activeTab === 'altered' ? 'altered' : 'borrowed', hit.id);
+          }}
+        />
+      )}
       {/* Main Content */}
       <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
         {/* TAB 1: Altered Direct Quotes */}
