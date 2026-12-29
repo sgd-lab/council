@@ -154,6 +154,8 @@ export default function DisagreementPanel({
   const [highlightedDocId, setHighlightedDocId] = useState<string | null>(null);
   const [insertingKey, setInsertingKey] = useState<string | null>(null);
   const [insertedKeys, setInsertedKeys] = useState<Record<string, boolean>>({});
+  const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null);
+  const armedDeleteTimerRef = useRef<number | null>(null);
 
   const analyzeAbortRef = useRef<AbortController | null>(null);
 
@@ -168,6 +170,7 @@ export default function DisagreementPanel({
   useEffect(() => {
     return () => {
       analyzeAbortRef.current?.abort();
+      if (armedDeleteTimerRef.current !== null) window.clearTimeout(armedDeleteTimerRef.current);
     };
   }, []);
 
@@ -305,6 +308,20 @@ export default function DisagreementPanel({
 
   const handleDeleteAnalysis = useCallback(
     async (analysisId: string) => {
+      if (armedDeleteId !== analysisId) {
+        setArmedDeleteId(analysisId);
+        if (armedDeleteTimerRef.current !== null) window.clearTimeout(armedDeleteTimerRef.current);
+        armedDeleteTimerRef.current = window.setTimeout(() => {
+          armedDeleteTimerRef.current = null;
+          setArmedDeleteId((prev) => (prev === analysisId ? null : prev));
+        }, 3500);
+        return;
+      }
+      if (armedDeleteTimerRef.current !== null) {
+        window.clearTimeout(armedDeleteTimerRef.current);
+        armedDeleteTimerRef.current = null;
+      }
+      setArmedDeleteId(null);
       const sessionAtDelete = session.id;
       try {
         await councilClient.deleteDisagreementAnalysis(analysisId);
@@ -321,7 +338,7 @@ export default function DisagreementPanel({
         setErrorMessage(err instanceof Error ? err.message : 'Failed to delete analysis.');
       }
     },
-    [activeAnalysis?.id, historyQuery, onShowToast, session.id],
+    [activeAnalysis?.id, armedDeleteId, historyQuery, onShowToast, session.id],
   );
 
   const startEditingRow = useCallback((row: StudyAttributeRow) => {
@@ -529,13 +546,29 @@ export default function DisagreementPanel({
           {activeAnalysis && (
             <Button
               type="button"
-              variant="ghost"
-              size="icon-xs"
+              variant={armedDeleteId === activeAnalysis.id ? 'destructive-outline' : 'ghost'}
+              size={armedDeleteId === activeAnalysis.id ? 'xs' : 'icon-xs'}
               onClick={() => void handleDeleteAnalysis(activeAnalysis.id)}
-              aria-label="Delete saved disagreement analysis"
-              title="Delete saved analysis"
+              aria-label={
+                armedDeleteId === activeAnalysis.id
+                  ? 'Confirm delete saved disagreement analysis'
+                  : 'Delete saved disagreement analysis'
+              }
+              title={
+                armedDeleteId === activeAnalysis.id
+                  ? 'Click again to confirm deletion'
+                  : 'Delete saved analysis'
+              }
             >
-              <Trash2 className="size-3.5 text-ink-muted" aria-hidden="true" />
+              <Trash2
+                className={
+                  armedDeleteId === activeAnalysis.id
+                    ? 'size-3 text-signal-error'
+                    : 'size-3.5 text-ink-muted'
+                }
+                aria-hidden="true"
+              />
+              {armedDeleteId === activeAnalysis.id && <span>Confirm?</span>}
             </Button>
           )}
 
