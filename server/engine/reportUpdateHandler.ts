@@ -1418,7 +1418,10 @@ export async function handleTargetedResearchAppend(
 
     const existingMarkdown = session.report.markdown;
     const parsed = parseMarkdownH2Sections(existingMarkdown);
-    const matchedIdx = findMatchingSectionIndex(parsed.sections, classification.targetSectionHint);
+    let matchedIdx = findMatchingSectionIndex(parsed.sections, classification.targetSectionHint);
+    if (matchedIdx < 0) {
+      matchedIdx = findSectionIndexFromPrompt(parsed.sections, prompt);
+    }
     const targetSection = matchedIdx >= 0 ? parsed.sections[matchedIdx] : undefined;
     const isRecheck = classification.targetedKind === 'recheck_verify' && Boolean(targetSection);
 
@@ -1549,9 +1552,10 @@ export async function handleTargetedResearchAppend(
     }
 
     const draftedSection = sanitizeReportMarkdown(synthResult.text.trim());
+    const resolvedSectionHint = targetSection?.headingText ?? classification.targetSectionHint;
     const surgical = applySurgicalSectionUpdate(
       existingMarkdown,
-      classification.targetSectionHint,
+      resolvedSectionHint,
       draftedSection,
       isRecheck ? 'replace_section' : 'append_block',
     );
