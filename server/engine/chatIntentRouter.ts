@@ -132,10 +132,19 @@ export function extractRequestedPinnedModel(
   });
   if (directive.pinnedModel) return directive.pinnedModel;
   const fallback = prompt.match(PINNED_MODEL_FALLBACK_RE)?.[1]?.trim().replace(/[.,;!?]+$/, '');
+  const looksLikeModelId =
+    Boolean(fallback) &&
+    (/[0-9/:.]/.test(fallback!) ||
+      /^(?:gemini|claude|gpt|o[134]|deepseek|qwen|llama|mistral|mixtral|gemma|kimi|grok|sonar|command|phi|nemotron|minimax|glm|opus|sonnet|haiku|ollama|openrouter|anthropic|openai|crowllm)(?:[-_./:]|$)/i.test(
+        fallback!,
+      ));
   if (
     fallback &&
     fallback.length >= 2 &&
-    !/^(?:the|all|my|our|free|fast|best|sub|agent|agents|model|models)$/i.test(fallback)
+    looksLikeModelId &&
+    !/^(?:the|all|my|our|free|fast|best|sub|agent|agents|model|models|primary|official|verified|recent|academic|peer-reviewed|public|local)$/i.test(
+      fallback,
+    )
   ) {
     return fallback;
   }
