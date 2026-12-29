@@ -115,12 +115,13 @@ export function isLlmCallCacheable(input: LlmCacheEligibilityInput): boolean {
   if (typeof input.temperature === 'number' && Number.isFinite(input.temperature) && input.temperature > 0.2) {
     return false;
   }
-  if (input.cachePolicy === 'auto') return true;
   if (typeof input.temperature === 'number' && Number.isFinite(input.temperature) && input.temperature <= 0.2) {
     return true;
   }
   if (input.jsonMode) return true;
-  return matchesDeterministicStage(input.stage);
+  if (matchesDeterministicStage(input.stage)) return true;
+  // In 'auto' mode without an explicit <= 0.2 temperature, do not cache untagged default-temp (0.35+) creative calls
+  return false;
 }
 
 export function resolveLlmCacheTtlMs(stage?: string): number {

@@ -269,16 +269,19 @@ export const FastCache = FastCoalescingCache;
 
 export const academicSearchCache = new FastCoalescingCache<unknown>({
   maxEntries: 400,
+  maxBytes: 16 * 1024 * 1024,
   ttlMs: 5 * 60_000,
 });
 
 export const metadataLookupCache = new FastCoalescingCache<unknown>({
   maxEntries: 800,
+  maxBytes: 16 * 1024 * 1024,
   ttlMs: 15 * 60_000,
 });
 
 export const oaTextCache = new FastCoalescingCache<unknown>({
   maxEntries: 300,
+  maxBytes: 32 * 1024 * 1024,
   ttlMs: 10 * 60_000,
 });
 
