@@ -425,6 +425,16 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                         variant="outline"
                         role="radio"
                         aria-checked={active}
+                        onMouseEnter={() => {
+                          if (typeof document !== 'undefined') {
+                            document.documentElement.setAttribute('data-theme', t.id);
+                          }
+                        }}
+                        onMouseLeave={() => {
+                          if (typeof document !== 'undefined') {
+                            document.documentElement.setAttribute('data-theme', theme);
+                          }
+                        }}
                         onClick={() => onChangeTheme(t.id)}
                         data-testid={`settings-theme-${t.id}`}
                         className={`h-auto sm:h-auto min-h-14 px-3 py-2.5 justify-between text-left ${
