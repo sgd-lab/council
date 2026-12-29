@@ -40,6 +40,7 @@ import {
 import type { StudioFeatureComponentProps } from './featurePanelRegistry';
 import { ResponseLetterModal } from './ResponseLetterModal';
 import { Button, EmptyState, OptionSelect, Skeleton } from '../ui';
+import { setHoverDiffPreview } from '../../lib/citationHighlightBus';
 
 type RoundTripFilterTab = 'all' | 'accept' | 'answer' | 'find_evidence' | 'resolved';
 
@@ -912,7 +913,20 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
                   </div>
                 )}
 
-                {/* Visual Diff / Supervisor Comment */}
+                {/* Visual Diff / Supervisor Comment (#39 hover-to-preview inline diff) */}
+                <div
+                  onMouseEnter={() => {
+                    if (item.anchorText || item.proposedText) {
+                      setHoverDiffPreview({
+                        id: item.id,
+                        originalText: item.anchorText || '',
+                        suggestedText: item.proposedText || '',
+                        sourceLabel: item.author ? `Supervisor (${item.author})` : 'Supervisor Edit',
+                      });
+                    }
+                  }}
+                  onMouseLeave={() => setHoverDiffPreview(null)}
+                >
                 {item.kind === 'deletion' ? (
                   <div className="rounded-lg border border-error-border bg-error-tint/70 px-2.5 py-1.5 text-xs text-signal-error">
                     <span className="font-mono font-semibold mr-1.5">-</span>
@@ -935,6 +949,7 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
                   </div>
                 )}
 
+                </div>
                 {/* Triage Rationale */}
                 <div className="flex items-center gap-1.5 text-[10.5px] text-ink-muted">
                   <Sparkles className="h-3 w-3 text-accent shrink-0" />
