@@ -1373,11 +1373,7 @@ export const ReportStudioView = memo(function ReportStudioView({
             <Suspense fallback={<WorkspaceViewFallback label="Evidence Matrix" />}>
               <ExtractionMatrixPanel
                 session={session}
-                onInspectEvidence={(id) => {
-                  setShowHistoryDrawer(false);
-                  setSelectedClaimId(null);
-                  setInspectedEvidenceId(id);
-                }}
+                onInspectEvidence={handleInspectEvidenceFromDoc}
                 onOpenOverview={onOpenOverview}
                 onOpenLibraryPassage={onOpenLibraryPassage}
                 onInsertTableIntoManuscript={handleInsertTableIntoManuscript}
@@ -1389,11 +1385,7 @@ export const ReportStudioView = memo(function ReportStudioView({
               <StormRoundtablePanel
                 session={session}
                 models={models}
-                onInspectEvidence={(id) => {
-                  setShowHistoryDrawer(false);
-                  setSelectedClaimId(null);
-                  setInspectedEvidenceId(id);
-                }}
+                onInspectEvidence={handleInspectEvidenceFromDoc}
                 onApplyManuscriptPatch={handleApplyStormPatch}
                 onSessionUpdated={onSessionUpdated}
               />
@@ -1491,11 +1483,7 @@ export const ReportStudioView = memo(function ReportStudioView({
             }
             onClose={() => setSelectedClaimId(null)}
             onNavigateClaim={handleNavigateClaim}
-            onInspectEvidence={(evId) => {
-              setSelectedClaimId(null);
-              setShowHistoryDrawer(false);
-              setInspectedEvidenceId(evId);
-            }}
+            onInspectEvidence={handleInspectEvidenceFromDoc}
             onOpenLibraryPassage={onOpenLibraryPassage}
             onSaveReview={handleSaveClaimReview}
             onDeleteReview={handleDeleteClaimReview}
