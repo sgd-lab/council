@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useMemo } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { useToastManager } from '../ui';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -37,6 +38,10 @@ interface ReviewerModeSurfaceProps {
   onRefresh: () => void;
   onExitReviewerMode: () => void;
   onNavigateClaim: (direction: 'prev' | 'next') => void;
+  onQuickCycleDecision?: (
+    claim: SentenceProvenanceRecord,
+    nextDecision: 'approved' | 'needs_revision' | 'rejected',
+  ) => void;
 }
 
 function getSentenceTrustChip(claim: SentenceProvenanceRecord): {
@@ -153,7 +158,48 @@ export const ReviewerModeSurface = memo(function ReviewerModeSurface({
   onRefresh,
   onExitReviewerMode,
   onNavigateClaim,
+  onQuickCycleDecision,
 }: ReviewerModeSurfaceProps) {
+  const toastManager = useToastManager();
+  const [optimisticDecisions, setOptimisticDecisions] = useState<
+    Record<string, 'approved' | 'needs_revision' | 'rejected'>
+  >({});
+
+  const cycleTrustDecision = useCallback(
+    (claim: SentenceProvenanceRecord) => {
+      const current = optimisticDecisions[claim.claimId] ?? claim.review?.decision;
+      const next: 'approved' | 'needs_revision' | 'rejected' =
+        current === 'approved'
+          ? 'needs_revision'
+          : current === 'needs_revision'
+            ? 'rejected'
+            : 'approved';
+      const prev = optimisticDecisions[claim.claimId];
+      setOptimisticDecisions((map) => ({ ...map, [claim.claimId]: next }));
+      onQuickCycleDecision?.(claim, next);
+      const label =
+        next === 'approved' ? 'Approved' : next === 'needs_revision' ? 'Needs Edit' : 'Rejected';
+      toastManager.add({
+        title: `Claim marked ${label}`,
+        description: claim.sentenceText.slice(0, 72),
+        timeout: 4500,
+        data: {
+          status: 'success',
+          undoLabel: 'Undo',
+          undoDurationMs: 4500,
+          onUndo: () => {
+            setOptimisticDecisions((map) => {
+              const copy = { ...map };
+              if (prev) copy[claim.claimId] = prev;
+              else delete copy[claim.claimId];
+              return copy;
+            });
+          },
+        },
+      });
+    },
+    [onQuickCycleDecision, optimisticDecisions, toastManager],
+  );
   const allSentences = provenance?.sentences ?? [];
   const filteredSentences = useMemo(
     () => filterProvenanceClaims(allSentences, filter),
@@ -437,7 +483,28 @@ export const ReviewerModeSurface = memo(function ReviewerModeSurface({
                 }
 
                 const { claim } = row;
-                const chip = getSentenceTrustChip(claim);
+                const effectiveClaim = optimisticDecisions[claim.claimId]
+                ? {
+                    ...claim,
+                    reviewStale: false,
+                    review: {
+                      ...(claim.review ?? {
+                        id: `opt-${claim.claimId}`,
+                        councilId: '',
+                        claimId: claim.claimId,
+                        sentenceHash: claim.sentenceHash,
+                        sentenceText: claim.sentenceText,
+                        note: null,
+                        reviewer: 'user',
+                        evidenceIds: claim.evidenceIds,
+                        createdAt: new Date().toISOString(),
+                        updatedAt: new Date().toISOString(),
+                      }),
+                      decision: optimisticDecisions[claim.claimId],
+                    },
+                  }
+                : claim;
+              const chip = getSentenceTrustChip(effectiveClaim);
                 const isSelected = selectedClaimId === claim.claimId;
                 const confidencePct = Math.round(
                   Math.max(0, Math.min(1, claim.confidence)) * 100,
@@ -451,7 +518,15 @@ export const ReviewerModeSurface = memo(function ReviewerModeSurface({
                     <button
                       type="button"
                       data-testid={`reviewer-claim-${claim.claimId}`}
-                      onClick={() => onSelectClaim(claim)}
+                      onClick={(e) => {
+                if (e.altKey) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  cycleTrustDecision(claim);
+                  return;
+                }
+                onSelectClaim(claim);
+              }}
                       aria-pressed={isSelected}
                       className={`w-full text-left rounded-xl border px-3.5 py-2.5 transition-colors space-y-1.5 ${
                         chip.highlightClass
