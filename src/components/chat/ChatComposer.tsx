@@ -448,6 +448,34 @@ export const ChatComposer = memo(function ChatComposer({
   const showExpandToggle =
     composerExpanded || draft.length >= 160 || draft.split('\n').length > 3;
 
+  const [restoredDraftPill, setRestoredDraftPill] = useState(false);
+  const initialSessionRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    const sid = activeSession?.id ?? '__new__';
+    if (initialSessionRef.current !== sid) {
+      initialSessionRef.current = sid;
+      if (draft.trim().length > 0) {
+        setRestoredDraftPill(true);
+        const t = window.setTimeout(() => setRestoredDraftPill(false), 3000);
+        return () => window.clearTimeout(t);
+      }
+      setRestoredDraftPill(false);
+    }
+  }, [activeSession?.id]);
+
+  // ⌘⇧E / Ctrl+Shift+E toggles full-draft composer expand (#25)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'e') {
+        e.preventDefault();
+        setComposerExpanded((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const handleSelectMentionChip = (chip: ComposerMentionChipData) => {
     addMentionChip(chip);
     if (chip.kind === 'source' && chip.docId && onScopedDocIdsChange) {
@@ -582,6 +610,26 @@ export const ChatComposer = memo(function ChatComposer({
 
         {bannerSlot}
 
+        {restoredDraftPill && draft.trim().length > 0 && (
+          <div
+            data-testid="draft-restored-pill"
+            className="mb-1.5 inline-flex items-center gap-2 rounded-full border border-hairline bg-paper px-2.5 py-0.5 text-[11px] text-ink-muted shadow-2xs"
+          >
+            <span>Draft restored</span>
+            <span className="opacity-40" aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => {
+                setDraft('');
+                tiptapRef.current?.setText('');
+                setRestoredDraftPill(false);
+              }}
+              className="font-medium text-accent hover:underline"
+            >
+              Clear
+            </button>
+          </div>
+        )}
         {draft.trim().length === 0 && !isOrchestrating && !quotedExcerpt && personalizedComposer.suggestions.length > 0 && (
           <div
             data-testid="chat-composer-suggestions"
