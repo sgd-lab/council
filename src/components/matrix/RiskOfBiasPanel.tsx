@@ -398,12 +398,22 @@ export const RiskOfBiasPanel = memo(function RiskOfBiasPanel({
                             )}
                             <input
                               type="text"
+                              autoFocus
                               value={editingTarget.rationale}
                               onChange={(e) =>
                                 setEditingTarget((prev) =>
                                   prev ? { ...prev, rationale: e.target.value } : prev,
                                 )
                               }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && !isSaving) {
+                                  e.preventDefault();
+                                  void handleSaveDomain();
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  setEditingTarget(null);
+                                }
+                              }}
                               placeholder="Rationale…"
                               className="w-full px-2 py-1 text-[11px] bg-paper border border-hairline rounded text-ink focus:outline-none focus:border-accent"
                             />

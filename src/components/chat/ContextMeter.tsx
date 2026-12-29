@@ -2,7 +2,7 @@ import { memo, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { ContextBudgetResponse } from '../../council/longChatTypes';
 import { cn, formatUsd } from '../../lib/utils';
-import { Button, HoverMenu, Spinner } from '../ui';
+import { Button, Popover, PopoverPopup, PopoverTrigger, Spinner } from '../ui';
 import {
   formatTokenCount,
   getContextMeterTone,
@@ -102,7 +102,7 @@ export const ContextMeter = memo(function ContextMeter({
   const tone = getContextMeterTone(ratio);
   const thresholdRatio = budget?.tokenBudgetRatio ?? 0.7;
   const uncompactedTurns = budgetData?.counts.uncompactedTurns ?? 0;
-  const compactDisabled = compacting || isRunActive || uncompactedTurns < 7;
+  const compactDisabled = compacting || isRunActive || uncompactedTurns < 8;
 
   const strokeToneClass =
     tone === 'error'
@@ -123,27 +123,24 @@ export const ContextMeter = memo(function ContextMeter({
     (typeof sessionCostUsd === 'number' && sessionCostUsd > 0);
 
   return (
-    <HoverMenu
-      menuId="context-meter"
+    <Popover
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
         onOpenChange?.(next);
       }}
-      side="top"
-      align="end"
-      sideOffset={6}
-      collisionPadding={8}
-      ariaLabel="Context window breakdown"
-      popupClassName="w-[304px] p-0 overflow-hidden"
-      trigger={
-        <button
-          type="button"
-          aria-label={`Context window usage: ${formatTokenCount(used)} of ${formatTokenCount(limit)} tokens (${pct}%)`}
-          data-testid="context-meter-trigger"
-          title={`Context window: ${pct}% (${formatTokenCount(used)} / ${formatTokenCount(limit)})`}
-          className="inline-flex items-center gap-1.5 h-7 px-1.5 rounded-md hover:bg-recessed transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
-        >
+    >
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            aria-label={`Context window usage: ${formatTokenCount(used)} of ${formatTokenCount(limit)} tokens (${pct}%)`}
+            data-testid="context-meter-trigger"
+            title={`Context window: ${pct}% (${formatTokenCount(used)} / ${formatTokenCount(limit)})`}
+            className="inline-flex items-center gap-1.5 h-7 px-1.5 rounded-md hover:bg-recessed transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+          />
+        }
+      >
         <CircularProgressRing
           pct={pct}
           size={17}
@@ -153,10 +150,15 @@ export const ContextMeter = memo(function ContextMeter({
         <span className={cn('font-mono tabular-nums text-[11px] leading-none whitespace-nowrap', labelToneClass)}>
           {pct}%
         </span>
-        </button>
-      }
-    >
-      <div data-testid="context-meter-popover" className="w-full">
+      </PopoverTrigger>
+
+      <PopoverPopup
+        side="top"
+        align="end"
+        sideOffset={8}
+        data-testid="context-meter-popover"
+        className="w-[288px] max-w-[92vw] p-0 overflow-hidden border border-border-strong bg-surface shadow-lg"
+      >
         {/* Clean circular gauge summary header */}
         <div className="px-3.5 py-3 border-b border-border flex items-center gap-3 bg-desk/50">
           <div className="relative inline-flex items-center justify-center shrink-0">
@@ -322,8 +324,8 @@ export const ContextMeter = memo(function ContextMeter({
             </Button>
           </div>
         )}
-      </div>
-    </HoverMenu>
+      </PopoverPopup>
+    </Popover>
   );
 });
 

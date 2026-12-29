@@ -376,10 +376,14 @@ export const WritingRecordExtension = Extension.create<WritingRecordExtensionOpt
           handleDOMEvents: {
             paste(_view, event) {
               const clipboardText = event.clipboardData?.getData('text/plain') ?? '';
-              pendingPaste = {
-                chars: clipboardText.length,
-                timestamp: Date.now(),
-              };
+              if (clipboardText.length > 0) {
+                pendingPaste = {
+                  chars: clipboardText.length,
+                  timestamp: Date.now(),
+                };
+              } else {
+                pendingPaste = null;
+              }
               return false;
             },
           },

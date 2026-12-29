@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
-import { HoverMenu } from '../ui';
-import { AnimatePresence, motion } from 'motion/react';
+import { useCallback, useEffect, useRef } from 'react';
+import { Popover as PopoverPrimitive } from '@base-ui/react/popover';
+import { motion } from 'motion/react';
 import {
   BookOpenCheck,
   ChevronDown,
@@ -13,7 +13,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { BooksMethodIcon, SealCheckIcon } from '../icons';
-import { COUNCIL_MOTION } from '../../design/motion';
+import { useHoverIntent } from '../../lib/useHoverIntent';
 import { COUNCIL_THEMES, type CouncilTheme } from '../../design/theme';
 import type {
   ReportFontStyle,
@@ -52,6 +52,8 @@ interface StudioMoreMenuProps {
   onChangeTextScale: (scale: ReportTextScale) => void;
   widthMeasure: ReportWidthMeasure;
   onChangeWidthMeasure: (width: ReportWidthMeasure) => void;
+  onOpen?: () => void;
+  siblingOpen?: boolean;
 }
 
 export function StudioMoreMenu({
@@ -84,34 +86,28 @@ export function StudioMoreMenu({
   onChangeTextScale,
   widthMeasure,
   onChangeWidthMeasure,
+  onOpen,
+  siblingOpen = false,
 }: StudioMoreMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
-  const committedThemeRef = useRef<CouncilTheme | undefined>(theme);
-  const committedFontRef = useRef<ReportFontStyle>(fontStyle);
-  const [previewingTheme, setPreviewingTheme] = useState(false);
-  const [previewingFont, setPreviewingFont] = useState(false);
-
-  useEffect(() => {
-    if (!previewingTheme) committedThemeRef.current = theme;
-  }, [theme, previewingTheme]);
-
-  useEffect(() => {
-    if (!previewingFont) committedFontRef.current = fontStyle;
-  }, [fontStyle, previewingFont]);
-
-  const revertThemePreview = () => {
-    if (previewingTheme && committedThemeRef.current && onChangeTheme) {
-      setPreviewingTheme(false);
-      onChangeTheme(committedThemeRef.current);
-    }
-  };
-
-  const revertFontPreview = () => {
-    if (previewingFont) {
-      setPreviewingFont(false);
-      onChangeFontStyle(committedFontRef.current);
-    }
-  };
+  const handleHoverOpenChange = useCallback(
+    (next: boolean) => {
+      if (next) {
+        if (!open) {
+          if (onOpen) onOpen();
+          else onToggle();
+        }
+      } else if (open) {
+        onClose();
+      }
+    },
+    [open, onOpen, onToggle, onClose],
+  );
+  const { triggerHoverProps, popupHoverProps } = useHoverIntent({
+    open,
+    onOpenChange: handleHoverOpenChange,
+    siblingOpen,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -138,50 +134,53 @@ export function StudioMoreMenu({
   const busyAudit = nliAuditBusy || auditBusy;
 
   return (
-    <div ref={menuRef} className="relative">
-      <HoverMenu
-        menuId="studio-more"
+    <div ref={menuRef} className="relative" {...triggerHoverProps}>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        aria-label="More studio actions and reading options"
+        data-testid="report-more-btn"
+        title="More actions, NLI Audit, Outline, Reading Mode & Page Style"
+        className={`p-1.5 rounded-lg transition-colors relative ${
+          open ? 'bg-ink text-paper' : 'text-ink-secondary hover:text-ink hover:bg-recessed'
+        }`}
+      >
+        <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+        {busyAudit && (
+          <motion.span
+            animate={{ opacity: [1, 0.35, 1] }}
+            transition={{ duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
+            className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-signal-active"
+            aria-hidden="true"
+          />
+        )}
+      </button>
+
+      <PopoverPrimitive.Root
         open={open}
         onOpenChange={(next) => {
-          if (next) {
-            if (!open) onToggle();
-          } else {
-            revertThemePreview();
-            revertFontPreview();
-            if (open) onClose();
-          }
+          if (!next) onClose();
         }}
-        side="bottom"
-        align="end"
-        sideOffset={6}
-        collisionPadding={8}
-        ariaLabel="Report studio actions"
-        popupClassName="w-76 max-h-[80vh] overflow-y-auto p-2 space-y-1"
-        trigger={
-          <button
-            type="button"
-            aria-expanded={open}
-            aria-haspopup="menu"
-            aria-label="More studio actions and reading options"
-            data-testid="report-more-btn"
-            title="More actions, NLI Audit, Outline, Reading Mode & Page Style"
-            className={`p-1.5 rounded-lg transition-colors relative ${
-              open ? 'bg-ink text-paper' : 'text-ink-secondary hover:text-ink hover:bg-recessed'
-            }`}
-          >
-            <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
-            {busyAudit && (
-              <motion.span
-                animate={{ opacity: [1, 0.35, 1] }}
-                transition={{ duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
-                className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-signal-active"
-                aria-hidden="true"
-              />
-            )}
-          </button>
-        }
       >
-        <div role="menu" aria-label="Report studio actions" data-testid="report-more-popover" className="space-y-1">
+        <PopoverPrimitive.Portal>
+          <PopoverPrimitive.Positioner
+            anchor={menuRef}
+            side="bottom"
+            align="end"
+            sideOffset={6}
+            collisionPadding={8}
+            className="print-hide z-[90]"
+          >
+            <PopoverPrimitive.Popup
+              role="menu"
+              aria-label="Report studio actions"
+              data-testid="report-more-popover"
+              data-slot="popover-popup"
+              {...popupHoverProps}
+              className="w-76 max-h-[min(80vh,var(--available-height))] overflow-y-auto overscroll-contain popover-surface border border-hairline-strong rounded-xl p-2 space-y-1 outline-none origin-[var(--transform-origin)] transition-[opacity,transform] duration-140 ease-out data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.97] data-[side=bottom]:data-[starting-style]:-translate-y-1 data-[side=top]:data-[starting-style]:translate-y-1 data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.97]"
+            >
             <div className="px-2 pt-0.5 pb-1 text-[10px] font-mono uppercase tracking-[0.07em] text-ink-faint">
               Verification &amp; Epistemics
             </div>
@@ -376,17 +375,7 @@ export function StudioMoreMenu({
                           <button
                             key={t.id}
                             type="button"
-                            onMouseEnter={() => {
-                              if (!previewingTheme) committedThemeRef.current = theme;
-                              setPreviewingTheme(true);
-                              onChangeTheme(t.id);
-                            }}
-                            onMouseLeave={revertThemePreview}
-                            onClick={() => {
-                              committedThemeRef.current = t.id;
-                              setPreviewingTheme(false);
-                              onChangeTheme(t.id);
-                            }}
+                            onClick={() => onChangeTheme(t.id)}
                             className={`flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-medium transition-all ${
                               active
                                 ? 'border-accent bg-accent-tint text-ink'
@@ -411,17 +400,7 @@ export function StudioMoreMenu({
                   <div className="grid grid-cols-2 gap-1 p-0.5 bg-paper border border-hairline rounded-md">
                     <button
                       type="button"
-                      onMouseEnter={() => {
-                        if (!previewingFont) committedFontRef.current = fontStyle;
-                        setPreviewingFont(true);
-                        onChangeFontStyle('serif');
-                      }}
-                      onMouseLeave={revertFontPreview}
-                      onClick={() => {
-                        committedFontRef.current = 'serif';
-                        setPreviewingFont(false);
-                        onChangeFontStyle('serif');
-                      }}
+                      onClick={() => onChangeFontStyle('serif')}
                       className={`py-1 text-[11.5px] font-medium rounded transition-all font-editorial ${
                         fontStyle === 'serif'
                           ? 'bg-elevated text-ink shadow-xs'
@@ -432,17 +411,7 @@ export function StudioMoreMenu({
                     </button>
                     <button
                       type="button"
-                      onMouseEnter={() => {
-                        if (!previewingFont) committedFontRef.current = fontStyle;
-                        setPreviewingFont(true);
-                        onChangeFontStyle('sans');
-                      }}
-                      onMouseLeave={revertFontPreview}
-                      onClick={() => {
-                        committedFontRef.current = 'sans';
-                        setPreviewingFont(false);
-                        onChangeFontStyle('sans');
-                      }}
+                      onClick={() => onChangeFontStyle('sans')}
                       className={`py-1 text-[11.5px] font-medium rounded transition-all ${
                         fontStyle === 'sans'
                           ? 'bg-elevated text-ink shadow-xs'
@@ -497,8 +466,10 @@ export function StudioMoreMenu({
                 </div>
               </div>
             )}
-        </div>
-      </HoverMenu>
+            </PopoverPrimitive.Popup>
+          </PopoverPrimitive.Positioner>
+        </PopoverPrimitive.Portal>
+      </PopoverPrimitive.Root>
     </div>
   );
 }

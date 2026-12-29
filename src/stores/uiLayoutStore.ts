@@ -124,13 +124,49 @@ export interface UiLayoutStoreState {
   setToastHovered: (hovered: boolean) => void;
 }
 
+const UI_LAYOUT_STORAGE_KEY = 'council.uiLayout.v1';
+
+interface PersistedUiLayout {
+  railCollapsed?: boolean;
+  sidebarWidth?: number;
+  chatWidthPct?: number;
+  studioOpen?: boolean;
+}
+
+function loadPersistedUiLayout(): PersistedUiLayout {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(UI_LAYOUT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as PersistedUiLayout;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePersistedUiLayout(patchObj: PersistedUiLayout): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const next = { ...loadPersistedUiLayout(), ...patchObj };
+    window.localStorage.setItem(UI_LAYOUT_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota
+  }
+}
+
+const initialLayout = loadPersistedUiLayout();
+
 export const useUiLayoutStore = create<UiLayoutStoreState>((set) => ({
-  railCollapsed: false,
-  sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
+  railCollapsed: typeof initialLayout.railCollapsed === 'boolean' ? initialLayout.railCollapsed : false,
+  sidebarWidth:
+    typeof initialLayout.sidebarWidth === 'number' && Number.isFinite(initialLayout.sidebarWidth)
+      ? Math.max(MIN_SIDEBAR_WIDTH, Math.min(420, Math.round(initialLayout.sidebarWidth)))
+      : DEFAULT_SIDEBAR_WIDTH,
   mobileRailOpen: false,
   subagentTreeOpen: true,
 
-  studioOpen: true,
+  studioOpen: typeof initialLayout.studioOpen === 'boolean' ? initialLayout.studioOpen : true,
   studioPanelMode: 'document',
   reportSurfaceMode: 'document',
   rightPanelTab: 'report',
@@ -149,7 +185,10 @@ export const useUiLayoutStore = create<UiLayoutStoreState>((set) => ({
   showSpawnModal: false,
 
   mobileFocus: 'chat',
-  chatWidthPct: DEFAULT_CHAT_WIDTH_PCT,
+  chatWidthPct:
+    typeof initialLayout.chatWidthPct === 'number' && Number.isFinite(initialLayout.chatWidthPct)
+      ? Math.max(26, Math.min(62, Math.round(initialLayout.chatWidthPct)))
+      : DEFAULT_CHAT_WIDTH_PCT,
   layoutSize: 'split',
   isDraggingSplit: false,
 
@@ -164,7 +203,12 @@ export const useUiLayoutStore = create<UiLayoutStoreState>((set) => ({
   toastNotice: null,
   toastHovered: false,
 
-  setRailCollapsed: (next) => set((s) => ({ railCollapsed: resolveUpdater(s.railCollapsed, next) })),
+  setRailCollapsed: (next) =>
+    set((s) => {
+      const railCollapsed = resolveUpdater(s.railCollapsed, next);
+      savePersistedUiLayout({ railCollapsed });
+      return { railCollapsed };
+    }),
   setSidebarWidth: (next) =>
     set((s) => {
       const maxWidth =
@@ -172,15 +216,24 @@ export const useUiLayoutStore = create<UiLayoutStoreState>((set) => ({
       const clamped = Math.round(
         Math.min(maxWidth, Math.max(MIN_SIDEBAR_WIDTH, resolveUpdater(s.sidebarWidth, next))),
       );
+      savePersistedUiLayout({ sidebarWidth: clamped });
       return { sidebarWidth: clamped };
     }),
-  resetSidebarWidth: () => set({ sidebarWidth: DEFAULT_SIDEBAR_WIDTH }),
+  resetSidebarWidth: () => {
+    savePersistedUiLayout({ sidebarWidth: DEFAULT_SIDEBAR_WIDTH });
+    set({ sidebarWidth: DEFAULT_SIDEBAR_WIDTH });
+  },
   setMobileRailOpen: (next) =>
     set((s) => ({ mobileRailOpen: resolveUpdater(s.mobileRailOpen, next) })),
   setSubagentTreeOpen: (next) =>
     set((s) => ({ subagentTreeOpen: resolveUpdater(s.subagentTreeOpen, next) })),
 
-  setStudioOpen: (next) => set((s) => ({ studioOpen: resolveUpdater(s.studioOpen, next) })),
+  setStudioOpen: (next) =>
+    set((s) => {
+      const studioOpen = resolveUpdater(s.studioOpen, next);
+      savePersistedUiLayout({ studioOpen });
+      return { studioOpen };
+    }),
   setStudioPanelMode: (next) =>
     set((s) => {
       const studioPanelMode = resolveUpdater(s.studioPanelMode, next);
@@ -323,8 +376,15 @@ export const useUiLayoutStore = create<UiLayoutStoreState>((set) => ({
 
   setMobileFocus: (next) => set((s) => ({ mobileFocus: resolveUpdater(s.mobileFocus, next) })),
   setChatWidthPct: (next) =>
-    set((s) => ({ chatWidthPct: Math.min(62, Math.max(26, resolveUpdater(s.chatWidthPct, next))) })),
-  resetChatWidthPct: () => set({ chatWidthPct: DEFAULT_CHAT_WIDTH_PCT }),
+    set((s) => {
+      const chatWidthPct = Math.min(62, Math.max(26, resolveUpdater(s.chatWidthPct, next)));
+      savePersistedUiLayout({ chatWidthPct });
+      return { chatWidthPct };
+    }),
+  resetChatWidthPct: () => {
+    savePersistedUiLayout({ chatWidthPct: DEFAULT_CHAT_WIDTH_PCT });
+    set({ chatWidthPct: DEFAULT_CHAT_WIDTH_PCT });
+  },
   setLayoutSize: (next) => set((s) => ({ layoutSize: resolveUpdater(s.layoutSize, next) })),
   setIsDraggingSplit: (next) =>
     set((s) => ({ isDraggingSplit: resolveUpdater(s.isDraggingSplit, next) })),

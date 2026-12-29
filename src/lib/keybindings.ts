@@ -430,12 +430,24 @@ export function shortcutLabelForCommand(
   if (match.shortcut.ctrlKey) parts.push(isMac ? '⌃' : 'Ctrl');
   if (match.shortcut.altKey) parts.push(isMac ? '⌥' : 'Alt');
   if (match.shortcut.shiftKey) parts.push(isMac ? '⇧' : 'Shift');
+  const SPECIAL_KEY_LABELS: Record<string, string> = {
+    ' ': 'Space',
+    escape: 'Esc',
+    enter: '↵',
+    arrowup: '↑',
+    arrowdown: '↓',
+    arrowleft: '←',
+    arrowright: '→',
+    backspace: '⌫',
+    delete: 'Del',
+    tab: 'Tab',
+  };
+  const lowerKey = match.shortcut.key.toLowerCase();
   const keyLabel =
-    match.shortcut.key === ' '
-      ? 'Space'
-      : match.shortcut.key.length === 1
-        ? match.shortcut.key.toUpperCase()
-        : match.shortcut.key.charAt(0).toUpperCase() + match.shortcut.key.slice(1);
+    SPECIAL_KEY_LABELS[lowerKey] ??
+    (match.shortcut.key.length === 1
+      ? match.shortcut.key.toUpperCase()
+      : match.shortcut.key.charAt(0).toUpperCase() + match.shortcut.key.slice(1));
   parts.push(keyLabel);
   return isMac ? parts.join('') : parts.join('+');
 }
