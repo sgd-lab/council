@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { NormalizedBox } from './pdfPassageHelpers';
 import {
   getHighlightColorMeta,
@@ -34,6 +34,7 @@ export interface PdfPageCanvasProps {
   onSelectAnnotation?: (annotation: PdfAnnotationRecord) => void;
   ring: boolean;
   register: (pageNumber: number, el: HTMLDivElement | null) => void;
+  onRegionCrop?: (payload: { pageNumber: number; bbox: NormalizedBox; dataUrl: string }) => void;
 }
 
 export function PdfPageCanvas({
@@ -48,11 +49,74 @@ export function PdfPageCanvas({
   onSelectAnnotation,
   ring,
   register,
+  onRegionCrop,
 }: PdfPageCanvasProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const [visible, setVisible] = useState(false);
+  const [cropRect, setCropRect] = useState<{ startX: number; startY: number; curX: number; curY: number } | null>(null);
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!e.altKey || e.button !== 0 || !onRegionCrop || !wrapRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = wrapRef.current.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    const y = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setCropRect({ startX: x, startY: y, curX: x, curY: y });
+  };
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!cropRect || !wrapRef.current) return;
+    e.preventDefault();
+    const rect = wrapRef.current.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    const y = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+    setCropRect((prev) => (prev ? { ...prev, curX: x, curY: y } : null));
+  };
+
+  const handlePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!cropRect || !wrapRef.current || !canvasRef.current || !onRegionCrop) {
+      setCropRect(null);
+      return;
+    }
+    e.preventDefault();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    const rect = wrapRef.current.getBoundingClientRect();
+    const left = Math.min(cropRect.startX, cropRect.curX);
+    const top = Math.min(cropRect.startY, cropRect.curY);
+    const w = Math.abs(cropRect.curX - cropRect.startX);
+    const h = Math.abs(cropRect.curY - cropRect.startY);
+    setCropRect(null);
+    if (w < 12 || h < 12 || rect.width <= 0 || rect.height <= 0) return;
+
+    const nx = left / rect.width;
+    const ny = top / rect.height;
+    const nw = w / rect.width;
+    const nh = h / rect.height;
+    const src = canvasRef.current;
+    if (src.width <= 0 || src.height <= 0) return;
+    const out = document.createElement('canvas');
+    const sx = Math.floor(nx * src.width);
+    const sy = Math.floor(ny * src.height);
+    const sw = Math.max(1, Math.floor(nw * src.width));
+    const sh = Math.max(1, Math.floor(nh * src.height));
+    out.width = sw;
+    out.height = sh;
+    const octx = out.getContext('2d');
+    if (!octx) return;
+    octx.drawImage(src, sx, sy, sw, sh, 0, 0, sw, sh);
+    try {
+      const dataUrl = out.toDataURL('image/png');
+      onRegionCrop({ pageNumber, bbox: [nx, ny, nw, nh], dataUrl });
+    } catch {
+      // Ignore tainted canvas errors
+    }
+  };
 
   const width = size.w * scale;
   const height = size.h * scale;
@@ -156,9 +220,13 @@ export function PdfPageCanvas({
     <div
       ref={wrapRef}
       data-page={pageNumber}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={() => setCropRect(null)}
       className={`relative mx-auto mb-4 bg-white shadow-sm border border-hairline ${
         ring ? 'ring-2 ring-signal-warn pdf-pv-pulse' : ''
-      }`}
+      } ${cropRect ? 'cursor-crosshair select-none' : ''}`}
       style={{ width, height }}
     >
       <canvas ref={canvasRef} style={{ width, height, display: 'block' }} />
@@ -242,6 +310,18 @@ export function PdfPageCanvas({
             );
           })}
         </div>
+      )}
+      {cropRect && (
+        <div
+          data-testid="pdf-region-crop-marquee"
+          className="pointer-events-none absolute z-[4] border-2 border-dashed border-accent bg-accent/15 rounded-[2px]"
+          style={{
+            left: Math.min(cropRect.startX, cropRect.curX),
+            top: Math.min(cropRect.startY, cropRect.curY),
+            width: Math.abs(cropRect.curX - cropRect.startX),
+            height: Math.abs(cropRect.curY - cropRect.startY),
+          }}
+        />
       )}
       <span className="absolute bottom-1 right-2 z-[3] font-mono text-[10px] text-ink-muted select-none pointer-events-none">
         {pageNumber}

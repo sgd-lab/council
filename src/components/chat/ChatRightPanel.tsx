@@ -9,7 +9,7 @@
  *  - Subagents list (`SubagentsPanel`) & SideThreadPane (`SideThreadPane`)
  */
 
-import { lazy, memo, Suspense, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { FileSearch } from 'lucide-react';
 import type { LibraryDocument } from '../../council/client';
 import type { CouncilSession, ModelCatalogEntry } from '../../council/types';
@@ -94,6 +94,26 @@ export const ChatRightPanel = memo(function ChatRightPanel({
   hideHeader = false,
   children,
 }: ChatRightPanelProps) {
+  const activeSlot =
+    activeTab === 'pdf' || activeTab === 'storm' || activeTab === 'matrix' || activeTab === 'runs'
+      ? activeTab
+      : 'primary';
+
+  const [mountedSlots, setMountedSlots] = useState<Set<string>>(() => new Set([activeSlot]));
+
+  useEffect(() => {
+    setMountedSlots((prev) => {
+      if (prev.has(activeSlot)) return prev;
+      const next = new Set(prev);
+      next.add(activeSlot);
+      return next;
+    });
+  }, [activeSlot]);
+
+  useEffect(() => {
+    setMountedSlots(new Set([activeSlot]));
+  }, [session?.id]);
+
   return (
     <div
       data-slot="right-panel"
@@ -118,104 +138,142 @@ export const ChatRightPanel = memo(function ChatRightPanel({
         data-active-surface={activeTab}
         className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface"
       >
-        {activeTab === 'pdf' ? (
-          activePdfDoc ? (
-            <Suspense fallback={<WorkspaceViewFallback label="PDF Passage Viewer" />}>
+        {(mountedSlots.has('pdf') || activeSlot === 'pdf') && (
+          <div
+            data-keepalive-slot="pdf"
+            inert={activeSlot !== 'pdf' || undefined}
+            className={activeSlot === 'pdf' ? 'flex-1 min-h-0 flex flex-col overflow-hidden bg-surface' : 'hidden'}
+          >
+            {activePdfDoc ? (
+              <Suspense fallback={<WorkspaceViewFallback label="PDF Passage Viewer" />}>
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface">
+                  <PdfPassageViewer
+                    docId={activePdfDoc.id}
+                    page={activePdfPage}
+                    highlight={activePdfHighlight}
+                    targetBbox={activePdfHighlight?.bbox ?? null}
+                    highlightCellText={activePdfHighlight?.text ?? null}
+                    textFallback={activePdfTextFallback ?? undefined}
+                    title={activePdfDoc.title || activePdfDoc.filename}
+                    docKind={activePdfDoc.kind}
+                    filename={activePdfDoc.filename}
+                    wordCount={activePdfDoc.wordCount}
+                    onOpenBesideDraft={
+                      onOpenPdfBesideDraft
+                        ? () => onOpenPdfBesideDraft(activePdfDoc, activePdfPage)
+                        : undefined
+                    }
+                    onInsertCitedQuote={onInsertCitedQuote}
+                    onClose={onClosePdf ?? (() => onSelectTab('report'))}
+                  />
+                </div>
+              </Suspense>
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-surface">
+                <div className="max-w-md w-full space-y-4">
+                  <FileSearch className="size-7 text-muted-foreground mx-auto" aria-hidden="true" />
+                  <div className="space-y-1.5">
+                    <h3 className="font-editorial text-lg font-medium text-foreground">
+                      Select a document to inspect
+                    </h3>
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      Choose a PDF or source from your Library to inspect bounding-box citations and margin annotations.
+                    </p>
+                  </div>
+                  {libraryDocuments.length > 0 && onSelectPdfDoc && (
+                    <div className="rounded-lg border border-border divide-y divide-border text-left overflow-hidden">
+                      {libraryDocuments.slice(0, 6).map((doc) => (
+                        <button
+                          key={doc.id}
+                          type="button"
+                          onClick={() => onSelectPdfDoc(doc)}
+                          className="w-full px-3 py-2 text-xs text-foreground hover:bg-recessed truncate text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                        >
+                          {doc.title || doc.filename}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {onOpenLibrary && (
+                    <div className="pt-1">
+                      <Button variant="outline" size="sm" onClick={onOpenLibrary}>
+                        Browse Library
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {session && (mountedSlots.has('storm') || activeSlot === 'storm') && (
+          <div
+            data-keepalive-slot="storm"
+            inert={activeSlot !== 'storm' || undefined}
+            className={activeSlot === 'storm' ? 'flex-1 min-h-0 flex flex-col overflow-hidden bg-surface' : 'hidden'}
+          >
+            <Suspense fallback={<WorkspaceViewFallback label="STORM Roundtable" />}>
               <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface">
-                <PdfPassageViewer
-                  docId={activePdfDoc.id}
-                  page={activePdfPage}
-                  highlight={activePdfHighlight}
-                  targetBbox={activePdfHighlight?.bbox ?? null}
-                  highlightCellText={activePdfHighlight?.text ?? null}
-                  textFallback={activePdfTextFallback ?? undefined}
-                  title={activePdfDoc.title || activePdfDoc.filename}
-                  docKind={activePdfDoc.kind}
-                  filename={activePdfDoc.filename}
-                  wordCount={activePdfDoc.wordCount}
-                  onOpenBesideDraft={
-                    onOpenPdfBesideDraft
-                      ? () => onOpenPdfBesideDraft(activePdfDoc, activePdfPage)
-                      : undefined
-                  }
-                  onInsertCitedQuote={onInsertCitedQuote}
-                  onClose={onClosePdf ?? (() => onSelectTab('report'))}
+                <StormRoundtablePanel
+                  session={session}
+                  models={models}
+                  onInspectEvidence={(id) => {
+                    onInspectEvidence?.(id);
+                  }}
+                  onApplyManuscriptPatch={onApplyManuscriptPatch}
+                  onSessionUpdated={onSessionUpdated}
                 />
               </div>
             </Suspense>
-          ) : (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-surface">
-              <div className="max-w-md w-full space-y-4">
-                <FileSearch className="size-7 text-muted-foreground mx-auto" aria-hidden="true" />
-                <div className="space-y-1.5">
-                  <h3 className="font-editorial text-lg font-medium text-foreground">
-                    Select a document to inspect
-                  </h3>
-                  <p className="text-xs text-muted-foreground leading-relaxed">
-                    Choose a PDF or source from your Library to inspect bounding-box citations and margin annotations.
-                  </p>
-                </div>
-                {libraryDocuments.length > 0 && onSelectPdfDoc && (
-                  <div className="rounded-lg border border-border divide-y divide-border text-left overflow-hidden">
-                    {libraryDocuments.slice(0, 6).map((doc) => (
-                      <button
-                        key={doc.id}
-                        type="button"
-                        onClick={() => onSelectPdfDoc(doc)}
-                        className="w-full px-3 py-2 text-xs text-foreground hover:bg-recessed truncate text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
-                      >
-                        {doc.title || doc.filename}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {onOpenLibrary && (
-                  <div className="pt-1">
-                    <Button variant="outline" size="sm" onClick={onOpenLibrary}>
-                      Browse Library
-                    </Button>
-                  </div>
-                )}
+          </div>
+        )}
+
+        {session && (mountedSlots.has('matrix') || activeSlot === 'matrix') && (
+          <div
+            data-keepalive-slot="matrix"
+            inert={activeSlot !== 'matrix' || undefined}
+            className={activeSlot === 'matrix' ? 'flex-1 min-h-0 flex flex-col overflow-hidden bg-surface' : 'hidden'}
+          >
+            <Suspense fallback={<WorkspaceViewFallback label="Evidence Matrix" />}>
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface">
+                <ExtractionMatrixPanel
+                  session={session}
+                  onInspectEvidence={(id) => {
+                    onInspectEvidence?.(id);
+                  }}
+                  onOpenOverview={onOpenOverview}
+                  onOpenLibraryPassage={onOpenLibraryPassage}
+                  onInsertTableIntoManuscript={onInsertTableIntoManuscript}
+                  onSessionUpdated={onSessionUpdated}
+                />
               </div>
-            </div>
-          )
-        ) : activeTab === 'storm' && session ? (
-          <Suspense fallback={<WorkspaceViewFallback label="STORM Roundtable" />}>
-            <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface">
-              <StormRoundtablePanel
-                session={session}
-                models={models}
-                onInspectEvidence={(id) => {
-                  onInspectEvidence?.(id);
-                }}
-                onApplyManuscriptPatch={onApplyManuscriptPatch}
-                onSessionUpdated={onSessionUpdated}
-              />
-            </div>
-          </Suspense>
-        ) : activeTab === 'matrix' && session ? (
-          <Suspense fallback={<WorkspaceViewFallback label="Evidence Matrix" />}>
-            <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface">
-              <ExtractionMatrixPanel
-                session={session}
-                onInspectEvidence={(id) => {
-                  onInspectEvidence?.(id);
-                }}
-                onOpenOverview={onOpenOverview}
-                onOpenLibraryPassage={onOpenLibraryPassage}
-                onInsertTableIntoManuscript={onInsertTableIntoManuscript}
-                onSessionUpdated={onSessionUpdated}
-              />
-            </div>
-          </Suspense>
-        ) : activeTab === 'runs' && session ? (
-          <Suspense fallback={<WorkspaceViewFallback label="Run Timeline" />}>
-            <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface">
-              <RunTimelineView councilId={session.id} />
-            </div>
-          </Suspense>
-        ) : (
-          children
+            </Suspense>
+          </div>
+        )}
+
+        {session && (mountedSlots.has('runs') || activeSlot === 'runs') && (
+          <div
+            data-keepalive-slot="runs"
+            inert={activeSlot !== 'runs' || undefined}
+            className={activeSlot === 'runs' ? 'flex-1 min-h-0 flex flex-col overflow-hidden bg-surface' : 'hidden'}
+          >
+            <Suspense fallback={<WorkspaceViewFallback label="Run Timeline" />}>
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface">
+                <RunTimelineView councilId={session.id} />
+              </div>
+            </Suspense>
+          </div>
+        )}
+
+        {(mountedSlots.has('primary') || activeSlot === 'primary') && (
+          <div
+            data-keepalive-slot="primary"
+            inert={activeSlot !== 'primary' || undefined}
+            className={activeSlot === 'primary' ? 'flex-1 min-h-0 flex flex-col overflow-hidden bg-surface' : 'hidden'}
+          >
+            {children}
+          </div>
         )}
       </div>
     </div>

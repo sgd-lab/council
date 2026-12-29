@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUpRight,
@@ -69,6 +69,42 @@ export const ProviderKeyCard = memo(function ProviderKeyCard({
   onDiscoverOllama,
 }: ProviderKeyCardProps) {
   const isLlm = entry.category === 'llm';
+  const [armedDelete, setArmedDelete] = useState(false);
+  const armedDeleteTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!isExpanded) {
+      setArmedDelete(false);
+      if (armedDeleteTimerRef.current !== null) {
+        window.clearTimeout(armedDeleteTimerRef.current);
+        armedDeleteTimerRef.current = null;
+      }
+    }
+    return () => {
+      if (armedDeleteTimerRef.current !== null) {
+        window.clearTimeout(armedDeleteTimerRef.current);
+        armedDeleteTimerRef.current = null;
+      }
+    };
+  }, [isExpanded]);
+
+  const handleDeleteClick = () => {
+    if (!armedDelete) {
+      setArmedDelete(true);
+      if (armedDeleteTimerRef.current !== null) window.clearTimeout(armedDeleteTimerRef.current);
+      armedDeleteTimerRef.current = window.setTimeout(() => {
+        armedDeleteTimerRef.current = null;
+        setArmedDelete(false);
+      }, 3500);
+      return;
+    }
+    if (armedDeleteTimerRef.current !== null) {
+      window.clearTimeout(armedDeleteTimerRef.current);
+      armedDeleteTimerRef.current = null;
+    }
+    setArmedDelete(false);
+    onDeleteKey(entry.id, entry.name);
+  };
 
   const sourceBadge = entry.isLocal
     ? { label: 'Local', cls: 'text-signal-done' }
@@ -274,12 +310,19 @@ export const ProviderKeyCard = memo(function ProviderKeyCard({
                       type="button"
                       whileTap={COUNCIL_MOTION.tactileTap}
                       disabled={isBusy}
-                      onClick={() => onDeleteKey(entry.id, entry.name)}
-                      title="Remove vault key"
-                      aria-label={`Remove ${entry.name} vault key`}
-                      className="p-2 rounded-xl border border-error-border bg-error-tint text-signal-error hover:opacity-85 transition-opacity disabled:opacity-45"
+                      onClick={handleDeleteClick}
+                      title={armedDelete ? 'Click again to remove vault key' : 'Remove vault key'}
+                      aria-label={
+                        armedDelete
+                          ? `Confirm remove ${entry.name} vault key`
+                          : `Remove ${entry.name} vault key`
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-xl border border-error-border bg-error-tint text-signal-error hover:opacity-90 transition-all disabled:opacity-45 ${
+                        armedDelete ? 'px-3 py-2 text-[12px] font-semibold' : 'p-2'
+                      }`}
                     >
                       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      {armedDelete && <span>Confirm?</span>}
                     </motion.button>
                   )}
                 </div>
