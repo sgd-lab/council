@@ -40,7 +40,6 @@ import {
 import type { StudioFeatureComponentProps } from './featurePanelRegistry';
 import { ResponseLetterModal } from './ResponseLetterModal';
 import { Button, EmptyState, OptionSelect, Skeleton } from '../ui';
-import { setHoverDiffPreview } from '../../lib/citationHighlightBus';
 
 type RoundTripFilterTab = 'all' | 'accept' | 'answer' | 'find_evidence' | 'resolved';
 
@@ -125,6 +124,8 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
 
   // Response Letter Modal state
   const [letterModalOpen, setLetterModalOpen] = useState(false);
+  const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null);
+  const armedDeleteTimerRef = useRef<number | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadAbortRef = useRef<AbortController | null>(null);
@@ -168,6 +169,7 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
     return () => {
       loadAbortRef.current?.abort();
       vaultAbortRef.current?.abort();
+      if (armedDeleteTimerRef.current !== null) window.clearTimeout(armedDeleteTimerRef.current);
     };
   }, [loadSessionImports]);
 
@@ -455,6 +457,20 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
 
   const handleDeleteImport = useCallback(
     async (importId: string) => {
+      if (armedDeleteId !== importId) {
+        setArmedDeleteId(importId);
+        if (armedDeleteTimerRef.current !== null) window.clearTimeout(armedDeleteTimerRef.current);
+        armedDeleteTimerRef.current = window.setTimeout(() => {
+          armedDeleteTimerRef.current = null;
+          setArmedDeleteId((prev) => (prev === importId ? null : prev));
+        }, 3500);
+        return;
+      }
+      if (armedDeleteTimerRef.current !== null) {
+        window.clearTimeout(armedDeleteTimerRef.current);
+        armedDeleteTimerRef.current = null;
+      }
+      setArmedDeleteId(null);
       setErrorMessage(null);
       try {
         await councilClient.deleteRoundTripImport(importId);
@@ -464,7 +480,7 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
         setErrorMessage(err instanceof Error ? err.message : 'Failed to delete import.');
       }
     },
-    [loadSessionImports, onShowToast],
+    [armedDeleteId, loadSessionImports, onShowToast],
   );
 
   const acceptedPendingCount = useMemo(
@@ -642,11 +658,16 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
             <button
               type="button"
               onClick={() => void handleDeleteImport(activeImport.id)}
-              title="Delete this import"
-              aria-label="Delete this import"
-              className="rounded-lg border border-hairline bg-surface p-1.5 text-ink-muted hover:text-signal-error hover:border-error-border transition-colors"
+              title={armedDeleteId === activeImport.id ? 'Click again to confirm deletion' : 'Delete this import'}
+              aria-label={armedDeleteId === activeImport.id ? 'Confirm delete import' : 'Delete this import'}
+              className={`inline-flex items-center gap-1 rounded-lg border transition-colors ${
+                armedDeleteId === activeImport.id
+                  ? 'border-error-border bg-error-tint px-2 py-1.5 text-[11px] font-medium text-signal-error'
+                  : 'border-hairline bg-surface p-1.5 text-ink-muted hover:text-signal-error hover:border-error-border'
+              }`}
             >
               <Trash2 className="h-3.5 w-3.5" />
+              {armedDeleteId === activeImport.id && <span>Confirm?</span>}
             </button>
           </div>
         )}
@@ -913,20 +934,7 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
                   </div>
                 )}
 
-                {/* Visual Diff / Supervisor Comment (#39 hover-to-preview inline diff) */}
-                <div
-                  onMouseEnter={() => {
-                    if (item.anchorText || item.proposedText) {
-                      setHoverDiffPreview({
-                        id: item.id,
-                        originalText: item.anchorText || '',
-                        suggestedText: item.proposedText || '',
-                        sourceLabel: item.author ? `Supervisor (${item.author})` : 'Supervisor Edit',
-                      });
-                    }
-                  }}
-                  onMouseLeave={() => setHoverDiffPreview(null)}
-                >
+                {/* Visual Diff / Supervisor Comment */}
                 {item.kind === 'deletion' ? (
                   <div className="rounded-lg border border-error-border bg-error-tint/70 px-2.5 py-1.5 text-xs text-signal-error">
                     <span className="font-mono font-semibold mr-1.5">-</span>
@@ -949,7 +957,6 @@ export const SupervisorRoundTripPanel = memo(function SupervisorRoundTripPanel({
                   </div>
                 )}
 
-                </div>
                 {/* Triage Rationale */}
                 <div className="flex items-center gap-1.5 text-[10.5px] text-ink-muted">
                   <Sparkles className="h-3 w-3 text-accent shrink-0" />
