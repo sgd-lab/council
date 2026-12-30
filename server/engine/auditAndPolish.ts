@@ -91,7 +91,7 @@ export function buildCitedOnlyReferenceLedger(
 
   const evidenceById = new Map<string, EvidenceRecord>();
   for (const ev of evidence) {
-    if (!ev || ev.isRetracted) continue;
+    if (!ev || ev.isRetracted || ev.tierBlocked) continue;
     evidenceById.set(ev.id.toLowerCase(), ev);
   }
 
@@ -148,6 +148,12 @@ export function polishAndVerifyReportMarkdown(
     codeFences.push(block);
     return `__COUNCIL_FENCE_${idx}__`;
   });
+  const inlineCodes: string[] = [];
+  out = out.replace(/`[^`\n]+`/g, (span) => {
+    const idx = inlineCodes.length;
+    inlineCodes.push(span);
+    return `__COUNCIL_INLINE_${idx}__`;
+  });
 
   out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_m, inner: string) => `\n\n$$\n${inner.trim()}\n$$\n\n`);
   out = out.replace(/([^\n])\s*\$\$([^\n$]+?)\$\$/g, (_m, before: string, expr: string) => `${before}\n\n$$${expr}$$\n\n`);
@@ -171,8 +177,9 @@ export function polishAndVerifyReportMarkdown(
       if (validIds.length === 0) return '';
       return `[${Array.from(new Set(validIds)).join(', ')}]`;
     });
-    out = out.replace(/(?<!\])\[(\d{1,3})\](?!\()/g, (full, numStr: string) => {
+    out = out.replace(/(?<![\]\w])\[(\d{1,3})\](?!\()/g, (full, numStr: string) => {
       const n = Number.parseInt(numStr, 10);
+      if (n === 0) return full;
       if (normalizedValidIds) return normalizedValidIds.has(`ev-${n}`) ? full : '';
       return n >= 1 && n <= evidenceCount ? full : '';
     });
@@ -195,6 +202,7 @@ export function polishAndVerifyReportMarkdown(
   }
   out = dedupedLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 
+  out = out.replace(/__COUNCIL_INLINE_(\d+)__/g, (_m, idxStr: string) => inlineCodes[Number(idxStr)] ?? '');
   out = out.replace(/__COUNCIL_FENCE_(\d+)__/g, (_m, idxStr: string) => codeFences[Number(idxStr)] ?? '');
   return out;
 }
