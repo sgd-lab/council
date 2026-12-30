@@ -137,13 +137,15 @@ export function useWorkspaceTabs({
     setActiveTabId(tab.id);
   }, []);
 
+  const closedTabsRef = useRef(closedTabs);
+  closedTabsRef.current = closedTabs;
+
   const handleReopenClosedTab = useCallback(() => {
-    setClosedTabs((prev) => {
-      if (prev.length === 0) return prev;
-      const [latest, ...rest] = prev;
-      openOrFocusTab({ ...latest, pinned: false });
-      return rest;
-    });
+    const current = closedTabsRef.current;
+    if (current.length === 0) return;
+    const [latest, ...rest] = current;
+    setClosedTabs(rest);
+    openOrFocusTab({ ...latest, pinned: false });
   }, [openOrFocusTab]);
 
   const handleCloseTab = useCallback(

@@ -331,16 +331,20 @@ export function useAbortableQuery<T>(
 
   const mutate = useCallback(
     (updater: T | ((prev: T | undefined) => T)) => {
+      let nextValue: T | undefined;
+      let hasNext = false;
       setData((prev) => {
         const next =
           typeof updater === 'function'
             ? (updater as (p: T | undefined) => T)(prev)
             : updater;
-        if (key) {
-          cache.set(key, next);
-        }
+        nextValue = next;
+        hasNext = true;
         return next;
       });
+      if (key && hasNext) {
+        cache.set(key, nextValue as T);
+      }
       setStatus('success');
       setError(null);
       setIsStale(false);

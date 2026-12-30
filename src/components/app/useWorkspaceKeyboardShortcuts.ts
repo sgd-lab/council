@@ -67,7 +67,11 @@ export function useWorkspaceKeyboardShortcuts({
   navigateToMode,
 }: UseWorkspaceKeyboardShortcutsOptions) {
   useEffect(() => {
-    const keybindingsConfig = loadSavedKeybindingsConfig();
+    let keybindingsConfig = loadSavedKeybindingsConfig();
+    const onKeybindingsRefresh = () => {
+      keybindingsConfig = loadSavedKeybindingsConfig();
+    };
+    window.addEventListener('storage', onKeybindingsRefresh);
     const onKeyDown = (e: KeyboardEvent) => {
       const editable = isEditableTarget(e.target);
       const modalOpen = commandOpen || shortcutsOpen || importModalOpen || showSpawnModal;
@@ -263,7 +267,10 @@ export function useWorkspaceKeyboardShortcuts({
     };
 
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('storage', onKeybindingsRefresh);
+    };
   }, [
     commandOpen,
     setCommandOpen,

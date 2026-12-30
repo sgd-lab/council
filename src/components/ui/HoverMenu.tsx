@@ -260,9 +260,15 @@ export function HoverMenu({
     [closeGraceMs, disableHover, isOpen, pinned, setOpenState],
   );
 
+  const suppressNextCloseRef = useRef(false);
+
   const handleTriggerClick = useCallback(() => {
     if (isOpen && pinned) {
       setOpenState(false, false);
+    } else if (isOpen && !pinned) {
+      // Base UI Trigger toggles open -> false on click; suppress that close so click pins the menu.
+      suppressNextCloseRef.current = true;
+      setOpenState(true, true);
     } else {
       setOpenState(true, true);
     }
@@ -270,6 +276,11 @@ export function HoverMenu({
 
   const handleRootOpenChange = useCallback(
     (next: boolean) => {
+      if (!next && suppressNextCloseRef.current) {
+        suppressNextCloseRef.current = false;
+        return;
+      }
+      suppressNextCloseRef.current = false;
       if (!next) {
         setOpenState(false, false);
       } else {

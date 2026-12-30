@@ -116,7 +116,7 @@ export function ResponsiveDrawer({
           }}
         >
           <motion.aside
-            key={`responsive-drawer-panel-${presentation}`}
+            key="responsive-drawer-panel"
             role="dialog"
             aria-modal="true"
             aria-label={ariaLabel ?? (typeof title === 'string' ? title : 'Detail drawer')}
