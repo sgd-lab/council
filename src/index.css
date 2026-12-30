@@ -1372,9 +1372,25 @@ html.no-transitions *::after {
   [data-testid="left-chat-pane"],
   [data-testid="workspace-persistent-banner"],
   [data-slot="toast-viewport"],
+  [data-testid="visual-focus-modal"],
+  [data-testid="cite-source-popover"],
+  [data-testid="at-cite-popover"],
+  [data-testid="tiptap-bubble-menu"],
+  [data-testid="tiptap-slash-menu"],
   [role="separator"],
   .print-hide {
     display: none !important;
+  }
+
+  [data-visual-engine="markmap"] {
+    background: #FFFFFF !important;
+  }
+
+  [data-visual-engine="markmap"] svg,
+  [data-visual-engine="markmap"] foreignObject,
+  [data-visual-engine="markmap"] foreignObject div {
+    color: #1A1F26 !important;
+    fill: #1A1F26 !important;
   }
 
   .paper-sheet {
