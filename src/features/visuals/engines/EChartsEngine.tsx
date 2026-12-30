@@ -237,9 +237,57 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
     triggerBlobDownload(blob, `${sanitizeDownloadSlug(spec.title, 'chart')}.csv`);
   }, [spec.title, tableData]);
 
+  // Static light-theme vector SVG rendered strictly for print/PDF export so charts
+  // never print with dark-mode chalk bars or clipped right-edge axis labels.
+  const printSvgHtml = useMemo(() => {
+    if (typeof document === 'undefined' || viewMode !== 'chart') return '';
+    try {
+      const width = 720;
+      const height = Math.min(spec.height ?? 320, 360);
+      const offscreen = document.createElement('div');
+      offscreen.style.width = `${width}px`;
+      offscreen.style.height = `${height}px`;
+      const lightThemeName = ensureSwissTheme('light');
+      const svgChart = echarts.init(offscreen, lightThemeName, {
+        renderer: 'svg',
+        ssr: true,
+        width,
+        height,
+      });
+      const baseGrid =
+        resolvedOption.grid && typeof resolvedOption.grid === 'object' && !Array.isArray(resolvedOption.grid)
+          ? (resolvedOption.grid as Record<string, unknown>)
+          : {};
+      svgChart.setOption(
+        {
+          ...resolvedOption,
+          backgroundColor: '#FFFFFF',
+          animation: false,
+          grid: {
+            ...baseGrid,
+            left: typeof baseGrid.left === 'number' ? Math.max(baseGrid.left, 56) : 56,
+            right: typeof baseGrid.right === 'number' ? Math.max(baseGrid.right, 44) : 44,
+            bottom: typeof baseGrid.bottom === 'number' ? Math.max(baseGrid.bottom, 42) : 42,
+            containLabel: true,
+          },
+        },
+        true,
+      );
+      const rawSvg = svgChart.renderToSVGString();
+      svgChart.dispose();
+      if (!rawSvg) return '';
+      return rawSvg.replace(
+        '<svg ',
+        '<svg style="width:100%;height:auto;max-height:175mm;display:block" ',
+      );
+    } catch {
+      return '';
+    }
+  }, [resolvedOption, spec.height, viewMode]);
+
   return (
     <div className="bg-paper">
-      <div className="px-4 py-2 bg-desk border-b border-hairline flex flex-wrap items-center justify-between gap-2 text-[11px]">
+      <div className="print-hide px-4 py-2 bg-desk border-b border-hairline flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <span className="font-mono text-ink-muted">
           Interactive Canvas{spec.unit ? ` · Unit: ${spec.unit}` : ''}
         </span>
@@ -312,13 +360,22 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
       </div>
 
       {viewMode === 'chart' ? (
-        <div className="px-4 py-4">
-          <div
-            ref={containerRef}
-            style={{ height: spec.height ?? 320 }}
-            className="w-full"
-          />
-        </div>
+        <>
+          <div className="print-hide px-4 py-4">
+            <div
+              ref={containerRef}
+              style={{ height: spec.height ?? 320 }}
+              className="w-full"
+            />
+          </div>
+          {printSvgHtml ? (
+            <div
+              data-testid="echarts-print-svg"
+              className="hidden print:block px-3 py-3 bg-white"
+              dangerouslySetInnerHTML={{ __html: printSvgHtml }}
+            />
+          ) : null}
+        </>
       ) : (
         tableData && (
           <div className="overflow-x-auto px-5 py-4">

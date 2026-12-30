@@ -41,19 +41,22 @@ export const VisualSourceFooter: React.FC<{
   sourceIds: string[];
   note?: string;
 }> = ({ sourceIds, note }) => {
-  const { evidenceMap, verdictMap, citationMap, activeEvidenceId, onInspectEvidence } =
+  const { evidenceMap, verdictMap, citationMap, activeEvidenceId, hideCitations, onInspectEvidence } =
     useContext(EvidenceRegistryContext);
-  if (sourceIds.length === 0 && !note) return null;
+  const visibleSourceIds = hideCitations ? [] : sourceIds;
+  if (visibleSourceIds.length === 0 && !note) return null;
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-hairline bg-recessed/70 px-5 py-3 text-[11.5px]">
       {note ? (
         <p className="m-0 max-w-2xl leading-snug text-ink-secondary">{note}</p>
       ) : (
-        <span className="text-ink-muted">Source-grounded interactive figure</span>
+        <span className="text-ink-muted">
+          Source-grounded <span className="print-hide">interactive </span>figure
+        </span>
       )}
 
-      {sourceIds.length > 0 ? (
+      {visibleSourceIds.length > 0 ? (
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           <span className="mr-0.5 font-mono text-[10.5px] uppercase tracking-[0.06em] text-ink-faint">
             Sources
@@ -233,7 +236,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
     <span
       data-testid="visual-provenance-badge"
       data-provenance="illustrative_unverified"
-      className="ml-1 inline-flex items-center gap-1 rounded-full border border-signal-warn/40 bg-signal-warn/10 px-2 py-0.5 font-mono text-[10px] font-medium normal-case tracking-normal text-signal-warn"
+      className="print-hide ml-1 inline-flex items-center gap-1 rounded-full border border-signal-warn/40 bg-signal-warn/10 px-2 py-0.5 font-mono text-[10px] font-medium normal-case tracking-normal text-signal-warn"
       title="Numeric series could not be automatically matched to cited evidence snippets or extraction matrix rows"
     >
       <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -258,7 +261,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
       <div
         data-visual-engine={spec.kind}
         data-visual-tier={meta.tier}
-        className="overflow-hidden rounded-2xl border border-hairline bg-paper shadow-[var(--shadow-paper)] transition-colors"
+        className="overflow-hidden rounded-2xl border border-hairline bg-paper shadow-[var(--shadow-paper)] print:shadow-none print:rounded-lg transition-colors"
         style={{ fontFamily: 'var(--font-sans)' }}
       >
         {showHeader ? (

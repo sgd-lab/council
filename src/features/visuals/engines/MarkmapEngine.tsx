@@ -173,7 +173,7 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
 
   return (
     <div className="bg-desk">
-      <div className="px-4 py-2 bg-paper border-b border-hairline flex items-center justify-between gap-2 text-[11px]">
+      <div className="print-hide px-4 py-2 bg-paper border-b border-hairline flex items-center justify-between gap-2 text-[11px]">
         <span className="font-mono text-ink-muted truncate">
           Click circles to fold · Scroll to zoom
         </span>
@@ -244,7 +244,7 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
       </div>
 
       {selectedNote && (
-        <div className="px-5 py-3 bg-paper border-t border-hairline flex items-start justify-between gap-3 text-[12.5px]">
+        <div className="print-hide px-5 py-3 bg-paper border-t border-hairline flex items-start justify-between gap-3 text-[12.5px]">
           <div>
             <span className="font-semibold text-ink">{selectedNote.heading}: </span>
             <span className="text-ink-secondary">{selectedNote.note}</span>
