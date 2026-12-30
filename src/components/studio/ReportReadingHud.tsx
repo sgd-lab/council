@@ -106,7 +106,7 @@ export const ReturnToParagraphPill = memo(function ReturnToParagraphPill({
           exit={{ opacity: 0, y: 6, scale: 0.96 }}
           transition={COUNCIL_MOTION.springSnappy}
           onClick={onReturn}
-          className="print-hide fixed bottom-5 right-5 z-[75] inline-flex items-center gap-1.5 rounded-full border border-hairline-strong bg-ink text-paper px-3 py-1.5 text-[11.5px] font-medium shadow-[var(--shadow-popover)] hover:opacity-95 transition-opacity"
+          className="print-hide fixed bottom-16 right-5 z-[75] inline-flex items-center gap-1.5 rounded-full border border-hairline-strong bg-ink text-paper px-3 py-1.5 text-[11.5px] font-medium shadow-[var(--shadow-popover)] hover:opacity-95 transition-opacity"
         >
           <ArrowLeft className="size-3.5" aria-hidden="true" />
           <span>Back to reading position</span>

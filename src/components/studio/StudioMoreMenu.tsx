@@ -112,6 +112,8 @@ export function StudioMoreMenu({
   useEffect(() => {
     if (!open) return;
     const handleOutside = (e: MouseEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest?.('[data-slot="popover-popup"]')) return;
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         onClose();
       }
