@@ -730,8 +730,8 @@ export async function exportReportToDocxBuffer(
           .trim()
           .replace(/^\|/, '')
           .replace(/\|$/, '')
-          .split('|')
-          .map((c) => c.trim());
+          .split(/(?<!\\)\|/)
+          .map((c) => c.replace(/\\\|/g, '|').trim());
 
       const headerCells = parseRow(trimmed);
       i += 2;
