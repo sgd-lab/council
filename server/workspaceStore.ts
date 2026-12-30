@@ -420,6 +420,21 @@ export function cancelPendingWorkspaceSave(councilId: string): boolean {
   return cancelled;
 }
 
+export function cancelAllPendingWorkspaceSaves(): number {
+  let cancelled = 0;
+  for (const timer of pendingSaveTimers.values()) {
+    clearTimeout(timer);
+    cancelled += 1;
+  }
+  pendingSaveTimers.clear();
+  if (pendingSaveSessions.size > cancelled) {
+    cancelled = pendingSaveSessions.size;
+  }
+  pendingSaveSessions.clear();
+  lastDbSessionHash.clear();
+  return cancelled;
+}
+
 export async function flushPendingWorkspaceSaves(): Promise<number> {
   for (const timer of pendingSaveTimers.values()) {
     clearTimeout(timer);
