@@ -161,10 +161,11 @@ export function exportEvidenceToBibTeX(
     else if (entryType === 'book' && ev.venue) fields.push(['publisher', escapeBibTeXField(ev.venue)]);
     else if (entryType === 'techreport') fields.push(['institution', escapeBibTeXField(ev.venue || extractDomainShort(ev.url).toUpperCase())]);
     else if (ev.venue) fields.push(['howpublished', escapeBibTeXField(ev.venue)]);
-    if (ev.doi) fields.push(['doi', ev.doi.trim()]);
-    if (ev.arxivId) fields.push(['eprint', ev.arxivId.trim()], ['archivePrefix', 'arXiv']);
-    if (ev.pmid) fields.push(['note', `PMID: ${ev.pmid.trim()}`]);
-    if (ev.url && /^https?:\/\//i.test(ev.url)) fields.push(['url', ev.url.trim()]);
+    const sanitizeBibUri = (raw: string) => raw.trim().replace(/[{}\r\n]/g, '');
+    if (ev.doi) fields.push(['doi', sanitizeBibUri(ev.doi)]);
+    if (ev.arxivId) fields.push(['eprint', sanitizeBibUri(ev.arxivId)], ['archivePrefix', 'arXiv']);
+    if (ev.pmid) fields.push(['note', `PMID: ${sanitizeBibUri(ev.pmid)}`]);
+    if (ev.url && /^https?:\/\//i.test(ev.url)) fields.push(['url', sanitizeBibUri(ev.url)]);
     entries.push(`@${entryType}{${key},\n${fields.map(([k, v]) => `  ${k} = {${v}}`).join(',\n')}\n}`);
   }
   return { bibtex: `${header}\n${entries.join('\n\n')}\n`, keyByEvidenceId };
@@ -459,8 +460,10 @@ export function exportReportToLaTeX(
     .map((ev) => {
       const auth = ev.authors?.length ? `${escapeTeXText(ev.authors.slice(0, 4).join(', '))}${ev.authors.length > 4 ? ' et al.' : ''}. ` : '';
       const venue = ev.venue ? `\\textit{${escapeTeXText(ev.venue)}}. ` : '';
-      const doi = ev.doi ? `DOI: \\href{https://doi.org/${ev.doi}}{${escapeTeXText(ev.doi)}}. ` : '';
-      const url = ev.url && /^https?:\/\//i.test(ev.url) ? `\\url{${ev.url}}` : '';
+      const escapeTeXUri = (raw: string) =>
+        raw.trim().replace(/([%#{}])/g, '\\$1');
+      const doi = ev.doi ? `DOI: \\href{https://doi.org/${escapeTeXUri(ev.doi)}}{${escapeTeXText(ev.doi)}}. ` : '';
+      const url = ev.url && /^https?:\/\//i.test(ev.url) ? `\\url{${escapeTeXUri(ev.url)}}` : '';
       return `\\bibitem{${keyByEvidenceId[ev.id]}} ${auth}(${extractYearFromEvidence(ev)}). ${escapeTeXText(ev.title)}. ${venue}${doi}${url}`;
     })
     .join('\n');
@@ -1172,7 +1175,7 @@ function renderInlineSafeMarkdown(
 
 function splitMarkdownTableRow(rowLine: string): string[] {
   const trimmed = rowLine.trim().replace(/^\|/, '').replace(/\|$/, '');
-  return trimmed.split('|').map((cell) => cell.trim());
+  return trimmed.split(/(?<!\\)\|/).map((cell) => cell.replace(/\\\|/g, '|').trim());
 }
 
 /**
