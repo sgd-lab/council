@@ -172,7 +172,7 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
   }, [spec.height, spec.title, visualTheme.desk, visualTheme.ink]);
 
   return (
-    <div className="bg-desk">
+    <div className="bg-desk print:bg-white">
       <div className="print-hide px-4 py-2 bg-paper border-b border-hairline flex items-center justify-between gap-2 text-[11px]">
         <span className="font-mono text-ink-muted truncate">
           Click circles to fold · Scroll to zoom
@@ -235,7 +235,7 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
         </div>
       </div>
 
-      <div style={{ height: spec.height ?? 360 }} className="w-full relative overflow-hidden">
+      <div style={{ height: spec.height ?? 360 }} className="w-full relative overflow-hidden print:overflow-visible">
         <svg
           ref={svgRef}
           className="w-full h-full block text-ink"

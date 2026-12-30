@@ -264,11 +264,11 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
           backgroundColor: '#FFFFFF',
           animation: false,
           grid: {
+            outerBoundsMode: 'same',
             ...baseGrid,
             left: typeof baseGrid.left === 'number' ? Math.max(baseGrid.left, 56) : 56,
             right: typeof baseGrid.right === 'number' ? Math.max(baseGrid.right, 44) : 44,
-            bottom: typeof baseGrid.bottom === 'number' ? Math.max(baseGrid.bottom, 42) : 42,
-            containLabel: true,
+            bottom: typeof baseGrid.bottom === 'number' ? Math.max(baseGrid.bottom, 48) : 48,
           },
         },
         true,
@@ -378,7 +378,7 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
         </>
       ) : (
         tableData && (
-          <div className="overflow-x-auto px-5 py-4">
+          <div className="overflow-x-auto print:overflow-visible px-5 py-4">
             <table className="w-full text-left border-collapse text-[12.5px] font-sans tabular-nums">
               <thead>
                 <tr className="border-b border-hairline text-[11px] font-semibold text-ink-muted">

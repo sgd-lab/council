@@ -342,7 +342,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.16 }}
                   onClick={() => setExpandedModal(false)}
-                  className="fixed inset-0 z-[60] bg-backdrop backdrop-blur-[2px] flex items-center justify-center p-4 sm:p-8"
+                  className="print-hide fixed inset-0 z-[60] bg-backdrop backdrop-blur-[2px] flex items-center justify-center p-4 sm:p-8"
                 >
             <motion.div
               initial={{ opacity: 0, scale: 0.97, y: 8 }}
