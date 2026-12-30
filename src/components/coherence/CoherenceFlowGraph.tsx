@@ -440,11 +440,11 @@ export function CoherenceFlowGraph({
         labelStyle: {
           fontSize: 10,
           fontWeight: isInflation || isContradiction ? 600 : 500,
-          fill: isInflation || isContradiction ? '#b91c1c' : '#475569',
+          fill: isInflation || isContradiction ? 'var(--c-signal-error)' : 'var(--c-ink-secondary)',
         },
         labelBgStyle: {
-          fill: isInflation || isContradiction ? '#fef2f2' : '#f8fafc',
-          fillOpacity: 0.92,
+          fill: isInflation || isContradiction ? 'var(--c-paper)' : 'var(--c-desk)',
+          fillOpacity: 0.94,
         },
         labelBgPadding: [4, 2] as [number, number],
         labelBgBorderRadius: 4,

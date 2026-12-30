@@ -13,9 +13,9 @@ import { CanvasRenderer } from 'echarts/renderers';
 import type { EChartsType } from 'echarts/core';
 import {
   buildEChartsSwissTheme,
-  detectActiveCouncilTheme,
   resolveSwissThemeTokens,
 } from '../../features/visuals/echartsTheme';
+import { useVisualTheme } from '../../features/visuals/visualTheme';
 import type {
   ComputedStudyEffect,
   MetaAnalysisComputation,
@@ -168,6 +168,7 @@ export const InteractiveForestPlot = forwardRef<
     [],
   );
 
+  const visualTheme = useVisualTheme();
   const chartHeight = useMemo(() => {
     const rowCount = Math.max(2, rows.length);
     return Math.min(540, Math.max(210, rowCount * 34 + 72));
@@ -177,7 +178,7 @@ export const InteractiveForestPlot = forwardRef<
     const el = containerRef.current;
     if (!el || rows.length === 0) return;
 
-    const themeId = detectActiveCouncilTheme();
+    const themeId = visualTheme.theme;
     const themeName = `council-forest-${themeId}`;
     echarts.registerTheme(themeName, buildEChartsSwissTheme(themeId));
     const tokens = resolveSwissThemeTokens(themeId);
@@ -480,7 +481,7 @@ export const InteractiveForestPlot = forwardRef<
       }
       chartRef.current = null;
     };
-  }, [rows, computation.effectMetric, computation.isRatioScale]);
+  }, [rows, computation.effectMetric, computation.isRatioScale, visualTheme.theme]);
 
   useEffect(() => {
     const chart = chartRef.current;
