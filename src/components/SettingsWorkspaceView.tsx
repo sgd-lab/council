@@ -435,6 +435,11 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                             document.documentElement.setAttribute('data-theme', theme);
                           }
                         }}
+                        onBlur={() => {
+                          if (typeof document !== 'undefined') {
+                            document.documentElement.setAttribute('data-theme', theme);
+                          }
+                        }}
                         onClick={() => onChangeTheme(t.id)}
                         data-testid={`settings-theme-${t.id}`}
                         className={`h-auto sm:h-auto min-h-14 px-3 py-2.5 justify-between text-left ${
