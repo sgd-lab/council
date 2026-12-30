@@ -184,7 +184,7 @@ export const StudioReferencesDossier = memo(function StudioReferencesDossier({
             <ChevronDown className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
           </button>
         </section>
-        {isPrinting && !hideOnPrint && citedEvidence.length > 0 && (
+        {!hideOnPrint && citedEvidence.length > 0 && (
           <section
             aria-label="References for print"
             className="hidden print:block mt-10 pt-6 border-t border-hairline"
@@ -548,7 +548,7 @@ export const StudioReferencesDossier = memo(function StudioReferencesDossier({
               type="button"
               data-testid="dossier-show-all-refs-btn"
               onClick={() => setVisibleLimit(citedEvidence.length)}
-              className="px-3 py-1.5 rounded-lg border border-hairline bg-paper hover:bg-recessed text-[11.5px] font-mono text-ink-muted hover:text-ink transition-colors"
+              className="px-3.5 py-1.5 rounded-lg border border-hairline bg-paper hover:bg-recessed text-[11.5px] font-mono text-ink-muted hover:text-ink transition-colors"
             >
               Show all {citedEvidence.length}
             </button>

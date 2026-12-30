@@ -71,7 +71,20 @@ export const PaginatedPageOverlay = memo(function PaginatedPageOverlay({
     const proseMirror = root.querySelector('.ProseMirror');
     if (proseMirror) ro.observe(proseMirror);
 
-    const mo = new MutationObserver(schedule);
+    const mo = new MutationObserver((records) => {
+      const onlyPrintFootnotes = records.every((rec) => {
+        const nodes = [...Array.from(rec.addedNodes), ...Array.from(rec.removedNodes)];
+        return (
+          nodes.length > 0 &&
+          nodes.every(
+            (n) =>
+              n instanceof HTMLElement &&
+              n.getAttribute('data-council-print-footnote-block') === 'true',
+          )
+        );
+      });
+      if (!onlyPrintFootnotes) schedule();
+    });
     mo.observe(proseMirror ?? root, {
       childList: true,
       subtree: true,

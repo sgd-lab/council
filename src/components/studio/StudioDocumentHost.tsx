@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { FileText, ListTree } from 'lucide-react';
 import type {
@@ -200,6 +200,7 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
     }
   }, [paginatedPageView]);
 
+  const articleRef = useRef<HTMLElement | null>(null);
   const [printPerPageFootnotesActive, setPrintPerPageFootnotesActive] = useState(false);
   const scholarlyRegistry = useMemo(
     () => buildScholarlyRegistry(draftMarkdown),
@@ -213,10 +214,16 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
         editorContainerRef.current,
         scholarlyRegistry.footnotes,
       );
+      if (inserted) {
+        articleRef.current?.setAttribute('data-print-per-page-footnotes', 'true');
+      } else {
+        articleRef.current?.removeAttribute('data-print-per-page-footnotes');
+      }
       setPrintPerPageFootnotesActive(inserted);
     };
     const onAfterPrint = () => {
       cleanupPrintPageFootnotes(editorContainerRef.current);
+      articleRef.current?.removeAttribute('data-print-per-page-footnotes');
       setPrintPerPageFootnotesActive(false);
     };
     window.addEventListener('beforeprint', onBeforePrint);
@@ -225,6 +232,7 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
       window.removeEventListener('beforeprint', onBeforePrint);
       window.removeEventListener('afterprint', onAfterPrint);
       cleanupPrintPageFootnotes(editorContainerRef.current);
+      articleRef.current?.removeAttribute('data-print-per-page-footnotes');
     };
   }, [editorContainerRef, scholarlyRegistry.footnotes]);
 
@@ -263,6 +271,7 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
     >
       {findReplaceBar}
       <article
+        ref={articleRef}
         data-page-view={paginatedPageView ? 'a4' : 'continuous'}
         data-print-per-page-footnotes={printPerPageFootnotesActive ? 'true' : undefined}
         className={`mx-auto w-full px-5 sm:px-8 lg:px-12 transition-[max-width] duration-200 ${
