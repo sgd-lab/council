@@ -701,10 +701,14 @@ export const ChatPane = memo(function ChatPane({
       const originSessionId = sessionId;
       const res = await councilClient.updatePinnedMemory(originSessionId, itemId, patch);
       if (draftStorageKeyRef.current !== originSessionId) return;
+      let nextTokens = 0;
       setPinnedItems((prev) => {
         const next = prev.map((it) => (it.id === itemId ? res.item : it));
-        setPinnedTokens(next.filter((i) => i.active).reduce((sum, i) => sum + i.tokenEstimate, 0));
+        nextTokens = next.filter((i) => i.active).reduce((sum, i) => sum + i.tokenEstimate, 0);
         return next;
+      });
+      queueMicrotask(() => {
+        if (draftStorageKeyRef.current === originSessionId) setPinnedTokens(nextTokens);
       });
     },
     [sessionId],
@@ -716,10 +720,14 @@ export const ChatPane = memo(function ChatPane({
       const originSessionId = sessionId;
       await councilClient.deletePinnedMemory(originSessionId, itemId);
       if (draftStorageKeyRef.current !== originSessionId) return;
+      let nextTokens = 0;
       setPinnedItems((prev) => {
         const next = prev.filter((it) => it.id !== itemId);
-        setPinnedTokens(next.filter((i) => i.active).reduce((sum, i) => sum + i.tokenEstimate, 0));
+        nextTokens = next.filter((i) => i.active).reduce((sum, i) => sum + i.tokenEstimate, 0);
         return next;
+      });
+      queueMicrotask(() => {
+        if (draftStorageKeyRef.current === originSessionId) setPinnedTokens(nextTokens);
       });
     },
     [sessionId],
