@@ -251,7 +251,7 @@ export function useStudioDraftState({
         /^(Quote|Citation) from /i.test(pendingChatAction.title);
       if (insertedWords > 0 && !isLibraryQuoteInsert) {
         recordExternalWritingOriginEvent({
-          sessionId: session.id,
+          sessionId: sessionIdRef.current,
           origin: 'ai_drafted',
           wordsAdded: insertedWords,
           charsAdded: pendingChatAction.content.length,
@@ -259,9 +259,9 @@ export function useStudioDraftState({
           promptSummary: 'Chat insert into manuscript',
         });
       }
-      setSurfaceMode('document');
+      setSurfaceModeRef.current('document');
       if (!isLibraryQuoteInsert) {
-        showToast('Inserted response into active manuscript draft.', 3000);
+        showToastRef.current('Inserted response into active manuscript draft.', 3000);
       }
     } else {
       const patch = buildManuscriptPatchProposal(draftMarkdownRef.current, pendingChatAction);
@@ -279,7 +279,7 @@ export function useStudioDraftState({
           'Review the tracked word-level diff before applying this chat response to the manuscript.',
         sectionHeading: pendingChatAction.sectionHeading,
       });
-      setSurfaceMode('document');
+      setSurfaceModeRef.current('document');
     }
     onConsumePendingChatAction?.();
   }, [pendingChatAction, onConsumePendingChatAction]);
