@@ -699,7 +699,7 @@ describe('dbMigrations runner', () => {
       assert.equal(chunk?.text, 'Preserved chunk text');
 
       // Re-apply v2 -> v3 cleanly
-      const reUp3 = runMigrations(db, LIBRARY_DB_MIGRATIONS);
+      const reUp3 = runMigrations(db, LIBRARY_DB_MIGRATIONS, 3);
       assert.equal(reUp3.toVersion, 3);
       assert.equal(colNames('document_chunks').has('embedding_i8_blob'), true);
       assert.equal(colNames('document_chunks').has('embedding_i8_scale'), true);
