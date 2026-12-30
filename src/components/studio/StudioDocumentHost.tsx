@@ -1,6 +1,6 @@
-import { memo, useMemo, type ReactNode, type RefObject } from 'react';
+import { memo, useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react';
 import { AnimatePresence } from 'motion/react';
-import { ListTree } from 'lucide-react';
+import { FileText, ListTree } from 'lucide-react';
 import type {
   CitationCheck,
   CitationVerdict,
@@ -18,6 +18,9 @@ import { LiveCitationContext } from '../CitationBadge';
 import { InlineDiffBanner, type InlineDiffProposal } from '../InlineDiffBanner';
 import type { LibraryPassageFocus } from '../KnowledgeVaultView';
 import { RichReportEditor, type ReportExcerptPayload } from '../RichReportEditor';
+import { PaginatedPageOverlay } from './PaginatedPageOverlay';
+import { buildScholarlyRegistry, removeFootnoteFromMarkdown, upsertFootnoteDefinitionInMarkdown } from '../../council/scholarlyNodes';
+import { cleanupPrintPageFootnotes, distributePrintPageFootnotes } from '../../lib/pageFootnotes';
 import { ReviewerModeSurface, type ReviewerFilterKind } from './ReviewerModeSurface';
 import { StarterTemplateStrip } from './StarterTemplateStrip';
 import { StudioReferencesDossier } from './StudioReferencesDossier';
@@ -182,6 +185,63 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
   onQuickReviewDecision,
 }: StudioDocumentHostProps) {
   const measureClass = getWidthMeasureClass(widthMeasure);
+  const [paginatedPageView, setPaginatedPageView] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('council-studio-a4-page-view-v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('council-studio-a4-page-view-v1', paginatedPageView ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [paginatedPageView]);
+
+  const [printPerPageFootnotesActive, setPrintPerPageFootnotesActive] = useState(false);
+  const scholarlyRegistry = useMemo(
+    () => buildScholarlyRegistry(draftMarkdown),
+    [draftMarkdown],
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onBeforePrint = () => {
+      const inserted = distributePrintPageFootnotes(
+        editorContainerRef.current,
+        scholarlyRegistry.footnotes,
+      );
+      setPrintPerPageFootnotesActive(inserted);
+    };
+    const onAfterPrint = () => {
+      cleanupPrintPageFootnotes(editorContainerRef.current);
+      setPrintPerPageFootnotesActive(false);
+    };
+    window.addEventListener('beforeprint', onBeforePrint);
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => {
+      window.removeEventListener('beforeprint', onBeforePrint);
+      window.removeEventListener('afterprint', onAfterPrint);
+      cleanupPrintPageFootnotes(editorContainerRef.current);
+    };
+  }, [editorContainerRef, scholarlyRegistry.footnotes]);
+
+  const handleUpdatePageFootnote = (footnoteId: string, nextText: string) => {
+    onChangeMarkdown(upsertFootnoteDefinitionInMarkdown(draftMarkdown, footnoteId, nextText));
+  };
+  const handleDeletePageFootnote = (footnoteId: string) => {
+    onChangeMarkdown(removeFootnoteFromMarkdown(draftMarkdown, footnoteId));
+  };
+  const handleJumpToPageFootnote = (footnoteId: string) => {
+    const root = editorContainerRef.current;
+    if (!root) return;
+    const el = root.querySelector<HTMLElement>(
+      `[data-footnote-ref-anchor="${CSS.escape(footnoteId)}"]`,
+    );
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
   const liveCitationIndex = useMemo(
     () => buildLiveCitationIndex(draftMarkdown, evidence, cslStyle),
     [draftMarkdown, evidence, cslStyle, cslStylesVersion],
@@ -203,7 +263,11 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
     >
       {findReplaceBar}
       <article
-        className={`mx-auto w-full px-5 sm:px-8 lg:px-12 transition-[max-width] duration-200 ${measureClass}`}
+        data-page-view={paginatedPageView ? 'a4' : 'continuous'}
+        data-print-per-page-footnotes={printPerPageFootnotesActive ? 'true' : undefined}
+        className={`mx-auto w-full px-5 sm:px-8 lg:px-12 transition-[max-width] duration-200 ${
+          paginatedPageView ? 'a4-page-sheet' : measureClass
+        }`}
       >
         {!focusWritingMode && (
         <header
@@ -232,6 +296,23 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
                 >
                   <ListTree className="size-3" aria-hidden="true" />
                   <span>{showOutline ? 'Hide Outline' : 'Outline'}</span>
+                </button>
+              )}
+              {!readingMode && (
+                <button
+                  type="button"
+                  onClick={() => setPaginatedPageView((v) => !v)}
+                  aria-pressed={paginatedPageView}
+                  data-testid="toggle-a4-page-view-btn"
+                  title="Toggle A4 page breaks and per-page footnote view"
+                  className={`print-hide inline-flex items-center gap-1.5 h-6 px-2 rounded-md font-mono text-2xs border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+                    paginatedPageView
+                      ? 'bg-primary text-primary-foreground border-primary'
+                      : 'bg-surface text-muted-foreground border-border hover:border-border-strong hover:text-foreground'
+                  }`}
+                >
+                  <FileText className="size-3" aria-hidden="true" />
+                  <span>{paginatedPageView ? 'A4 Pages' : 'Pages'}</span>
                 </button>
               )}
               <span className="font-mono text-2xs tabular-nums text-muted-foreground">
@@ -341,6 +422,7 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
           />
         ) : (
           <LiveCitationContext.Provider value={liveCitationDisplayMap}>
+            <div className="relative">
             <RichReportEditor
               sessionId={session.id}
               revision={syncedRevision}
@@ -365,6 +447,17 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
               onAskChatWithExcerpt={onAskChatWithExcerpt}
               editorContainerRef={editorContainerRef}
             />
+            <PaginatedPageOverlay
+              enabled={paginatedPageView}
+              editorContainerRef={editorContainerRef}
+              footnotes={scholarlyRegistry.footnotes}
+              activeFootnoteId={null}
+              focusRequestId={0}
+              onUpdateFootnote={handleUpdatePageFootnote}
+              onDeleteFootnote={handleDeletePageFootnote}
+              onJumpToReference={handleJumpToPageFootnote}
+            />
+            </div>
           </LiveCitationContext.Provider>
         )}
 

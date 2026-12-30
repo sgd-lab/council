@@ -7,6 +7,7 @@ interface StudioFootnoteTrayProps {
   activeFootnoteId: string | null;
   focusRequestId: number;
   readOnly?: boolean;
+  hideInPrint?: boolean;
   onUpdateFootnote: (footnoteId: string, nextText: string) => void;
   onDeleteFootnote: (footnoteId: string) => void;
   onJumpToReference: (footnoteId: string) => void;
@@ -18,6 +19,7 @@ export const StudioFootnoteTray = memo(function StudioFootnoteTray({
   activeFootnoteId,
   focusRequestId,
   readOnly = false,
+  hideInPrint = false,
   onUpdateFootnote,
   onDeleteFootnote,
   onJumpToReference,
@@ -42,6 +44,7 @@ export const StudioFootnoteTray = memo(function StudioFootnoteTray({
     <section
       aria-label="Footnotes"
       data-testid="studio-footnote-tray"
+      data-print-endnotes-hidden={hideInPrint ? 'true' : undefined}
       className="mt-10 pt-5 border-t border-hairline"
     >
       <div className="flex items-center justify-between gap-3 mb-3.5">
@@ -59,7 +62,7 @@ export const StudioFootnoteTray = memo(function StudioFootnoteTray({
             type="button"
             onClick={onInsertNewFootnote}
             data-testid="footnote-tray-add-btn"
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11.5px] font-medium text-ink-secondary hover:text-ink hover:bg-recessed transition-colors"
+            className="print-hide inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11.5px] font-medium text-ink-secondary hover:text-ink hover:bg-recessed transition-colors"
           >
             <Plus className="w-3 h-3" aria-hidden="true" />
             Add footnote
@@ -111,13 +114,13 @@ export const StudioFootnoteTray = memo(function StudioFootnoteTray({
                   />
                 )}
                 {fn.occurrenceCount === 0 && (
-                  <p className="mt-0.5 text-[10.5px] text-signal-warn">
+                  <p className="print-hide mt-0.5 text-[10.5px] text-signal-warn">
                     Definition only — marker [^{fn.id}] is not referenced in body text.
                   </p>
                 )}
               </div>
 
-              <div className="shrink-0 flex items-center gap-0.5 opacity-60 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+              <div className="print-hide shrink-0 flex items-center gap-0.5 opacity-60 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                 <button
                   type="button"
                   onClick={() => onJumpToReference(fn.id)}
