@@ -40,6 +40,7 @@ export interface SerializedPlanningCheckpoint {
   chapterAuthorSpecList: PlanningStageResult['chapterAuthorSpecList'];
   vaultInjectedCount: number;
   branchCollectedEntries: Array<[string, string[]]>;
+  referencedWorkIdsEntries?: Array<[string, string[]]>;
   round1Tasks: ParallelBatchTask[];
   scoutMemberNamesByBranchId: Array<[string, string]>;
 }

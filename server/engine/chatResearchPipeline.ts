@@ -96,7 +96,7 @@ function hydratePlanningFromCheckpoint(
     vaultInjectedCount: saved.vaultInjectedCount,
     scoutByBranchId,
     branchCollectedIds: new Map(saved.branchCollectedEntries ?? []),
-    referencedWorkIdsByEvId: new Map<string, string[]>(),
+    referencedWorkIdsByEvId: new Map<string, string[]>(saved.referencedWorkIdsEntries ?? []),
     round1Tasks: saved.round1Tasks ?? [],
   };
 }
@@ -114,6 +114,7 @@ function serializePlanningForCheckpoint(planned: PlanningStageResult): Serialize
     chapterAuthorSpecList: planned.chapterAuthorSpecList,
     vaultInjectedCount: planned.vaultInjectedCount,
     branchCollectedEntries: Array.from(planned.branchCollectedIds.entries()),
+    referencedWorkIdsEntries: Array.from(planned.referencedWorkIdsByEvId.entries()),
     round1Tasks: planned.round1Tasks,
     scoutMemberNamesByBranchId: Array.from(planned.scoutByBranchId.entries()).map(([b, m]) => [b, m.name]),
   };
