@@ -486,10 +486,10 @@ export const SideThreadPane = memo(function SideThreadPane({
       setStopping(false);
       setRetrying(false);
       setApprovalBusy(false);
+      setSelectedModelId(entry.modelId || '');
     }
-    setSelectedModelId(entry.modelId || '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entry.id, entry.modelId]);
+  }, [entry.id]);
 
   const projected = useMemo(
     () => projectSubagentStreamToTimeline({ projection, member, session }),

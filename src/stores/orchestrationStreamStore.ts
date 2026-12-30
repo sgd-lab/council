@@ -573,6 +573,7 @@ export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set
         if (!prev.needsSnapshot && next.needsSnapshot && socket && socket.readyState === 1) {
           const subId = desiredSubscriptions.get(threadId) ?? `sub:${threadId}`;
           queueMicrotask(() => {
+            if (!desiredSubscriptions.has(threadId)) return;
             void get()
               .sendRpc('subscribeThread', {
                 threadId,
