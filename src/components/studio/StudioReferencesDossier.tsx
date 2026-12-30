@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -97,6 +97,15 @@ export const StudioReferencesDossier = memo(function StudioReferencesDossier({
 
   useEffect(() => subscribeHoveredCitation(setHoveredCitationIdState), []);
   const [insertedBib, setInsertedBib] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
+  const insertedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      if (insertedTimerRef.current !== null) window.clearTimeout(insertedTimerRef.current);
+    };
+  }, []);
 
   const liveBib = useMemo(
     () => buildLiveBibliography(draftMarkdown, allEvidence ?? citedEvidence, cslStyle),
@@ -108,7 +117,8 @@ export const StudioReferencesDossier = memo(function StudioReferencesDossier({
     try {
       await navigator.clipboard.writeText(liveBib.plainText);
       setCopiedBib(true);
-      window.setTimeout(() => setCopiedBib(false), 1800);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => setCopiedBib(false), 1800);
     } catch {
       // Clipboard blocked in non-secure context
     }
@@ -119,7 +129,8 @@ export const StudioReferencesDossier = memo(function StudioReferencesDossier({
     const nextMd = upsertBibliographySectionInMarkdown(draftMarkdown, liveBib);
     onInsertBibliographyIntoDraft(nextMd);
     setInsertedBib(true);
-    window.setTimeout(() => setInsertedBib(false), 1800);
+    if (insertedTimerRef.current !== null) window.clearTimeout(insertedTimerRef.current);
+    insertedTimerRef.current = window.setTimeout(() => setInsertedBib(false), 1800);
   };
 
   // Mount full print DOM on demand when browser print is triggered so collapsed or
