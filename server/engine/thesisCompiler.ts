@@ -736,7 +736,7 @@ export function renderWholeThesisLaTeX(
     '',
     `\\title{${escapeLatexText(fm.title)}${fm.subtitle ? ` \\\\ \\large ${escapeLatexText(fm.subtitle)}` : ''}}`,
     `\\author{${escapeLatexText(fm.author || 'Author')}${fm.institution ? ` \\\\ ${escapeLatexText(fm.institution)}` : ''}${fm.department ? ` \\\\ ${escapeLatexText(fm.department)}` : ''}}`,
-    `\\date{${escapeLatexText(fm.date || '\\today')}}`,
+    `\\date{${fm.date ? escapeLatexText(fm.date) : '\\today'}}`,
     '',
     '\\begin{document}',
   ];
@@ -762,16 +762,27 @@ export function renderWholeThesisLaTeX(
     const chapterCmd = options.numberChapters ? '\\chapter' : '\\chapter*';
     lines.push(`${chapterCmd}{${escapeLatexText(ch.title)}}`);
     const { bodyMarkdown, definitions } = splitFootnoteDefinitions(ch.remappedMarkdown);
-    const bodyWithLatexFootnotes = bodyMarkdown.replace(
-      /\[\^([A-Za-z0-9_-]{1,40})\](?!:)/g,
-      (_m, fnId: string) => {
-        const def = definitions.get(fnId);
-        return def ? `COUNCIL_FN_START${def}COUNCIL_FN_END` : '';
-      },
-    );
+    let inFence = false;
+    const bodyWithLatexFootnotes = bodyMarkdown
+      .split('\n')
+      .map((line) => {
+        if (/^```/.test(line.trim())) {
+          inFence = !inFence;
+          return line;
+        }
+        if (inFence) return line;
+        return line.replace(
+          /\[\^([A-Za-z0-9_-]{1,40})\](?!:)/g,
+          (_m, fnId: string) => {
+            const def = definitions.get(fnId);
+            return def ? `COUNCIL_FN_START${def}COUNCIL_FN_END` : '';
+          },
+        );
+      })
+      .join('\n');
     const latexBody = markdownBodyToLatex(bodyWithLatexFootnotes).replace(
       /COUNCIL\\_FN\\_START([\s\S]*?)COUNCIL\\_FN\\_END/g,
-      (_m, inner: string) => `\\footnote{${inner}}`,
+      (_m, inner: string) => `\\footnote{${inner.trim()}}`,
     );
     lines.push(latexBody);
     lines.push('');
@@ -1185,8 +1196,8 @@ export async function renderWholeThesisDocxBuffer(
           const cells = rowStr
             .replace(/^\|/, '')
             .replace(/\|$/, '')
-            .split('|')
-            .map((c) => c.trim());
+            .split(/(?<!\\)\|/)
+            .map((c) => c.replace(/\\\|/g, '|').trim());
           return new DocxTableRow({
             children: cells.map(
               (cellText) =>
