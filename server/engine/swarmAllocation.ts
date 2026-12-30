@@ -96,7 +96,7 @@ const COUNT_PATTERNS: RegExp[] = [
 ];
 
 const STRICT_PIN_PATTERNS: RegExp[] = [
-  /\b(?:use\s+only|only\s+use|exclusively\s+use|strictly\s+use|pin(?:ned)?\s+(?:all\s+)?(?:sub[-\s]?agents?\s+)?(?:to|on)|strictly|exclusively)\s+([a-z0-9][a-z0-9._:/-]{1,63})\b/i,
+  /\b(?:use\s+only|only\s+use|exclusively\s+use|strictly\s+use|pin(?:ned)?\s+(?:all\s+)?(?:sub[-\s]?agents?\s+)?(?:to|on))\s+([a-z0-9][a-z0-9._:/-]{1,63})\b/i,
   /\ball\s+(?:sub[-\s]?agents?|agents?|workers?|scouts?|models?)\s+(?:only\s+)?(?:on|using|use|with)\s+([a-z0-9][a-z0-9._:/-]{1,63})\b/i,
   /\bevery\s+(?:sub[-\s]?agent|agent|worker|scout)\s+(?:on|using|use|with)\s+([a-z0-9][a-z0-9._:/-]{1,63})\b/i,
   /\bsame\s+model\s*[:=]\s*([a-z0-9][a-z0-9._:/-]{1,63})\b/i,
@@ -161,7 +161,10 @@ function looksLikeModelIdentifier(candidate: string): boolean {
   if (KNOWN_MODEL_PREFIXES.some((prefix) => lower === prefix || lower.startsWith(`${prefix}-`) || lower.startsWith(`${prefix}.`))) {
     return true;
   }
-  return /[a-z]+-\d/.test(lower);
+  if (/^(?:covid|q[1-4]|fy|part|section|step|phase|chapter|page|week|day|month|year|tier|level|top|ver|v|iso|rfc)-\d/.test(lower)) {
+    return false;
+  }
+  return /[a-z]{2,}-\d+(?:\.\d+)?(?:-[a-z0-9]+)+$/.test(lower);
 }
 
 function normalizeModelToken(token: string): string {
