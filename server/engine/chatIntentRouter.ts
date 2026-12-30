@@ -75,7 +75,10 @@ const TARGETED_SOURCES_HINT_RE =
   /\b(?:new\s+sources?|fresh\s+sources?|latest\s+(?:data|sources?|numbers?|figures?|papers?)|primary\s+sources?|citations?|numbers?|figures?|stats?|statistics?|claims?|section\s+\d+|chapter\s+\d+|part\s+\d+|paragraph|table)\b/i;
 
 const TARGETED_APPEND_RESEARCH_RE =
-  /\b(?:research|investigate|look\s+up|find\s+(?:new|more|recent|latest)?\s*(?:sources?|data|studies|papers|evidence)|dig\s+into|explore|gather\s+evidence\s+on)\b[\s\S]{0,140}\b(?:and\s+)?(?:add|append|include|merge|incorporate|integrate|insert|put)\b|\b(?:add|append|include|merge|insert)\s+(?:another|a\s+new|an?\s+additional|one\s+more)?\s*(?:section|chapter|part|topic|subsection)\b[\s\S]{0,80}\b(?:research|researching|on|about|covering|investigating)\b/i;
+  /\b(?:research|investigate|look\s+up|find\s+(?:new|more|recent|latest)?\s*(?:sources?|data|studies|papers|evidence)|dig\s+into|explore|gather\s+evidence\s+on)\b[\s\S]{0,140}\b(?:and\s+)?(?:add|append|include|merge|incorporate|integrate|insert|put|edit|update|revise|rewrite|refresh)\b|\b(?:add|append|include|merge|insert)\s+(?:another|a\s+new|an?\s+additional|one\s+more)?\s*(?:section|chapter|part|topic|subsection)\b[\s\S]{0,80}\b(?:research|researching|on|about|covering|investigating)\b/i;
+
+const VISUAL_EXTERNAL_DATA_CUE_RE =
+  /\b(?:research|investigate|look\s+up|latest\s+(?:data|stats?|statistics?|numbers?|figures?|sources?|reports?|studies|papers)|recent\s+(?:data|stats?|statistics?|numbers?|figures?|sources?|studies|papers)|new\s+sources?|fresh\s+sources?|find\s+(?:new|more|recent|latest))\b/i;
 
 const REPORT_VISUAL_DIAGRAM_RE =
   /\b(?:diagram|flowchart|flow\s+chart|architecture\s+(?:diagram|flow|graph)|causal\s+(?:graph|loop|diagram)|workflow\s+(?:diagram|chart)|pipeline\s+diagram|sequence\s+diagram|process\s+(?:flow|diagram)|reactflow|dependency\s+graph)\b/i;
@@ -219,6 +222,9 @@ function isPureVisualOrEditRequest(prompt: string): boolean {
     REPORT_VISUAL_IMAGE_RE.test(prompt) ||
     REPORT_VISUAL_TABLE_RE.test(prompt);
   if (hasVisualNoun && REPORT_EDIT_ACTION_RE.test(prompt)) {
+    if (VISUAL_EXTERNAL_DATA_CUE_RE.test(prompt)) {
+      return false;
+    }
     return true;
   }
   if (REPORT_MAKE_STYLE_RE.test(prompt)) {
