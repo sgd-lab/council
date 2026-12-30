@@ -95,13 +95,13 @@ export function StudioFindReplaceBar({
   const findInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (open) {
-      setShowReplace((prev) => prev || initialShowReplace);
-      window.setTimeout(() => {
-        findInputRef.current?.focus();
-        findInputRef.current?.select();
-      }, 20);
-    }
+    if (!open) return;
+    setShowReplace((prev) => prev || initialShowReplace);
+    const timer = window.setTimeout(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    }, 20);
+    return () => window.clearTimeout(timer);
   }, [open, initialShowReplace]);
 
   useEffect(() => {
@@ -352,6 +352,7 @@ export function StudioFindReplaceBar({
   const activeLocalMatch = localResult.matches[activeMatchIndex];
 
   return (
+    <>
     <AnimatePresence>
       {open && (
         <motion.div
@@ -651,29 +652,30 @@ export function StudioFindReplaceBar({
           )}
         </motion.div>
       )}
-          {open && scope === 'chapter' && localResult.matches.length > 0 && draftMarkdown.length > 0 && (
-        <div
-          aria-hidden="true"
-          data-testid="find-scrollbar-ticks"
-          className={`print-hide pointer-events-none fixed right-1 top-24 bottom-8 w-2 z-[60] transition-opacity ${
-            wrapPulse ? 'opacity-100 scale-x-125' : 'opacity-85'
-          }`}
-        >
-          {localResult.matches.slice(0, 140).map((m, idx) => {
-            const pct = Math.max(0, Math.min(99, (m.index / Math.max(1, draftMarkdown.length)) * 100));
-            const isCurrent = idx === activeMatchIndex;
-            return (
-              <span
-                key={`${m.index}-${idx}`}
-                style={{ top: `${pct}%` }}
-                className={`absolute left-0 right-0 rounded-full ${
-                  isCurrent ? 'h-[3px] bg-signal-warn' : 'h-[2px] bg-signal-warn/55'
-                }`}
-              />
-            );
-          })}
-        </div>
-      )}
     </AnimatePresence>
+    {open && scope === 'chapter' && localResult.matches.length > 0 && draftMarkdown.length > 0 && (
+      <div
+        aria-hidden="true"
+        data-testid="find-scrollbar-ticks"
+        className={`print-hide pointer-events-none fixed right-1 top-24 bottom-8 w-2 z-[60] transition-opacity ${
+          wrapPulse ? 'opacity-100 scale-x-125' : 'opacity-85'
+        }`}
+      >
+        {localResult.matches.slice(0, 140).map((m, idx) => {
+          const pct = Math.max(0, Math.min(99, (m.index / Math.max(1, draftMarkdown.length)) * 100));
+          const isCurrent = idx === activeMatchIndex;
+          return (
+            <span
+              key={`${m.index}-${idx}`}
+              style={{ top: `${pct}%` }}
+              className={`absolute left-0 right-0 rounded-full ${
+                isCurrent ? 'h-[3px] bg-signal-warn' : 'h-[2px] bg-signal-warn/55'
+              }`}
+            />
+          );
+        })}
+      </div>
+    )}
+    </>
   );
 }
