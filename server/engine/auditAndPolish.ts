@@ -199,12 +199,41 @@ export function polishAndVerifyReportMarkdown(
   return out;
 }
 
+function splitMarkdownOnH2(markdown: string): string[] {
+  const lines = markdown.split('\n');
+  const parts: string[] = [];
+  let current: string[] = [];
+  let activeFence: string | null = null;
+
+  for (const line of lines) {
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (!activeFence) {
+        activeFence = marker[0];
+      } else if (marker[0] === activeFence && /^\s*(?:`{3,}|~{3,})\s*$/.test(line)) {
+        activeFence = null;
+      }
+    }
+    if (!activeFence && /^##\s+/.test(line) && current.length > 0) {
+      parts.push(current.join('\n'));
+      current = [line];
+    } else {
+      current.push(line);
+    }
+  }
+  if (current.length > 0) {
+    parts.push(current.join('\n'));
+  }
+  return parts;
+}
+
 export function splitMarkdownIntoSections(
   markdown: string,
   owner: string,
   options?: { producingModel?: string; auditorModel?: string },
 ): ManuscriptSection[] {
-  const parts = markdown.split(/\n(?=##\s+)/);
+  const parts = splitMarkdownOnH2(markdown);
   const sections: ManuscriptSection[] = [];
   const seenSlugs = new Set<string>();
   let order = 1;
@@ -282,8 +311,7 @@ export function extractCitedEvidenceIds(text: string): string[] {
 }
 
 export function splitReportIntoAuditChunks(reportMarkdown: string): ReportAuditChunk[] {
-  const rawParts = reportMarkdown
-    .split(/\n(?=##\s+)/)
+  const rawParts = splitMarkdownOnH2(reportMarkdown)
     .map((p) => p.trim())
     .filter(Boolean);
 
