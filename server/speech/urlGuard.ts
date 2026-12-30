@@ -62,9 +62,15 @@ export async function assertSafeSpeechOutboundUrl(
   // Enforce air-gap guard FIRST (matches Council privacy contract).
   if (isAirGapEnabled()) {
     const portNum = parsed.port ? Number(parsed.port) : undefined;
+    const effectiveProtocol =
+      parsed.protocol === 'wss:'
+        ? 'https:'
+        : parsed.protocol === 'ws:'
+          ? 'http:'
+          : parsed.protocol;
     const isAllowedLocal =
       (options.allowLoopbackForTests && isLoopbackHost(host)) ||
-      isAllowedLocalTarget(host, portNum);
+      isAllowedLocalTarget(host, portNum, effectiveProtocol);
     if (!isAllowedLocal) {
       throw new CloudSpeechError({
         provider: options.provider,

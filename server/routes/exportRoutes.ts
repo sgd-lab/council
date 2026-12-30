@@ -92,7 +92,7 @@ export function createExportRouter(): Router {
 
   const handleDocxExport = async (req: Request, res: Response) => {
     try {
-      const session = getCouncilSession(req.params.id);
+      const session = resolveExportSession(req.params.id);
       if (!session) {
         res.status(404).json({ error: 'Council session not found' });
         return;
@@ -138,7 +138,7 @@ export function createExportRouter(): Router {
 
   router.get('/api/councils/:id/export/typst', (req: Request, res: Response) => {
     try {
-      const session = getCouncilSession(req.params.id);
+      const session = resolveExportSession(req.params.id);
       if (!session) {
         res.status(404).json({ error: 'Council session not found' });
         return;
@@ -166,7 +166,7 @@ export function createExportRouter(): Router {
 
   router.get('/api/councils/:id/export/ris', (req: Request, res: Response) => {
     try {
-      const session = getCouncilSession(req.params.id);
+      const session = resolveExportSession(req.params.id);
       if (!session) {
         res.status(404).json({ error: 'Council session not found' });
         return;
@@ -186,7 +186,7 @@ export function createExportRouter(): Router {
 
   router.get('/api/councils/:id/export/csl-json', (req: Request, res: Response) => {
     try {
-      const session = getCouncilSession(req.params.id);
+      const session = resolveExportSession(req.params.id);
       if (!session) {
         res.status(404).json({ error: 'Council session not found' });
         return;
@@ -206,7 +206,7 @@ export function createExportRouter(): Router {
 
   router.get('/api/councils/:id/export/proof-bundle', (req: Request, res: Response) => {
     try {
-      const session = getCouncilSession(req.params.id);
+      const session = resolveExportSession(req.params.id);
       if (!session) {
         res.status(404).json({ error: 'Council session not found' });
         return;
@@ -311,7 +311,7 @@ export function createExportRouter(): Router {
 
   router.get('/api/councils/:id/export/formatted', (req: Request, res: Response) => {
     try {
-      const session = getCouncilSession(req.params.id);
+      const session = resolveExportSession(req.params.id);
       if (!session) {
         res.status(404).json({ error: 'Council session not found' });
         return;
@@ -369,7 +369,7 @@ export function createExportRouter(): Router {
 
   router.post('/api/councils/:id/forensics', (req: Request, res: Response) => {
     try {
-      const session = getCouncilSession(req.params.id);
+      const session = resolveExportSession(req.params.id);
       if (!session) {
         res.status(404).json({ error: 'Council session not found' });
         return;
@@ -402,7 +402,7 @@ export function createExportRouter(): Router {
 
   const handleCouncilPackExport = (req: Request, res: Response) => {
     try {
-      const session = getCouncilSession(req.params.id);
+      const session = resolveExportSession(req.params.id);
       if (!session) {
         res.status(404).json({ error: 'Council session not found' });
         return;

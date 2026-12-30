@@ -299,10 +299,14 @@ export function saveCouncilSession(session: CouncilSession): void {
   }
 }
 
-async function saveCouncilSessionAsync(session: CouncilSession, expectedGen: number): Promise<void> {
-  if ((saveGenerationByCouncil.get(session.id) ?? 0) !== expectedGen) return;
+let globalSaveEpoch = 0;
+
+async function saveCouncilSessionAsync(session: CouncilSession, expectedGen: number, expectedEpoch = globalSaveEpoch): Promise<void> {
+  const isStillCurrent = () =>
+    globalSaveEpoch === expectedEpoch && (saveGenerationByCouncil.get(session.id) ?? 0) === expectedGen;
+  if (!isStillCurrent()) return;
   await ensureDirAsyncCached(getWorkspacesRoot());
-  if ((saveGenerationByCouncil.get(session.id) ?? 0) !== expectedGen) return;
+  if (!isStillCurrent()) return;
 
   if (!isFlatFileMirrorEnabled()) {
     saveCouncilSessionToDb(session);
@@ -311,7 +315,7 @@ async function saveCouncilSessionAsync(session: CouncilSession, expectedGen: num
 
   const { sectionsDir, entries } = collectSessionWriteEntries(session);
   await ensureDirAsyncCached(sectionsDir);
-  if ((saveGenerationByCouncil.get(session.id) ?? 0) !== expectedGen) return;
+  if (!isStillCurrent()) return;
 
   const dirty: Array<{ filePath: string; content: string; hash: string }> = [];
   const entryHashes: string[] = [];
@@ -328,7 +332,7 @@ async function saveCouncilSessionAsync(session: CouncilSession, expectedGen: num
   if (dirty.length > 0) {
     await Promise.all(
       dirty.map(async ({ filePath, content, hash }) => {
-        const isCurrent = () => (saveGenerationByCouncil.get(session.id) ?? 0) === expectedGen;
+        const isCurrent = isStillCurrent;
         if (!isCurrent()) return;
         const committed = await atomicWriteFileAsync(filePath, content, isCurrent);
         if (committed && isCurrent()) {
@@ -338,7 +342,7 @@ async function saveCouncilSessionAsync(session: CouncilSession, expectedGen: num
     );
   }
 
-  if ((saveGenerationByCouncil.get(session.id) ?? 0) === expectedGen && lastDbSessionHash.get(session.id) !== dbHash) {
+  if (isStillCurrent() && lastDbSessionHash.get(session.id) !== dbHash) {
     saveCouncilSessionToDb(session);
     lastDbSessionHash.set(session.id, dbHash);
   }
@@ -421,6 +425,7 @@ export function cancelPendingWorkspaceSave(councilId: string): boolean {
 }
 
 export function cancelAllPendingWorkspaceSaves(): number {
+  globalSaveEpoch += 1;
   let cancelled = 0;
   for (const timer of pendingSaveTimers.values()) {
     clearTimeout(timer);
