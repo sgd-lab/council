@@ -29,7 +29,7 @@ import type { ReactFlowVisualSpec } from '../schemas';
 import { buildPrismaFlowSpec } from '../schemas';
 import type { VisualEngineProps } from '../registry';
 import { computeElkGraphLayout, type PositionedReactFlowNode } from '../elkLayout';
-import type { SwissThemeTokens } from '../echartsTheme';
+import { resolveSwissThemeTokens, type SwissThemeTokens } from '../echartsTheme';
 import { useVisualTheme } from '../visualTheme';
 
 export { buildPrismaFlowSpec };
@@ -211,12 +211,19 @@ function buildExportSvgString(
   spec: ReactFlowVisualSpec,
   positions: Record<string, PositionedReactFlowNode>,
   theme: SwissThemeTokens,
+  forPrint = false,
 ): string {
   const boxes = Object.values(positions);
   if (boxes.length === 0) return '';
-  const pad = 36;
-  const maxX = Math.max(...boxes.map((b) => b.x + b.width)) + pad;
-  const maxY = Math.max(...boxes.map((b) => b.y + b.height)) + pad;
+  const pad = 32;
+  const minX = Math.min(...boxes.map((b) => b.x));
+  const minY = Math.min(...boxes.map((b) => b.y));
+  const maxX = Math.max(...boxes.map((b) => b.x + b.width));
+  const maxY = Math.max(...boxes.map((b) => b.y + b.height));
+  const viewW = Math.max(320, maxX - minX + pad * 2);
+  const viewH = Math.max(160, maxY - minY + pad * 2);
+  const ox = pad - minX;
+  const oy = pad - minY;
   const isLR = spec.direction !== 'TB';
 
   const edgesSvg = spec.edges
@@ -224,18 +231,19 @@ function buildExportSvgString(
       const s = positions[e.source];
       const t = positions[e.target];
       if (!s || !t) return '';
-      const x1 = isLR ? s.x + s.width : s.x + s.width / 2;
-      const y1 = isLR ? s.y + s.height / 2 : s.y + s.height;
-      const x2 = isLR ? t.x : t.x + t.width / 2;
-      const y2 = isLR ? t.y + t.height / 2 : t.y;
+      const x1 = (isLR ? s.x + s.width : s.x + s.width / 2) + ox;
+      const y1 = (isLR ? s.y + s.height / 2 : s.y + s.height) + oy;
+      const x2 = (isLR ? t.x : t.x + t.width / 2) + ox;
+      const y2 = (isLR ? t.y + t.height / 2 : t.y) + oy;
       const mx = (x1 + x2) / 2;
       const my = (y1 + y2) / 2;
       const d = isLR
         ? `M ${x1} ${y1} L ${mx} ${y1} L ${mx} ${y2} L ${x2} ${y2}`
         : `M ${x1} ${y1} L ${x1} ${my} L ${x2} ${my} L ${x2} ${y2}`;
       const dash = e.dashed ? ' stroke-dasharray="5 4"' : '';
+      const lblW = e.label ? Math.max(32, e.label.length * 6.5 + 12) : 0;
       const lbl = e.label
-        ? `<text x="${mx}" y="${my - 6}" text-anchor="middle" font-size="10" font-family="monospace" fill="${theme.inkSecondary}">${escapeXml(e.label)}</text>`
+        ? `<rect x="${mx - lblW / 2}" y="${my - 17}" width="${lblW}" height="16" rx="4" fill="${theme.paper}" stroke="${theme.hairline}" stroke-width="0.8"/><text x="${mx}" y="${my - 6}" text-anchor="middle" font-size="10" font-family="monospace" fill="${theme.inkSecondary}">${escapeXml(e.label)}</text>`
         : '';
       return `<path d="${d}" fill="none" stroke="${theme.inkMuted}" stroke-width="1.6"${dash} marker-end="url(#rf-exp-arrow)"/>${lbl}`;
     })
@@ -255,22 +263,33 @@ function buildExportSvgString(
             ? theme.ochre
             : n.tone === 'outcome'
               ? theme.forest
-              : theme.hairline;
+              : theme.hairlineStrong;
       const titleFill = isPrimary ? theme.paper : theme.ink;
       const subFill = isPrimary ? theme.paper : theme.inkMuted;
-      const subOpacity = isPrimary ? ' fill-opacity="0.72"' : '';
+      const subOpacity = isPrimary ? ' fill-opacity="0.78"' : '';
       const metricFill = isPrimary ? theme.accentBright : theme.accent;
-      return `<g transform="translate(${b.x},${b.y})">
-        <rect width="${b.width}" height="${b.height}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="1.2"/>
-        <text x="14" y="28" font-size="12.5" font-weight="600" font-family="system-ui,sans-serif" fill="${titleFill}">${escapeXml(n.label.slice(0, 32))}</text>
-        ${n.sublabel ? `<text x="14" y="48" font-size="11" font-family="system-ui,sans-serif" fill="${subFill}"${subOpacity}>${escapeXml(n.sublabel.slice(0, 36))}</text>` : ''}
-        ${n.metric ? `<text x="14" y="${b.height - 14}" font-size="10.5" font-weight="600" font-family="monospace" fill="${metricFill}">${escapeXml(n.metric)}</text>` : ''}
+      const srcLabel =
+        n.sourceIds && n.sourceIds.length > 0
+          ? n.sourceIds.map((id) => `[${id.replace(/^ev-/i, '')}]`).join(' ')
+          : '';
+      const trunc = (txt: string, maxChars: number) =>
+        txt.length > maxChars ? `${txt.slice(0, maxChars - 1)}…` : txt;
+      return `<g transform="translate(${b.x + ox},${b.y + oy})">
+        <rect width="${b.width}" height="${b.height}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="1.35"/>
+        <text x="14" y="28" font-size="12.5" font-weight="600" font-family="system-ui,-apple-system,sans-serif" fill="${titleFill}">${escapeXml(trunc(n.label, 30))}</text>
+        ${n.sublabel ? `<text x="14" y="47" font-size="11" font-family="system-ui,-apple-system,sans-serif" fill="${subFill}"${subOpacity}>${escapeXml(trunc(n.sublabel, 34))}</text>` : ''}
+        ${n.metric ? `<text x="14" y="${b.height - 14}" font-size="10.5" font-weight="600" font-family="monospace" fill="${metricFill}">${escapeXml(trunc(n.metric, 28))}</text>` : ''}
+        ${srcLabel ? `<text x="${b.width - 12}" y="${b.height - 14}" text-anchor="end" font-size="9.5" font-family="monospace" fill="${subFill}"${subOpacity}>${escapeXml(srcLabel)}</text>` : ''}
       </g>`;
     })
     .join('');
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${maxX}" height="${maxY}" viewBox="0 0 ${maxX} ${maxY}">
-    <rect width="100%" height="100%" fill="${theme.desk}"/>
+  const sizeAttrs = forPrint
+    ? `style="width:100%;height:auto;max-height:180mm;display:block" viewBox="0 0 ${viewW} ${viewH}"`
+    : `width="${viewW}" height="${viewH}" viewBox="0 0 ${viewW} ${viewH}"`;
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" ${sizeAttrs}>
+    <rect width="100%" height="100%" rx="8" fill="${forPrint ? '#F8FAFC' : theme.desk}"/>
     <defs><marker id="rf-exp-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="${theme.inkMuted}"/></marker></defs>
     ${edgesSvg}${nodesSvg}
   </svg>`;
@@ -434,10 +453,14 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
   }, [spec, positions, visualTheme]);
 
   const canvasHeight = spec.height ?? 380;
+  const printSvgHtml = useMemo(
+    () => buildExportSvgString(spec, positions, resolveSwissThemeTokens('light'), true),
+    [spec, positions],
+  );
 
   return (
-    <div className="bg-desk">
-      <div className="px-4 py-2 bg-paper border-b border-hairline flex flex-wrap items-center justify-between gap-2 text-[11px]">
+    <div className="bg-desk print:bg-white">
+      <div className="print-hide px-4 py-2 bg-paper border-b border-hairline flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <span className="font-mono text-ink-muted">
           ELK Auto-Layout · {spec.nodes.length} nodes · {spec.edges.length} edges
         </span>
@@ -490,7 +513,7 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
         </div>
       </div>
 
-      <div style={{ height: canvasHeight }} className="w-full relative">
+      <div style={{ height: canvasHeight }} className="print-hide w-full relative">
         <SelectedRfNodeContext.Provider value={selectionStoreRef.current}>
           <ReactFlow
             nodes={rfNodes}
@@ -515,8 +538,16 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
         </SelectedRfNodeContext.Provider>
       </div>
 
+      {printSvgHtml ? (
+        <div
+          data-testid="reactflow-print-svg"
+          className="hidden print:block p-4 bg-white"
+          dangerouslySetInnerHTML={{ __html: printSvgHtml }}
+        />
+      ) : null}
+
       {selectedSpecNode && (
-        <div className="px-5 py-3.5 bg-paper border-t border-hairline flex flex-wrap items-start justify-between gap-3">
+        <div className="print-hide px-5 py-3.5 bg-paper border-t border-hairline flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[13px] font-semibold text-ink">
