@@ -1264,76 +1264,117 @@ html.no-transitions *::after {
 
 @media print {
   @page {
-    margin: 18mm 16mm;
+    size: A4;
+    margin: 18mm 16mm 20mm 16mm;
+    background: #FFFFFF;
   }
 
   :root,
+  html,
+  body,
   [data-theme="dark"],
   [data-theme="sepia"],
-  [data-theme="light"] {
+  [data-theme="light"],
+  .dark,
+  .light {
+    color-scheme: only light !important;
     --background: #FFFFFF !important;
     --surface: #FFFFFF !important;
+    --surface-raised: #FFFFFF !important;
     --foreground: #111418 !important;
-    --border: #E2E6EC !important;
+    --muted-foreground: #4B5563 !important;
+    --border: #D8DEE6 !important;
+    --border-strong: #CBD2DC !important;
+    --primary: #111418 !important;
+    --primary-foreground: #FFFFFF !important;
+    --accent-tint: #EFF6FF !important;
     --c-desk: #FFFFFF !important;
     --c-paper: #FFFFFF !important;
-    --c-recessed: #F4F5F7 !important;
+    --c-recessed: #F6F8FA !important;
     --c-elevated: #FFFFFF !important;
     --c-ink: #111418 !important;
-    --c-ink-secondary: #374151 !important;
-    --c-ink-muted: #525B67 !important;
+    --c-ink-secondary: #1F2937 !important;
+    --c-ink-muted: #4B5563 !important;
     --c-ink-faint: #6B7280 !important;
-    --c-hairline: #E2E6EC !important;
+    --c-hairline: #D8DEE6 !important;
     --c-hairline-strong: #CBD2DC !important;
+    --c-accent: #1D4ED8 !important;
+    --c-accent-bright: #2563EB !important;
+    --c-accent-tint: #EFF6FF !important;
+    --c-signal-active: #1D4ED8 !important;
+    --c-signal-done: #15803D !important;
+    --c-signal-warn: #B45309 !important;
+    --c-signal-error: #B91C1C !important;
+    --c-done-tint: #F0FDF4 !important;
+    --c-done-border: #BBF7D0 !important;
+    --c-warn-tint: #FFFBEB !important;
+    --c-warn-border: #FDE68A !important;
+    --c-error-tint: #FEF2F2 !important;
+    --c-error-border: #FECACA !important;
+    --shadow-sm: none !important;
+    --shadow-md: none !important;
+    --shadow-paper: none !important;
+    --shadow-popover: none !important;
   }
 
   html,
   body {
     background: #FFFFFF !important;
     color: #111418 !important;
+    width: auto !important;
     height: auto !important;
     min-height: 0 !important;
+    max-height: none !important;
     overflow: visible !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
 
+  /* Release every flex/viewport scroll lock so Chromium never clips or truncates the final page */
   #root,
   #root > div,
   #root > div > div,
+  #root > div > div > div,
+  main,
+  main > div,
   [data-testid="session-split-container"],
   [data-testid="right-workspace-pane"],
   [data-testid="report-studio-root"],
-  [data-testid="report-studio-body"] {
+  [data-testid="report-studio-body"],
+  .paper-scroll-viewport,
+  .studio-article-host {
     display: block !important;
     position: static !important;
     height: auto !important;
     max-height: none !important;
     min-height: 0 !important;
     overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #FFFFFF !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  .studio-article-host > article {
+    max-width: 100% !important;
+    width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
     background: #FFFFFF !important;
   }
 
   body > #root > div > header,
   nav,
-  aside,
+  aside:not(.print-page-footnotes),
   [data-testid="left-chat-pane"],
+  [data-testid="workspace-persistent-banner"],
+  [data-slot="toast-viewport"],
   [role="separator"],
   .print-hide {
     display: none !important;
-  }
-
-  main,
-  [data-testid="right-workspace-pane"],
-  .paper-scroll-viewport {
-    display: block !important;
-    position: static !important;
-    height: auto !important;
-    max-height: none !important;
-    overflow: visible !important;
-    padding: 0 !important;
-    margin: 0 !important;
-    background: #FFFFFF !important;
   }
 
   .paper-sheet {
@@ -1346,13 +1387,31 @@ html.no-transitions *::after {
     background: #FFFFFF !important;
   }
 
+  .council-prose .ProseMirror {
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
   .council-prose .ProseMirror h1,
   .council-prose .ProseMirror h2,
   .council-prose .ProseMirror h3,
-  .council-prose .ProseMirror h4 {
+  .council-prose .ProseMirror h4,
+  .council-prose figcaption {
     break-after: avoid;
     page-break-after: avoid;
     color: #111418 !important;
+  }
+
+  .council-prose .ProseMirror h2 {
+    margin-top: 1.65rem !important;
+    margin-bottom: 0.6rem !important;
+  }
+
+  .council-prose .ProseMirror p,
+  .council-prose .ProseMirror li,
+  .council-prose .ProseMirror blockquote {
+    orphans: 3;
+    widows: 3;
   }
 
   .council-prose .ProseMirror p,
@@ -1362,16 +1421,131 @@ html.no-transitions *::after {
     color: #1A1F26 !important;
   }
 
+  .council-prose .ProseMirror blockquote[data-callout="important"] {
+    background: #EFF6FF !important;
+    border-color: #BFDBFE !important;
+    color: #111418 !important;
+  }
+
+  .council-prose .ProseMirror blockquote[data-callout="important"]::before {
+    color: #1D4ED8 !important;
+  }
+
+  .council-prose .ProseMirror blockquote[data-callout="tip"],
+  .council-prose .ProseMirror blockquote[data-callout="key-finding"] {
+    background: #F0FDF4 !important;
+    border-color: #BBF7D0 !important;
+    color: #111418 !important;
+  }
+
+  .council-prose .ProseMirror blockquote[data-callout="warning"] {
+    background: #FFFBEB !important;
+    border-color: #FDE68A !important;
+    color: #111418 !important;
+  }
+
+  .council-prose .ProseMirror blockquote[data-callout="caution"] {
+    background: #FEF2F2 !important;
+    border-color: #FECACA !important;
+    color: #111418 !important;
+  }
+
+  /* Keep figures, callouts, code blocks, and individual rows intact; let long tables flow across pages */
   .report-math-plate,
   .council-prose .ProseMirror blockquote,
   .council-prose .ProseMirror pre,
-  .council-prose .ProseMirror .tableWrapper,
-  .council-prose .ProseMirror table,
   .council-prose figure,
-  [data-visual-block] {
+  [data-visual-block],
+  .print-page-footnotes {
     break-inside: avoid;
     page-break-inside: avoid;
   }
+
+  .council-prose .ProseMirror .tableWrapper {
+    overflow: visible !important;
+    break-inside: auto;
+    page-break-inside: auto;
+    border-color: #D8DEE6 !important;
+  }
+
+  .council-prose .ProseMirror table {
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+
+  .council-prose .ProseMirror thead {
+    display: table-header-group;
+  }
+
+  .council-prose .ProseMirror tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  [data-visual-block] {
+    margin-top: 1rem !important;
+    margin-bottom: 1.15rem !important;
+  }
+
+  [data-visual-block] svg {
+    max-width: 100% !important;
+    height: auto !important;
+  }
+
+  /* Per-page distributed footnotes rendered at page boundaries */
+  .print-page-footnotes {
+    display: block !important;
+    margin-top: 12pt;
+    margin-bottom: 6pt;
+    padding-top: 6pt;
+    border-top: 1px solid #CBD2DC;
+    font-family: var(--font-serif);
+    font-size: 9pt;
+    line-height: 1.45;
+    color: #374151;
+  }
+
+  .print-page-footnotes ol {
+    list-style: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .print-page-footnotes li {
+    margin-bottom: 3pt !important;
+    padding-left: 0 !important;
+    display: flex;
+    gap: 5pt;
+    align-items: baseline;
+  }
+
+  .print-page-footnotes .print-fn-num {
+    font-family: var(--font-mono);
+    font-size: 8pt;
+    font-weight: 600;
+    color: #1D4ED8;
+    flex-shrink: 0;
+  }
+
+  [data-print-endnotes-hidden="true"],
+  [data-print-per-page-footnotes="true"] [data-testid="studio-footnote-tray"] {
+    display: none !important;
+  }
+}
+
+[data-page-view="a4"] [data-testid="studio-footnote-tray"] {
+  display: none !important;
+}
+
+/* Paginated A4 Page Layout visual frame in Report Studio */
+.a4-page-sheet {
+  max-width: 794px !important;
+  background: var(--c-paper);
+  border: 1px solid var(--c-hairline);
+  border-radius: 12px;
+  box-shadow: var(--shadow-paper);
+  padding-top: 2.5rem !important;
+  padding-bottom: 3rem !important;
 }
 
 /* PDF.js text layer */

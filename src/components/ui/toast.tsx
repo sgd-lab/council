@@ -28,7 +28,7 @@ export function CouncilToastViewport({ className }: { className?: string }) {
       <ToastPrimitive.Viewport
         data-slot="toast-viewport"
         className={cn(
-          'fixed bottom-5 right-5 z-[96] flex flex-col gap-2 w-full max-w-sm outline-none',
+          'print-hide fixed bottom-5 right-5 z-[96] flex flex-col gap-2 w-full max-w-sm outline-none',
           className,
         )}
       >
