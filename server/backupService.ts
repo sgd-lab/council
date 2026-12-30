@@ -45,7 +45,7 @@ import {
   sanitizeProjectsDbSnapshotForUnencryptedBackup,
 } from './embargoExportGate';
 import { clearCouncilSessionCache } from './councilEngine';
-import { getWorkspacesRoot } from './workspaceStore';
+import { cancelAllPendingWorkspaceSaves, getWorkspacesRoot } from './workspaceStore';
 import { atomicWriteFileSyncWithRetry, resolveSafeChildPath } from './fsAtomic';
 import { buildZipArchive, extractZipArchive, type ZipEntryInput } from './zipArchive';
 
@@ -821,6 +821,24 @@ export function restoreFullBackup(
   archivePath: string,
   options: RestoreBackupOptions = {},
 ): RestoreBackupReceipt {
+  if (restoreInProgress) {
+    throw new Error('A backup restore is already in progress.');
+  }
+  if (schedulerTickRunning) {
+    throw new Error('Cannot restore while a scheduled backup is running. Try again shortly.');
+  }
+  restoreInProgress = true;
+  try {
+    return restoreFullBackupInner(archivePath, options);
+  } finally {
+    restoreInProgress = false;
+  }
+}
+
+function restoreFullBackupInner(
+  archivePath: string,
+  options: RestoreBackupOptions = {},
+): RestoreBackupReceipt {
   const resolved = path.resolve(archivePath);
 
   // Fast pre-flight checks before allocating safety backup or decrypting restore archive
@@ -898,6 +916,8 @@ export function restoreFullBackup(
     ? path.resolve(options.keyVaultPath)
     : path.join(workspacesRoot, 'provider_keys.json');
 
+  // Cancel any pending debounced workspace saves before closing SQLite handles
+  cancelAllPendingWorkspaceSaves();
   // Close all SQLite DB handles cleanly
   clearCouncilSessionCache();
   closeLibraryDb();
@@ -1011,9 +1031,10 @@ export function getBackupRunStatus(id: string): BackupRunRecord | null {
 let schedulerTimer: NodeJS.Timeout | null = null;
 let schedulerActive = false;
 let schedulerTickRunning = false;
+let restoreInProgress = false;
 
 function runScheduledBackupTick(): void {
-  if (schedulerTickRunning) return;
+  if (schedulerTickRunning || restoreInProgress) return;
   let cfg: BackupScheduleConfig;
   try {
     cfg = getBackupScheduleConfig();
