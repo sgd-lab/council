@@ -650,7 +650,8 @@ export function PdfPassageViewer({
             ? computePdfMatchBoxes(pageEntry, match)
             : [];
       if (boxes.length === 0) return;
-      const isActive = idx === activeFindIdx;
+      const clampedActiveIdx = activeFindIdx >= pdfFindMatches.length ? 0 : activeFindIdx;
+      const isActive = idx === clampedActiveIdx;
       const list = byPage.get(pNum) ?? [];
       boxes.forEach((box, boxIdx) => {
         list.push({
