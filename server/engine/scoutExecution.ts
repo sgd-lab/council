@@ -10,6 +10,7 @@ import {
   isProviderConfigured,
 } from '../researchMesh';
 import { BudgetExceededError } from '../costLedger';
+import { isTransientProviderError } from './waveExecutor';
 import { extractHostname } from './engineUtils';
 import {
   callGeminiWithThinkingFallback,
@@ -195,7 +196,7 @@ export async function critiqueScoutTrackGaps(params: {
       thinkingText: res.thinkingText,
     };
   } catch (err) {
-    if (err instanceof BudgetExceededError) throw err;
+    if (err instanceof BudgetExceededError || isTransientProviderError(err)) throw err;
     return null;
   } finally {
     clearTimeout(timeout);
@@ -282,7 +283,7 @@ export async function synthesizeScoutTrackBrief(params: {
       thinkingText: res.thinkingText,
     };
   } catch (err) {
-    if (err instanceof BudgetExceededError) throw err;
+    if (err instanceof BudgetExceededError || isTransientProviderError(err)) throw err;
     return null;
   } finally {
     clearTimeout(timeout);
@@ -396,7 +397,7 @@ ${evidenceBlock}`,
       truncated: res.truncated,
     };
   } catch (err) {
-    if (err instanceof BudgetExceededError) throw err;
+    if (err instanceof BudgetExceededError || isTransientProviderError(err)) throw err;
     return null;
   }
 }
