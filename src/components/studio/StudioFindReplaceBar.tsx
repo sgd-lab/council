@@ -93,6 +93,20 @@ export function StudioFindReplaceBar({
   >(null);
 
   const findInputRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
+  const activeSessionIdRef = useRef(currentSessionId);
+  const activeProjectIdRef = useRef(projectId);
+  const draftMarkdownRef = useRef(draftMarkdown);
+  activeSessionIdRef.current = currentSessionId;
+  activeProjectIdRef.current = projectId;
+  draftMarkdownRef.current = draftMarkdown;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -242,20 +256,23 @@ export function StudioFindReplaceBar({
     }
 
     if (!projectId) return;
+    const reqProjectId = projectId;
+    const reqSessionId = currentSessionId;
     setReplacing(true);
     setProjectError(null);
     try {
-      const res = await councilClient.replaceAcrossProject(projectId, {
+      const res = await councilClient.replaceAcrossProject(reqProjectId, {
         query,
         replacement,
         caseSensitive,
         wholeWord,
         useRegex,
       });
+      if (!mountedRef.current || activeProjectIdRef.current !== reqProjectId) return;
       if (res.totalReplacements > 0) {
         setUndoState({
           kind: 'project',
-          projectId,
+          projectId: reqProjectId,
           snapshots: res.undoSnapshots.map((s) => ({
             sessionId: s.sessionId,
             previousMarkdown: s.previousMarkdown,
@@ -263,10 +280,10 @@ export function StudioFindReplaceBar({
           totalReplacements: res.totalReplacements,
           affectedChapters: res.affectedChapters,
         });
-        // Also update the open chapter immediately if it was affected
-        const touchedCurrent = res.undoSnapshots.some((s) => s.sessionId === currentSessionId);
-        if (touchedCurrent) {
-          const localUpdated = replaceAllMatchesInText(draftMarkdown, query, replacement, {
+        // Also update the open chapter immediately if it is still active and was affected
+        const touchedCurrent = res.undoSnapshots.some((s) => s.sessionId === reqSessionId);
+        if (touchedCurrent && activeSessionIdRef.current === reqSessionId) {
+          const localUpdated = replaceAllMatchesInText(draftMarkdownRef.current, query, replacement, {
             caseSensitive,
             wholeWord,
             useRegex,
@@ -275,19 +292,24 @@ export function StudioFindReplaceBar({
           await onRefreshCurrentSession?.();
         }
         // Refresh project matches
-        const refreshed = await councilClient.findAcrossProject(projectId, {
+        const refreshed = await councilClient.findAcrossProject(reqProjectId, {
           query,
           caseSensitive,
           wholeWord,
           useRegex,
         });
+        if (!mountedRef.current || activeProjectIdRef.current !== reqProjectId) return;
         setProjectTotalMatches(refreshed.totalMatches);
         setProjectChapters(refreshed.chapters);
       }
     } catch (err) {
-      setProjectError(err instanceof Error ? err.message : 'Cross-chapter replace failed.');
+      if (mountedRef.current) {
+        setProjectError(err instanceof Error ? err.message : 'Cross-chapter replace failed.');
+      }
     } finally {
-      setReplacing(false);
+      if (mountedRef.current) {
+        setReplacing(false);
+      }
     }
   }, [
     query,
@@ -312,30 +334,39 @@ export function StudioFindReplaceBar({
       return;
     }
 
+    const reqProjectId = undoState.projectId;
+    const reqSessionId = currentSessionId;
     setReplacing(true);
     setProjectError(null);
     try {
-      await councilClient.undoProjectReplace(undoState.projectId, undoState.snapshots);
-      const currentSnap = undoState.snapshots.find((s) => s.sessionId === currentSessionId);
-      if (currentSnap) {
+      await councilClient.undoProjectReplace(reqProjectId, undoState.snapshots);
+      if (!mountedRef.current || activeProjectIdRef.current !== reqProjectId) return;
+      const currentSnap = undoState.snapshots.find((s) => s.sessionId === reqSessionId);
+      if (currentSnap && activeSessionIdRef.current === reqSessionId) {
         onChangeMarkdown(currentSnap.previousMarkdown);
       }
       await onRefreshCurrentSession?.();
+      if (!mountedRef.current || activeProjectIdRef.current !== reqProjectId) return;
       setUndoState(null);
       if (query) {
-        const refreshed = await councilClient.findAcrossProject(undoState.projectId, {
+        const refreshed = await councilClient.findAcrossProject(reqProjectId, {
           query,
           caseSensitive,
           wholeWord,
           useRegex,
         });
+        if (!mountedRef.current || activeProjectIdRef.current !== reqProjectId) return;
         setProjectTotalMatches(refreshed.totalMatches);
         setProjectChapters(refreshed.chapters);
       }
     } catch (err) {
-      setProjectError(err instanceof Error ? err.message : 'Undo failed.');
+      if (mountedRef.current) {
+        setProjectError(err instanceof Error ? err.message : 'Undo failed.');
+      }
     } finally {
-      setReplacing(false);
+      if (mountedRef.current) {
+        setReplacing(false);
+      }
     }
   }, [
     undoState,
