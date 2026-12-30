@@ -159,7 +159,7 @@ test('parseJatsXmlToMarkdown converts EuropePMC JATS full-text XML into structur
 });
 
 test('importFromLocalZoteroSqlite copies zotero.sqlite read-only and imports collections, items, and local PDF attachments', async () => {
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'council-zotero-e2e-'));
+  const tmpRoot = fs.mkdtempSync(path.join(os.homedir(), '.council-zotero-e2e-'));
   const zoteroDir = path.join(tmpRoot, 'Zotero');
   const libDbPath = path.join(tmpRoot, 'library.db');
   fs.mkdirSync(path.join(zoteroDir, 'storage', 'ATTKEY01'), { recursive: true });

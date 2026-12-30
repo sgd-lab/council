@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { beforeEach, describe, it } from 'node:test';
+import { clearAllFastCaches } from './fastCache';
 import type { EvidenceRecord } from '../src/council/types';
 import {
   expandAcademicCitationGraph,
@@ -26,6 +27,10 @@ function makeSeedEvidence(overrides: Partial<EvidenceRecord> & { id: string; ref
 }
 
 describe('academicSearch expansion', () => {
+  beforeEach(() => {
+    clearAllFastCaches();
+  });
+
   it('searchSemanticScholar parses /graph/v1/paper/search results with up to 100 limit', async () => {
     let capturedUrl = '';
     const mockFetch: typeof fetch = async (input) => {
