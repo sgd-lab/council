@@ -43,7 +43,77 @@ export interface ReplaceTextResult {
 
 const MAX_QUERY_LENGTH = 240;
 const MAX_MATCHES_PER_DOC = 500;
-const NESTED_QUANTIFIER_RE = /\([^)]*[+*][^)]*\)[+*?]|\([^)]*\|[^)]*\)\{\d+,\}/;
+
+/**
+ * Static linear-time ReDoS safety check for user-supplied find/replace regular expressions.
+ * Rejects nested quantifiers (including `{m,n}`, lazy modifiers, nested groups, inner `?`,
+ * and quantified alternations), backreferences, and adjacent quantifiers.
+ */
+function checkFindRegexSafety(pattern: string): string | null {
+  if (/\\[1-9]|\\k<[^>]+>/.test(pattern)) {
+    return 'Backreferences are blocked in regular expression search for safety.';
+  }
+
+  let parenDepth = 0;
+  const groupHasQuantifier: boolean[] = [];
+  let inCharClass = false;
+
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === ']') {
+      inCharClass = false;
+      continue;
+    }
+    if (inCharClass) continue;
+
+    if (ch === '(') {
+      parenDepth += 1;
+      groupHasQuantifier[parenDepth] = false;
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth === 0) {
+        return null; // Let RegExp constructor surface syntax error cleanly
+      }
+      const innerQuant = Boolean(groupHasQuantifier[parenDepth]);
+      parenDepth -= 1;
+      const next = pattern[i + 1];
+      const hasOuterQuant = next === '+' || next === '*' || next === '?' || next === '{';
+      if (innerQuant && hasOuterQuant && next !== '?') {
+        return 'Nested quantified regular expressions are blocked to keep search instantaneous.';
+      }
+      if (parenDepth > 0 && (innerQuant || hasOuterQuant)) {
+        groupHasQuantifier[parenDepth] = true;
+      }
+      continue;
+    }
+
+    if (parenDepth > 0 && (ch === '+' || ch === '*' || ch === '{')) {
+      groupHasQuantifier[parenDepth] = true;
+    }
+    if (parenDepth > 0 && ch === '?' && pattern[i - 1] !== '(') {
+      groupHasQuantifier[parenDepth] = true;
+    }
+    if (parenDepth > 0 && ch === '|') {
+      groupHasQuantifier[parenDepth] = true;
+    }
+  }
+
+  const withoutEscapesAndClasses = pattern.replace(/\\./g, 'x').replace(/\[[^\]]*\]/g, 'x');
+  if (/[+*?]\s*[+*{]/.test(withoutEscapesAndClasses)) {
+    return 'Adjacent quantifiers are blocked in regular expression search for safety.';
+  }
+
+  return null;
+}
 
 function escapeRegExp(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -63,11 +133,14 @@ export function compileSafeFindRegex(
 
   let source = options.useRegex ? query : escapeRegExp(query);
 
-  if (options.useRegex && NESTED_QUANTIFIER_RE.test(query)) {
-    return {
-      regex: null,
-      error: 'Nested quantified regular expressions are blocked to keep search instantaneous.',
-    };
+  if (options.useRegex) {
+    const safetyError = checkFindRegexSafety(query);
+    if (safetyError) {
+      return {
+        regex: null,
+        error: safetyError,
+      };
+    }
   }
 
   if (options.wholeWord) {

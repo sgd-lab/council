@@ -104,6 +104,10 @@ interface StudioDocumentHostProps {
   onRefreshProvenance?: () => void;
   onExitReviewerMode?: () => void;
   onNavigateClaim?: (direction: 'prev' | 'next') => void;
+  onQuickReviewDecision?: (
+    claim: SentenceProvenanceRecord,
+    decision: 'approved' | 'needs_revision' | 'rejected',
+  ) => void | Promise<void>;
 }
 
 export const StudioDocumentHost = memo(function StudioDocumentHost({
@@ -173,6 +177,7 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
   onRefreshProvenance,
   onExitReviewerMode,
   onNavigateClaim,
+  onQuickReviewDecision,
 }: StudioDocumentHostProps) {
   const measureClass = getWidthMeasureClass(widthMeasure);
   const liveCitationIndex = useMemo(
@@ -311,6 +316,7 @@ export const StudioDocumentHost = memo(function StudioDocumentHost({
             onRefresh={onRefreshProvenance}
             onExitReviewerMode={onExitReviewerMode}
             onNavigateClaim={onNavigateClaim}
+            onQuickReviewDecision={onQuickReviewDecision}
           />
         ) : (
           <LiveCitationContext.Provider value={liveCitationDisplayMap}>

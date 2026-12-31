@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import express from 'express';
 import WebSocket from 'ws';
+import { enableAirGapMode, resetAirGapGuardForTests } from '../airGapGuard';
 import { setProviderKey, setProviderKeyStorePathForTests } from '../providerKeyStore';
 import { encodeSpeechWav } from './audio';
 import {
@@ -27,7 +28,7 @@ import {
   getTinyAsrPackById,
   resolveTinyAsrPackForLanguage,
 } from './localModelCatalog';
-import { LocalSpeechModelManager } from './localModelManager';
+import { LocalSpeechModelManager, formatSpeechDownloadError } from './localModelManager';
 import { createSpeechRouter } from './routes';
 import { SpeechService } from './SpeechService';
 import { TinyAsrEngine, joinTinyAsrWords } from './tinyAsrEngine';
@@ -355,7 +356,7 @@ describe('Local Speech-to-Text (TinyASR + Cohere Nano + Routes)', () => {
     const dir = makeTempDir('council-speech-privacy-');
     cleanupDirs.push(dir);
     setProviderKeyStorePathForTests(path.join(dir, 'keys.json'));
-    setProviderKey('openai', 'sk-test-cloud-key');
+    setProviderKey('openai', { apiKey: 'sk-test-cloud-key' });
 
     const manager = new LocalSpeechModelManager({ rootDir: path.join(dir, 'models') });
     // Install ONLY TinyASR locally (Cohere Nano NOT installed), plus configure OpenAI cloud + cloudFallbackMode='allow'
@@ -406,7 +407,7 @@ describe('Local Speech-to-Text (TinyASR + Cohere Nano + Routes)', () => {
     const dir = makeTempDir('council-speech-cloud-ask-');
     cleanupDirs.push(dir);
     setProviderKeyStorePathForTests(path.join(dir, 'keys.json'));
-    setProviderKey('openai', 'sk-test-failing-openai');
+    setProviderKey('openai', { apiKey: 'sk-test-failing-openai' });
 
     const manager = new LocalSpeechModelManager({ rootDir: path.join(dir, 'models') });
     seedBothLocalModelsOnDisk(manager);
@@ -489,13 +490,18 @@ describe('Local Speech-to-Text (TinyASR + Cohere Nano + Routes)', () => {
     tiny.createStreamingSession = () => ({
       packId: 'en-ru-uk',
       language: 'en',
-      pushPcm16: () => {
+      pushPcm16: (_pcm16Bytes: Uint8Array) => {
         pushCalls += 1;
         if (pushCalls >= 2) {
           throw new Error('Simulated mid-stream WASM trap');
         }
-        return { words: ['hello'], fullText: 'hello' };
+        return { committedText: 'hello', partialText: '', fullText: 'hello' };
       },
+      pushFloat32: (_pcm: Float32Array) => ({
+        committedText: 'hello',
+        partialText: '',
+        fullText: 'hello',
+      }),
       finish: () => 'hello',
       dispose: () => {},
     });
@@ -566,5 +572,46 @@ describe('Local Speech-to-Text (TinyASR + Cohere Nano + Routes)', () => {
       await attached.close();
       await new Promise<void>((r) => server.close(() => r()));
     }
+  });
+
+  it('blocks model downloads cleanly with actionable Air-Gap message and unwraps fetch cause errors', async () => {
+    const dir = makeTempDir('council-speech-airgap-dl-');
+    cleanupDirs.push(dir);
+    const manager = new LocalSpeechModelManager({ rootDir: path.join(dir, 'models') });
+    const service = new SpeechService({ modelManager: manager });
+    const app = express();
+    app.use(express.json());
+    app.use(createSpeechRouter({ speechService: service }));
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const { port } = server.address() as { port: number };
+
+    try {
+      enableAirGapMode('runtime');
+      const res = await fetch(`http://127.0.0.1:${port}/api/speech/models/download`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ modelId: 'local-tinyasr', packId: 'en-ru-uk' }),
+      });
+      assert.equal(res.status, 403);
+      const body = (await res.json()) as { error: string; code: string };
+      assert.equal(body.code, 'ERR_AIR_GAP_VIOLATION');
+      assert.match(body.error, /Air-Gap Mode is active/i);
+
+      const dlState = await manager.downloadTinyAsr('en-ru-uk');
+      assert.equal(dlState.phase, 'error');
+      assert.match(dlState.error ?? '', /Air-Gap Mode is active/i);
+    } finally {
+      resetAirGapGuardForTests();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+
+    const wrappedNetErr = new TypeError('fetch failed', {
+      cause: Object.assign(new Error('getaddrinfo ENOTFOUND huggingface.co'), { code: 'ENOTFOUND' }),
+    });
+    assert.match(
+      formatSpeechDownloadError(wrappedNetErr, 'fallback'),
+      /ENOTFOUND/,
+    );
   });
 });

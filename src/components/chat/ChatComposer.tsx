@@ -199,7 +199,6 @@ export interface ChatComposerProps {
   quotedExcerpt: QuotedExcerpt | null;
   onClearQuotedExcerpt?: () => void;
   onQuotedQuickAction: (mode: QuotedQuickActionMode) => Promise<void>;
-  pastingUploadLabel: string | null;
   largePaste: LargePasteState | null;
   savingLargePaste: boolean;
   onComposerPaste: (e: ClipboardEvent<HTMLElement>) => void;
@@ -263,7 +262,6 @@ export const ChatComposer = memo(function ChatComposer({
   quotedExcerpt,
   onClearQuotedExcerpt,
   onQuotedQuickAction,
-  pastingUploadLabel,
   largePaste,
   savingLargePaste,
   onComposerPaste,
@@ -623,7 +621,6 @@ export const ChatComposer = memo(function ChatComposer({
         >
           {(mentionChips.length > 0 ||
             pasteAttachments.length > 0 ||
-            pastingUploadLabel ||
             (largePaste && onUploadVaultFiles) ||
             scopedDocIds.length > 0) && (
             <div className="px-3.5 pt-2.5 pb-0.5 flex flex-wrap items-center gap-1.5">
@@ -683,13 +680,6 @@ export const ChatComposer = memo(function ChatComposer({
                   >
                     <X className="size-3" aria-hidden="true" />
                   </button>
-                </span>
-              )}
-
-              {pastingUploadLabel && (
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-desk px-2 h-6 text-[11px] text-ink-secondary">
-                  <Spinner size="xs" className="text-accent shrink-0" />
-                  <span className="truncate">{pastingUploadLabel}</span>
                 </span>
               )}
 

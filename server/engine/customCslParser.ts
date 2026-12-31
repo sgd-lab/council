@@ -24,16 +24,51 @@ export interface ParsedCustomCslUpload {
 const MAX_CSL_BYTES = 512 * 1024; // 512 KB cap — typical Zotero CSL styles are 5–60 KB
 
 function decodeXmlEntities(input: string): string {
-  return input
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_m, dec: string) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : '';
-    });
+  if (!input || !input.includes('&')) return input;
+  return input.replace(
+    /&(#[xX][0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g,
+    (full, entity: string) => {
+      switch (entity) {
+        case 'amp':
+          return '&';
+        case 'lt':
+          return '<';
+        case 'gt':
+          return '>';
+        case 'quot':
+          return '"';
+        case 'apos':
+          return "'";
+        default: {
+          if (entity.startsWith('#x') || entity.startsWith('#X')) {
+            const code = Number.parseInt(entity.slice(2), 16);
+            if (
+              Number.isFinite(code) &&
+              code > 0 &&
+              code <= 0x10ffff &&
+              !(code >= 0xd800 && code <= 0xdfff)
+            ) {
+              return String.fromCodePoint(code);
+            }
+            return full;
+          }
+          if (entity.startsWith('#')) {
+            const code = Number.parseInt(entity.slice(1), 10);
+            if (
+              Number.isFinite(code) &&
+              code > 0 &&
+              code <= 0x10ffff &&
+              !(code >= 0xd800 && code <= 0xdfff)
+            ) {
+              return String.fromCodePoint(code);
+            }
+            return full;
+          }
+          return full;
+        }
+      }
+    },
+  );
 }
 
 function makeStyleSlug(raw: string): string {

@@ -137,6 +137,16 @@ export function createSpeechRouter(options?: SpeechRouterOptions): Router {
     }
 
     const manager = speechService.modelManager;
+    if (manager.isDownloadBlockedByAirGap()) {
+      const airGapMsg =
+        'Air-Gap Mode is active — outbound model downloads are blocked. Disable Air-Gap Mode in Settings → Privacy to download local speech models, then re-enable it afterward.';
+      res.status(403).json({
+        error: airGapMsg,
+        code: 'ERR_AIR_GAP_VIOLATION',
+      });
+      return;
+    }
+
     const promise =
       modelId === 'local-tinyasr'
         ? manager.downloadTinyAsr(packId)
@@ -206,8 +216,16 @@ export function createSpeechRouter(options?: SpeechRouterOptions): Router {
       res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
 
+    const buildDownloadsRecord = () => {
+      const record: Record<string, ReturnType<typeof speechService.modelManager.getAllDownloadStates>[number]> = {};
+      for (const item of speechService.modelManager.getAllDownloadStates()) {
+        record[item.modelId] = item;
+      }
+      return record;
+    };
+
     writeEvent('snapshot', {
-      downloads: speechService.modelManager.getAllDownloadStates(),
+      downloads: buildDownloadsRecord(),
       status: speechService.getStatus(),
     });
 
@@ -215,7 +233,7 @@ export function createSpeechRouter(options?: SpeechRouterOptions): Router {
       writeEvent('progress', state);
       if (state.phase === 'ready' || state.phase === 'error' || state.phase === 'cancelled') {
         writeEvent('snapshot', {
-          downloads: speechService.modelManager.getAllDownloadStates(),
+          downloads: buildDownloadsRecord(),
           status: speechService.getStatus(),
         });
       }

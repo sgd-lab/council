@@ -182,7 +182,6 @@ const sessionTimers = new Map<string, Set<NodeJS.Timeout>>();
 const sessionLocks = new Map<string, Promise<unknown>>();
 const sessionAuxControllers = new Map<string, Set<AbortController>>();
 const sessionScopedDocIdsMap = new Map<string, string[]>();
-let pendingNextRunScopedDocIds: string[] | undefined;
 
 export function isActiveRun(councilId: string, runId: string): boolean {
   const active = activeRuns.get(councilId);
@@ -1428,11 +1427,6 @@ export function linkLibraryDocumentToSessionEvidence(
   return { session, evidence: newEvidence, created: true };
 }
 
-export function setNextRunScopedDocIds(docIds?: string[]): void {
-  const clean = cleanDocIds(docIds);
-  pendingNextRunScopedDocIds = clean.length > 0 ? clean : undefined;
-}
-
 export function setSessionScopedDocIds(councilId: string, docIds?: string[]): void {
   const clean = cleanDocIds(docIds);
   if (clean.length > 0) sessionScopedDocIdsMap.set(councilId, clean);
@@ -2234,9 +2228,9 @@ export function startChatResearchCouncil(params: {
   session.orchestrationStage = 'planning';
   broadcastSession(session, { immediate: true });
 
-  const effectiveScopedIds = params.scopedDocIds?.length ? params.scopedDocIds : pendingNextRunScopedDocIds;
-  pendingNextRunScopedDocIds = undefined;
-  if (effectiveScopedIds?.length) sessionScopedDocIdsMap.set(session.id, effectiveScopedIds);
+  const cleanedScopedIds = cleanDocIds(params.scopedDocIds);
+  const effectiveScopedIds = cleanedScopedIds.length > 0 ? cleanedScopedIds : undefined;
+  if (effectiveScopedIds) sessionScopedDocIdsMap.set(session.id, effectiveScopedIds);
 
   if (classification.intent in INTENT_HANDLERS) {
     launchChatIntentAsync(session, prompt, assistantMsg.id, selectedModel, selectedThinking, classification, params.depsOverride);

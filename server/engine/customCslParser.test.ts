@@ -112,6 +112,23 @@ test('parseCustomCslXml rejects XXE DOCTYPE/ENTITY declarations and embedded scr
   assert.throws(() => parseCustomCslXml('<notstyle></notstyle>'), /<style>/i);
 });
 
+test('parseCustomCslXml decodes XML entities in a single pass including hex numeric entities', () => {
+  const xml = `<?xml version="1.0" encoding="utf-8"?>
+  <style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0">
+    <info>
+      <title>Review &amp;lt;Critique&amp;gt; &#x2014; &amp;amp; Notes</title>
+      <title-short>R&amp;N</title-short>
+      <category citation-format="author-date"/>
+    </info>
+    <citation><layout prefix="(" suffix=")" delimiter="; "/></citation>
+    <bibliography><layout/></bibliography>
+  </style>`;
+
+  const parsed = parseCustomCslXml(xml, 'entities.csl');
+  assert.equal(parsed.title, 'Review &lt;Critique&gt; \u2014 &amp; Notes');
+  assert.equal(parsed.shortTitle, 'R&N');
+});
+
 test('SQLite migration v13 applies, enforces SHA-256 unique hash, rolls back cleanly, and re-applies', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'council-csl-mig-'));
   const dbPath = path.join(tmpDir, 'test.sqlite');

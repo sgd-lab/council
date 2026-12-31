@@ -441,6 +441,22 @@ describe('Overleaf Git Folder Bridge', () => {
     assert.equal(bibEntries[0].citekey, 'smith2024scaling');
     assert.equal(bibEntries[0].doi, '10.48550/arxiv.2406.11111');
 
+    // Edge cases: single-line entry, CRLF + indented closing brace, deeply nested braces, quoted values
+    const trickyBib = [
+      '@comment{ignored comment}',
+      '@article{oneLine2025, author = {Ada Lovelace and Alan Turing}, title = {A {B {C}} Nested Title}, year = 2025, journal = "Nature \\"Review\\""}',
+      '@inproceedings{indented2024,\r\n  title = {{Protected} and {Balanced}},\r\n  author = {Grace Hopper},\r\n  year = {2024}\r\n  }',
+    ].join('\r\n');
+    const trickyEntries = parseBibtexFile(trickyBib);
+    assert.equal(trickyEntries.length, 2);
+    assert.equal(trickyEntries[0].citekey, 'oneLine2025');
+    assert.equal(trickyEntries[0].title, 'A {B {C}} Nested Title');
+    assert.equal(trickyEntries[0].year, 2025);
+    assert.deepEqual(trickyEntries[0].authors, ['Ada Lovelace', 'Alan Turing']);
+    assert.equal(trickyEntries[1].citekey, 'indented2024');
+    assert.equal(trickyEntries[1].title, '{Protected} and {Balanced}');
+    assert.equal(trickyEntries[1].year, 2024);
+
     const editedTex = texText
       .replace(
         '\\usepackage{hyperref}',

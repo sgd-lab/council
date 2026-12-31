@@ -152,7 +152,6 @@ export const ChatPane = memo(function ChatPane({
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [plusMenuView, setPlusMenuView] = useState<'menu' | 'scope'>('menu');
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
-  const [pastingUploadLabel, setPastingUploadLabel] = useState<string | null>(null);
   const [largePaste, setLargePaste] = useState<LargePasteState | null>(null);
   const [savingLargePaste, setSavingLargePaste] = useState(false);
 
@@ -1258,7 +1257,6 @@ export const ChatPane = memo(function ChatPane({
         quotedExcerpt={quotedExcerpt}
         onClearQuotedExcerpt={onClearQuotedExcerpt}
         onQuotedQuickAction={handleQuotedQuickAction}
-        pastingUploadLabel={pastingUploadLabel}
         largePaste={largePaste}
         savingLargePaste={savingLargePaste}
         onComposerPaste={handleComposerPaste}

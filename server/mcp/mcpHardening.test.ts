@@ -404,7 +404,12 @@ describe('MCP Hardening, HTTP Auth, Rate Limits & New Tools (WS6)', () => {
         assert.equal(statusJson.tools.length, 10);
         assert.ok(statusJson.clientConfigs.claudeDesktop.includes('mcpServers'));
         assert.ok(statusJson.clientConfigs.cursor.includes('council-http'));
+        assert.ok(statusJson.clientConfigs.cursor.includes('Bearer ${env:COUNCIL_MCP_TOKEN}'));
         assert.ok(statusJson.clientConfigs.antigravity.includes('mcpServers'));
+        // Never hardcode COUNCIL_AIR_GAP: "0" in generated client configs
+        assert.equal(statusJson.clientConfigs.claudeDesktop.includes('"COUNCIL_AIR_GAP": "0"'), false);
+        assert.equal(statusJson.clientConfigs.cursor.includes('"COUNCIL_AIR_GAP": "0"'), false);
+        assert.equal(statusJson.clientConfigs.antigravity.includes('"COUNCIL_AIR_GAP": "0"'), false);
       } finally {
         await noTokenSrv.close();
       }

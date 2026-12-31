@@ -295,18 +295,6 @@ const IconBtn = memo(function IconBtn({
   );
 });
 
-const CiteSourceRow = memo(function CiteSourceRow({ entry, onSelect }: { entry: EvidenceEntry; onSelect: (evId: string) => void }) {
-  return (
-    <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => onSelect(entry.ev.id)} className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-recessed transition-colors flex items-start gap-2.5">
-      <span className="font-mono text-[10.5px] tabular-nums px-1.5 py-0.5 rounded bg-desk border border-hairline text-ink shrink-0 mt-0.5">{entry.num}</span>
-      <div className="min-w-0 flex-1">
-        <div className="text-[12px] font-medium text-ink line-clamp-1">{entry.ev.title}</div>
-        <div className="text-[11px] text-ink-muted truncate">{entry.label} · {entry.ev.provider}</div>
-      </div>
-    </button>
-  );
-});
-
 const SlashEvidenceRow = memo(function SlashEvidenceRow({ entry, onSelect }: { entry: EvidenceEntry; onSelect: (evId: string) => void }) {
   return (
     <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => onSelect(entry.ev.id)} className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-recessed flex items-start gap-2">
@@ -1451,11 +1439,6 @@ export const RichReportEditor = memo(function RichReportEditor({
     };
   }, [showCitePicker, updateCitePopoverPosition]);
 
-  const filteredCitePickerEvidence = useMemo(() => {
-    const q = citePickerQuery.trim().toLowerCase();
-    return q ? evidenceIndex.filter((e) => e.pickerHay.includes(q)) : evidenceIndex;
-  }, [evidenceIndex, citePickerQuery]);
-
   useEffect(() => {
     if (!slashMenu.open || slashMenu.mode !== 'cite') {
       setSearchingLibrary(false);
@@ -1670,12 +1653,6 @@ export const RichReportEditor = memo(function RichReportEditor({
     editor.chain().focus().deleteRange(slashRangeRef.current)
       .insertContent(` “${hit.text.slice(0, 180).trim()}” (${hit.docTitle || hit.docId}${pageTag ? `, p.${pageTag}` : ''}) `).run();
     setSlashMenu((prev) => ({ ...prev, open: false, mode: 'commands' }));
-  }, [editor]);
-
-  const insertCitation = useCallback((evId: string) => {
-    if (!editor) return;
-    editor.chain().focus().insertContent([{ type: 'text', text: ' ' }, { type: 'evidenceCitation', attrs: { evId } }]).run();
-    setShowCitePicker(false);
   }, [editor]);
 
   const resolveAndInsertCandidate = useCallback(

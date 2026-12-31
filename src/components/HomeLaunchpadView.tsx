@@ -325,7 +325,6 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
   const [dismissedIdentifier, setDismissedIdentifier] = useState<string | null>(null);
   const [importingIdentifier, setImportingIdentifier] = useState(false);
   const [composerExpanded, setComposerExpanded] = useState(false);
-  const [pastingUploadLabel, setPastingUploadLabel] = useState<string | null>(null);
   const [pasteError, setPasteError] = useState<string | null>(null);
   const [largePaste, setLargePaste] = useState<{ text: string; charCount: number } | null>(null);
   const [savingLargePaste, setSavingLargePaste] = useState(false);
@@ -730,19 +729,6 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
 
           <div className="relative space-y-2">
             {pasteError && <div role="alert" className="text-[12px] text-signal-error px-1">{pasteError}</div>}
-
-            <AnimatePresence>
-              {pastingUploadLabel && (
-                <motion.div
-                  {...CHIP_MOTION}
-                  data-testid="home-paste-uploading-chip"
-                  className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-raised border border-border text-[12px] text-muted-foreground"
-                >
-                  <Spinner size="xs" />
-                  <span className="truncate">{pastingUploadLabel}</span>
-                </motion.div>
-              )}
-            </AnimatePresence>
 
             <AnimatePresence>
               {largePaste && (

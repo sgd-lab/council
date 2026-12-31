@@ -259,11 +259,17 @@ describe('WS7: Pre-egress PII & secret scanner', () => {
 
     // ReDoS validation rejects unsafe regexes.
     assert.equal(validateCustomPiiPattern('(a+)+').ok, false);
+    assert.equal(validateCustomPiiPattern('(a+)+?b').ok, false);
+    assert.equal(validateCustomPiiPattern('(a?a)+b').ok, false);
+    assert.equal(validateCustomPiiPattern('(a?a?)+b').ok, false);
     assert.equal(validateCustomPiiPattern('([a-z]+)*').ok, false);
     assert.equal(validateCustomPiiPattern('(a)\\1').ok, false);
+    assert.equal(validateCustomPiiPattern('(?<x>a+)\\k<x>').ok, false);
     assert.equal(validateCustomPiiPattern('').ok, false);
     assert.equal(validateCustomPiiPattern('a*').ok, false);
     assert.equal(validateCustomPiiPattern('PAT-\\d{6}').ok, true);
+    assert.equal(validateCustomPiiPattern('(?:PAT|MRN)-\\d{6}').ok, true);
+    assert.equal(validateCustomPiiPattern('[+*]+\\d+').ok, true);
   });
 
   it('enforces warn/redact/block modes, logs only redacted audit rows, and skips local Ollama/LM Studio', async () => {

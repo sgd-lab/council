@@ -92,12 +92,15 @@ export function buildMcpClientConfigSnippets(params: {
   workspacePath?: string;
   endpointUrl?: string;
   includeHostCwd?: boolean;
+  airGapActive?: boolean;
 }) {
   const baseUrl = params.endpointUrl || 'http://127.0.0.1:3000/api/mcp';
   const stdioArgs = ['--import', 'tsx', 'server/mcp/stdioServer.ts'];
   if (params.workspacePath) {
     stdioArgs.push('--workspace', params.workspacePath);
   }
+  const airGapActive = params.airGapActive ?? isAirGapEnabled();
+  const stdioEnvField = airGapActive ? { env: { COUNCIL_AIR_GAP: '1' } } : {};
 
   return {
     claudeDesktop: JSON.stringify(
@@ -106,9 +109,7 @@ export function buildMcpClientConfigSnippets(params: {
           council: {
             command: 'node',
             args: stdioArgs,
-            env: {
-              COUNCIL_AIR_GAP: '0',
-            },
+            ...stdioEnvField,
           },
         },
       },
@@ -121,14 +122,12 @@ export function buildMcpClientConfigSnippets(params: {
           council: {
             command: 'node',
             args: stdioArgs,
-            env: {
-              COUNCIL_AIR_GAP: '0',
-            },
+            ...stdioEnvField,
           },
           'council-http': {
             url: baseUrl,
             headers: {
-              Authorization: 'Bearer ${COUNCIL_MCP_TOKEN}',
+              Authorization: 'Bearer ${env:COUNCIL_MCP_TOKEN}',
             },
           },
         },
@@ -143,9 +142,7 @@ export function buildMcpClientConfigSnippets(params: {
             command: 'node',
             args: stdioArgs,
             ...(params.includeHostCwd === false ? {} : { cwd: process.cwd() }),
-            env: {
-              COUNCIL_AIR_GAP: '0',
-            },
+            ...stdioEnvField,
           },
         },
       },
@@ -226,6 +223,7 @@ export function createMcpRouter(options: McpRouterOptions = {}): express.Router 
       clientConfigs: buildMcpClientConfigSnippets({
         endpointUrl: options.endpointUrl,
         includeHostCwd: isAuthed,
+        airGapActive: isAirGapEnabled(),
       }),
     });
   });

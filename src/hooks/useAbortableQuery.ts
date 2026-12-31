@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { buildAuthHeaders } from '../council/apiAuth';
 
 export const DEFAULT_QUERY_CACHE_MAX_ENTRIES = 50;
 export const DEFAULT_QUERY_STALE_TIME_MS = 30_000;
@@ -146,10 +147,10 @@ export function createAbortableJsonFetcher<T>(
     const res = await fetch(url, {
       ...init,
       signal,
-      headers: {
+      headers: buildAuthHeaders({
         Accept: 'application/json',
         ...(init?.headers ?? {}),
-      },
+      }),
     });
     if (!res.ok) {
       let msg = `Request failed with status ${res.status}`;

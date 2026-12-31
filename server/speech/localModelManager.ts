@@ -3,6 +3,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline as streamPipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
+import { AirGapViolationError, isAirGapEnabled } from '../airGapGuard';
 import { getWorkspacesRoot } from '../workspaceStore';
 import {
   COHERE_NANO_REPO_ID,
@@ -38,6 +39,44 @@ export const DEFAULT_SPEECH_SETTINGS: SpeechSettingsConfig = {
 };
 
 const COHERE_MANIFEST_FILE = 'installed.json';
+const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000;
+const AIR_GAP_DOWNLOAD_ERROR =
+  'Air-Gap Mode is active — outbound model downloads are blocked. Disable Air-Gap Mode in Settings → Privacy to download local speech models, then re-enable it afterward.';
+
+function isAirGapError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if (err instanceof AirGapViolationError) return true;
+  const rec = err as { code?: unknown; name?: unknown; message?: unknown; cause?: unknown };
+  if (rec.code === 'ERR_AIR_GAP_VIOLATION' || rec.name === 'AirGapViolationError') return true;
+  if (typeof rec.message === 'string' && /air-gap/i.test(rec.message)) return true;
+  return rec.cause ? isAirGapError(rec.cause) : false;
+}
+
+export function formatSpeechDownloadError(err: unknown, fallback: string): string {
+  if (isAirGapError(err)) {
+    return AIR_GAP_DOWNLOAD_ERROR;
+  }
+  if (err instanceof Error) {
+    const cause = (err as { cause?: unknown }).cause;
+    if (cause instanceof Error && cause.message) {
+      const code = (cause as { code?: unknown }).code;
+      const detail =
+        typeof code === 'string' && !cause.message.includes(code)
+          ? `${cause.message} (${code})`
+          : cause.message;
+      if (err.message === 'fetch failed' || err.message.length < detail.length) {
+        return `Network download failed: ${detail}`;
+      }
+      return `${err.message}: ${detail}`;
+    }
+    if (cause && typeof cause === 'object' && 'code' in cause) {
+      const code = String((cause as { code?: unknown }).code ?? '');
+      if (code) return `${err.message} (${code})`;
+    }
+    return err.message || fallback;
+  }
+  return fallback;
+}
 
 interface CohereInstalledManifest {
   readonly repoId: string;
@@ -82,7 +121,7 @@ function safeUnlink(filePath: string): void {
 
 export class LocalSpeechModelManager {
   private readonly rootDir: string;
-  private readonly fetchImpl: typeof fetch;
+  private readonly customFetchImpl?: typeof fetch;
   private readonly activeControllers = new Map<string, AbortController>();
   private readonly downloadStates = new Map<LocalSpeechProviderId, SpeechModelDownloadState>();
   private readonly listeners = new Set<DownloadProgressListener>();
@@ -92,8 +131,16 @@ export class LocalSpeechModelManager {
     this.rootDir = path.resolve(
       options?.rootDir ?? path.join(getWorkspacesRoot(), 'speech-models'),
     );
-    this.fetchImpl = options?.fetchImpl ?? fetch;
+    this.customFetchImpl = options?.fetchImpl;
     fs.mkdirSync(this.rootDir, { recursive: true });
+  }
+
+  private getFetchImpl(): typeof fetch {
+    return this.customFetchImpl ?? globalThis.fetch;
+  }
+
+  isDownloadBlockedByAirGap(): boolean {
+    return !this.customFetchImpl && isAirGapEnabled();
   }
 
   getRootDir(): string {
@@ -148,10 +195,16 @@ export class LocalSpeechModelManager {
   }
 
   private emitProgress(state: SpeechModelDownloadState): void {
-    this.downloadStates.set(state.modelId, state);
+    const prev = this.downloadStates.get(state.modelId);
+    const monotonicUpdatedAt = Math.max(state.updatedAt, (prev?.updatedAt ?? 0) + 1);
+    const normalized: SpeechModelDownloadState =
+      monotonicUpdatedAt === state.updatedAt
+        ? state
+        : { ...state, updatedAt: monotonicUpdatedAt };
+    this.downloadStates.set(normalized.modelId, normalized);
     for (const listener of this.listeners) {
       try {
-        listener(state);
+        listener(normalized);
       } catch {
         // ignore listener error
       }
@@ -410,11 +463,35 @@ export class LocalSpeechModelManager {
     const partPath = `${params.destPath}.${process.pid}.part`;
     safeUnlink(partPath);
 
+    const requestController = new AbortController();
+    let timedOut = false;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        timedOut = true;
+        requestController.abort(
+          new Error(
+            `Download timed out after ${Math.round(DOWNLOAD_IDLE_TIMEOUT_MS / 1000)}s without receiving data for ${path.basename(params.destPath)}.`,
+          ),
+        );
+      }, DOWNLOAD_IDLE_TIMEOUT_MS);
+    };
+    const onParentAbort = () => {
+      requestController.abort(params.signal.reason ?? new Error('Download cancelled by user.'));
+    };
+    if (params.signal.aborted) {
+      onParentAbort();
+    } else {
+      params.signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+
     try {
-      const response = await this.fetchImpl(params.url, {
+      resetIdleTimer();
+      const response = await this.getFetchImpl()(params.url, {
         method: 'GET',
         redirect: 'follow',
-        signal: params.signal,
+        signal: requestController.signal,
         headers: {
           'User-Agent': 'Council-Research-Studio/1.0',
         },
@@ -422,6 +499,7 @@ export class LocalSpeechModelManager {
       if (!response.ok || !response.body) {
         throw new Error(`HTTP ${response.status} downloading ${path.basename(params.destPath)}`);
       }
+      resetIdleTimer();
       const rawLength = Number(response.headers.get('content-length') ?? '0');
       const contentLength = Number.isFinite(rawLength) && rawLength > 0 ? rawLength : null;
       params.onBytes(0, contentLength);
@@ -437,6 +515,7 @@ export class LocalSpeechModelManager {
               return;
             }
             if (value) {
+              resetIdleTimer();
               params.onBytes(value.byteLength, contentLength);
               this.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
             }
@@ -453,11 +532,11 @@ export class LocalSpeechModelManager {
       const writeStream = fs.createWriteStream(partPath);
       if (params.gunzip) {
         await streamPipeline(progressReadable, createGunzip(), writeStream, {
-          signal: params.signal,
+          signal: requestController.signal,
         });
       } else {
         await streamPipeline(progressReadable, writeStream, {
-          signal: params.signal,
+          signal: requestController.signal,
         });
       }
 
@@ -468,7 +547,15 @@ export class LocalSpeechModelManager {
       fs.renameSync(partPath, params.destPath);
     } catch (err) {
       safeUnlink(partPath);
+      if (timedOut) {
+        throw new Error(
+          `Download stalled for ${Math.round(DOWNLOAD_IDLE_TIMEOUT_MS / 1000)}s while fetching ${path.basename(params.destPath)}. Check your network connection and retry.`,
+        );
+      }
       throw err;
+    } finally {
+      if (idleTimer) clearTimeout(idleTimer);
+      params.signal.removeEventListener('abort', onParentAbort);
     }
   }
 
@@ -577,6 +664,10 @@ export class LocalSpeechModelManager {
     };
 
     try {
+      if (this.isDownloadBlockedByAirGap()) {
+        return publish('error', '', AIR_GAP_DOWNLOAD_ERROR, AIR_GAP_DOWNLOAD_ERROR);
+      }
+
       publish('downloading', tasks[0]?.label ?? pack.filename, `Preparing Telegram TinyASR (${pack.label})…`);
 
       let lastEmitAt = 0;
@@ -636,7 +727,7 @@ export class LocalSpeechModelManager {
       if (controller.signal.aborted) {
         return publish('cancelled', '', 'Download cancelled.');
       }
-      const message = err instanceof Error ? err.message : 'Failed to download Telegram TinyASR.';
+      const message = formatSpeechDownloadError(err, 'Failed to download Telegram TinyASR.');
       return publish('error', '', message, message);
     } finally {
       this.activeControllers.delete('local-tinyasr');
@@ -705,6 +796,10 @@ export class LocalSpeechModelManager {
     };
 
     try {
+      if (this.isDownloadBlockedByAirGap()) {
+        return emitSnapshot('error', '', AIR_GAP_DOWNLOAD_ERROR, AIR_GAP_DOWNLOAD_ERROR);
+      }
+
       emitSnapshot(
         'downloading',
         COHERE_NANO_REPO_ID,
@@ -755,7 +850,7 @@ export class LocalSpeechModelManager {
       try {
         await loadWithDtype('q4f16');
       } catch (err) {
-        if (controller.signal.aborted) throw err;
+        if (controller.signal.aborted || isAirGapError(err)) throw err;
         selectedDtype = 'q4';
         fileProgress.clear();
         emitSnapshot(
@@ -796,8 +891,10 @@ export class LocalSpeechModelManager {
       if (controller.signal.aborted) {
         return emitSnapshot('cancelled', '', 'Download cancelled.');
       }
-      const message =
-        err instanceof Error ? err.message : 'Failed to download Cohere Transcribe 2.0 Nano.';
+      const message = formatSpeechDownloadError(
+        err,
+        'Failed to download Cohere Transcribe 2.0 Nano.',
+      );
       return emitSnapshot('error', '', message, message);
     } finally {
       this.activeControllers.delete('local-cohere-nano');

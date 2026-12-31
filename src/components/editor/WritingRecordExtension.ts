@@ -1,6 +1,7 @@
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import type { Node as PmNode } from '@tiptap/pm/model';
+import { buildAuthHeaders, getCouncilApiToken } from '../../council/apiAuth';
 import type { WritingOrigin, WritingRecordEventInput } from '../../council/writingRecordTypes';
 
 export const WRITING_RECORD_PLUGIN_KEY = new PluginKey('councilWritingRecord');
@@ -273,7 +274,13 @@ function defaultFlushTransport(
   const url = `/api/writing-record/${encodeURIComponent(sessionId)}/batch`;
   const payload = JSON.stringify({ events });
 
-  if (useBeacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+  // sendBeacon cannot attach custom Authorization headers; fall through to keepalive fetch when auth token is active.
+  if (
+    useBeacon &&
+    !getCouncilApiToken() &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.sendBeacon === 'function'
+  ) {
     try {
       const blob = new Blob([payload], { type: 'application/json' });
       const queued = navigator.sendBeacon(url, blob);
@@ -285,7 +292,7 @@ function defaultFlushTransport(
 
   void fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     body: payload,
     keepalive: useBeacon,
   })

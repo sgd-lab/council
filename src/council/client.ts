@@ -1,3 +1,10 @@
+import {
+  appendAuthTokenToUrl,
+  buildAuthHeaders,
+  getCouncilApiToken,
+  setCouncilApiToken,
+  withAuthFetchInit,
+} from './apiAuth';
 import type {
   AirGapStatus,
   ApiKeyProviderId,
@@ -551,6 +558,7 @@ async function parseStrictJsonResponse(res: Response, path: string): Promise<unk
 
 export interface CouncilClientConfig {
   baseUrl?: string;
+  apiToken?: string;
   defaultGetTimeoutMs?: number;
   defaultMutateTimeoutMs?: number;
   fetchImpl?: typeof fetch;
@@ -558,15 +566,30 @@ export interface CouncilClientConfig {
 
 export class CouncilClient {
   private base: string;
+  private apiToken?: string;
   private defaultGetTimeoutMs: number;
   private defaultMutateTimeoutMs: number;
   private fetchImpl: typeof fetch;
 
   constructor(config: CouncilClientConfig = {}) {
     this.base = config.baseUrl ?? '';
+    this.apiToken = config.apiToken?.trim() || undefined;
     this.defaultGetTimeoutMs = config.defaultGetTimeoutMs ?? DEFAULT_GET_TIMEOUT_MS;
     this.defaultMutateTimeoutMs = config.defaultMutateTimeoutMs ?? DEFAULT_MUTATE_TIMEOUT_MS;
     this.fetchImpl = config.fetchImpl ?? ((input, init) => fetch(input, init));
+  }
+
+  setApiToken(token: string | null, options?: { persist?: boolean }): void {
+    this.apiToken = token?.trim() || undefined;
+    setCouncilApiToken(token, options);
+  }
+
+  getApiToken(): string {
+    return getCouncilApiToken(this.apiToken);
+  }
+
+  private authFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    return this.fetchImpl(input, withAuthFetchInit(init, this.apiToken));
   }
 
   private async request<T>(
@@ -588,7 +611,10 @@ export class CouncilClient {
         const res = await this.fetchImpl(`${this.base}${path}`, {
           ...restInit,
           method,
-          headers: { 'Content-Type': 'application/json', ...(headers ?? {}) },
+          headers: buildAuthHeaders(
+            { 'Content-Type': 'application/json', ...(headers ?? {}) },
+            this.apiToken,
+          ),
           signal: guard.signal,
         });
 
@@ -712,7 +738,7 @@ export class CouncilClient {
 
   async getLibraryRawText(docId: string): Promise<string | null> {
     try {
-      const res = await fetch(this.getLibraryFileUrl(docId));
+      const res = await this.authFetch(this.getLibraryFileUrl(docId));
       if (!res.ok) return null;
       return await res.text();
     } catch {
@@ -730,7 +756,7 @@ export class CouncilClient {
     for (const file of files) form.append('files', file);
     const guard = createAbortWithTimeout(opts?.timeoutMs ?? this.defaultMutateTimeoutMs);
     try {
-      const res = await this.fetchImpl(`${this.base}/api/library/upload`, {
+      const res = await this.authFetch(`${this.base}/api/library/upload`, {
         method: 'POST',
         body: form,
         signal: guard.signal,
@@ -2381,7 +2407,7 @@ export class CouncilClient {
   }
 
   async downloadDataInventoryCsv(): Promise<string> {
-    const res = await fetch('/api/system/data-inventory?format=csv');
+    const res = await this.authFetch(`${this.base}/api/system/data-inventory?format=csv`);
     if (!res.ok) {
       throw new Error(`Data inventory CSV export failed (HTTP ${res.status}).`);
     }
@@ -2777,7 +2803,7 @@ export class CouncilClient {
     form.append('file', file);
     if (options?.newTitle?.trim()) form.append('newTitle', options.newTitle.trim());
     if (options?.conflictPolicy) form.append('conflictPolicy', options.conflictPolicy);
-    const res = await fetch(`${this.base}/api/councils/bundle/import`, {
+    const res = await this.authFetch(`${this.base}/api/councils/bundle/import`, {
       method: 'POST',
       body: form,
     });
@@ -3594,7 +3620,10 @@ export class CouncilClient {
     if (options?.offlineOnly) params.set('offlineOnly', '1');
     if (options?.modelId) params.set('modelId', options.modelId);
     const qs = params.toString();
-    const url = `${this.base}/api/draft-audit/${encodeURIComponent(auditId)}/stream${qs ? `?${qs}` : ''}`;
+    const url = appendAuthTokenToUrl(
+      `${this.base}/api/draft-audit/${encodeURIComponent(auditId)}/stream${qs ? `?${qs}` : ''}`,
+      this.apiToken,
+    );
 
     const es = new EventSource(url);
     let closed = false;
@@ -3686,7 +3715,10 @@ export class CouncilClient {
     if (options?.autoFetchOa === false) params.set('autoFetchOa', '0');
     if (options?.forceRecheck) params.set('forceRecheck', '1');
     const qs = params.toString();
-    const url = `${this.base}/api/draft-audit/${encodeURIComponent(auditId)}/preflight/stream${qs ? `?${qs}` : ''}`;
+    const url = appendAuthTokenToUrl(
+      `${this.base}/api/draft-audit/${encodeURIComponent(auditId)}/preflight/stream${qs ? `?${qs}` : ''}`,
+      this.apiToken,
+    );
 
     const es = new EventSource(url);
     let closed = false;
@@ -3941,7 +3973,7 @@ export class CouncilClient {
     } = {},
     signal?: AbortSignal,
   ): Promise<CoherenceRunRecord> {
-    const res = await fetch(
+    const res = await this.authFetch(
       `${this.base}/api/coherence/${encodeURIComponent(projectId)}/analyze`,
       {
         method: 'POST',
@@ -4071,7 +4103,7 @@ export class CouncilClient {
     }
     formData.append('file', file, file.name);
 
-    const res = await fetch('/api/roundtrip/import', {
+    const res = await this.authFetch(`${this.base}/api/roundtrip/import`, {
       method: 'POST',
       body: formData,
       signal: options?.signal,
@@ -4151,8 +4183,8 @@ export class CouncilClient {
     body?: Partial<Omit<ResponseLetterRequest, 'format'>>,
     signal?: AbortSignal,
   ): Promise<{ blob: Blob; filename: string }> {
-    const res = await fetch(
-      `/api/roundtrip/${encodeURIComponent(importId)}/response-letter`,
+    const res = await this.authFetch(
+      `${this.base}/api/roundtrip/${encodeURIComponent(importId)}/response-letter`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -4260,8 +4292,8 @@ export class CouncilClient {
     if (options.institutionOrVenue) qs.set('institutionOrVenue', options.institutionOrVenue);
     if (options.customTasksNote) qs.set('customTasksNote', options.customTasksNote);
 
-    const res = await fetch(
-      `/api/writing-record/${encodeURIComponent(sessionId)}/export?${qs.toString()}`,
+    const res = await this.authFetch(
+      `${this.base}/api/writing-record/${encodeURIComponent(sessionId)}/export?${qs.toString()}`,
       { signal },
     );
     if (!res.ok) {
@@ -4393,8 +4425,8 @@ export class CouncilClient {
     qs.set('model', options.model);
     if (options.analysisName) qs.set('analysisName', options.analysisName);
     if (options.download) qs.set('download', '1');
-    const res = await fetch(
-      `/api/meta-analysis/${encodeURIComponent(sessionId)}/export?${qs.toString()}`,
+    const res = await this.authFetch(
+      `${this.base}/api/meta-analysis/${encodeURIComponent(sessionId)}/export?${qs.toString()}`,
       { signal },
     );
     if (!res.ok) {
@@ -4420,12 +4452,15 @@ export class CouncilClient {
     payload: { docId: string; pageNumber?: number; excerpt?: string },
     signal?: AbortSignal,
   ): Promise<{ session: CouncilSession; evidence: EvidenceRecord; created: boolean }> {
-    const res = await fetch(`/api/councils/${encodeURIComponent(councilId)}/evidence/from-library`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal,
-    });
+    const res = await this.authFetch(
+      `${this.base}/api/councils/${encodeURIComponent(councilId)}/evidence/from-library`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      },
+    );
     if (!res.ok) {
       const err = (await res.json().catch(() => ({}))) as { error?: string };
       throw new Error(err.error || `Failed to cite Library paper (${res.status})`);
@@ -4439,7 +4474,7 @@ export class CouncilClient {
   ): Promise<{ preview: ManuscriptImportPreviewPayload }> {
     const formData = new FormData();
     formData.append('file', file);
-    const res = await fetch('/api/councils/import-manuscript/preview', {
+    const res = await this.authFetch(`${this.base}/api/councils/import-manuscript/preview`, {
       method: 'POST',
       body: formData,
       signal,
@@ -4461,7 +4496,7 @@ export class CouncilClient {
     },
     signal?: AbortSignal,
   ): Promise<{ session: CouncilSession; linkedEvidenceCount: number }> {
-    const res = await fetch('/api/councils/import-manuscript/commit', {
+    const res = await this.authFetch(`${this.base}/api/councils/import-manuscript/commit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -4490,7 +4525,7 @@ export class CouncilClient {
     },
     signal?: AbortSignal,
   ): Promise<{ ok: true; summary: import('./types').ThesisPreflightSummary }> {
-    const res = await fetch('/api/projects/thesis-export/preview', {
+    const res = await this.authFetch(`${this.base}/api/projects/thesis-export/preview`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -4520,7 +4555,7 @@ export class CouncilClient {
     },
     signal?: AbortSignal,
   ): Promise<{ blob: Blob; filename: string; contentType: string }> {
-    const res = await fetch('/api/projects/thesis-export', {
+    const res = await this.authFetch(`${this.base}/api/projects/thesis-export`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -4543,7 +4578,7 @@ export class CouncilClient {
   async listCustomCslStyles(
     signal?: AbortSignal,
   ): Promise<{ styles: import('./cslCustomRules').CustomCslStyleRecord[] }> {
-    const res = await fetch('/api/csl-styles', { signal });
+    const res = await this.authFetch(`${this.base}/api/csl-styles`, { signal });
     if (!res.ok) {
       const err = (await res.json().catch(() => ({}))) as { error?: string };
       throw new Error(err.error || `Failed to load custom citation styles (${res.status})`);
@@ -4561,7 +4596,7 @@ export class CouncilClient {
     preview: { inline: string; bibliography: string };
     warnings: string[];
   }> {
-    const res = await fetch('/api/csl-styles', {
+    const res = await this.authFetch(`${this.base}/api/csl-styles`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -4579,7 +4614,7 @@ export class CouncilClient {
   }
 
   async deleteCustomCslStyle(styleId: string): Promise<{ ok: true; deleted: boolean }> {
-    const res = await fetch(`/api/csl-styles/${encodeURIComponent(styleId)}`, {
+    const res = await this.authFetch(`${this.base}/api/csl-styles/${encodeURIComponent(styleId)}`, {
       method: 'DELETE',
     });
     if (!res.ok) {
@@ -4619,7 +4654,7 @@ export class CouncilClient {
       }>;
     }>;
   }> {
-    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/find`, {
+    const res = await this.authFetch(`${this.base}/api/projects/${encodeURIComponent(projectId)}/find`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -4673,7 +4708,7 @@ export class CouncilClient {
       replacementCount: number;
     }>;
   }> {
-    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/replace`, {
+    const res = await this.authFetch(`${this.base}/api/projects/${encodeURIComponent(projectId)}/replace`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -4701,7 +4736,7 @@ export class CouncilClient {
     projectId: string,
     snapshots: Array<{ sessionId: string; previousMarkdown: string }>,
   ): Promise<{ ok: true; restoredCount: number }> {
-    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/replace/undo`, {
+    const res = await this.authFetch(`${this.base}/api/projects/${encodeURIComponent(projectId)}/replace/undo`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ snapshots }),
@@ -4719,7 +4754,7 @@ export class CouncilClient {
     sessionId: string,
     signal?: AbortSignal,
   ): Promise<{ sessionId: string; targetWords: number; updatedAt: string | null }> {
-    const res = await fetch(`/api/projects/goals/${encodeURIComponent(sessionId)}`, { signal });
+    const res = await this.authFetch(`${this.base}/api/projects/goals/${encodeURIComponent(sessionId)}`, { signal });
     if (!res.ok) {
       const err = (await res.json().catch(() => ({}))) as { error?: string };
       throw new Error(err.error || `Failed to load writing goal (${res.status})`);
@@ -4735,7 +4770,7 @@ export class CouncilClient {
     sessionId: string,
     targetWords: number,
   ): Promise<{ ok: true; sessionId: string; targetWords: number; updatedAt: string }> {
-    const res = await fetch(`/api/projects/goals/${encodeURIComponent(sessionId)}`, {
+    const res = await this.authFetch(`${this.base}/api/projects/goals/${encodeURIComponent(sessionId)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ targetWords }),

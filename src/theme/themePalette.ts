@@ -169,7 +169,7 @@ export const COUNCIL_DARK_THEME: ThemeDefinition = {
     ink: '#E6E4DF',
     inkSecondary: '#C5C2BC',
     inkMuted: '#96948F',
-    inkFaint: '#787672',
+    inkFaint: '#85837E',
     hairline: '#26282D',
     hairlineStrong: '#34373E',
     accent: '#6E96FF',

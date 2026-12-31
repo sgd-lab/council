@@ -9,6 +9,7 @@ import {
   Percent,
   RefreshCw,
 } from 'lucide-react';
+import { withAuthFetchInit } from '../../council/apiAuth';
 import { MathCalculatorIcon, MathFunctionIcon } from '../icons';
 import { OptionSelect } from '../ui';
 
@@ -185,11 +186,14 @@ export const StatisticalForensicsPanel = memo(function StatisticalForensicsPanel
     setRunning(true);
     setErrorMessage(null);
     try {
-      const res = await fetch(`/api/councils/${encodeURIComponent(councilId)}/forensics`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      });
+      const res = await fetch(
+        `/api/councils/${encodeURIComponent(councilId)}/forensics`,
+        withAuthFetchInit({
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        }),
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(

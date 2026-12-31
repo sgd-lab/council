@@ -12,6 +12,8 @@
  *  - `WS /ws/speech` (`start`, binary `Int16Array` PCM s16le @ 16 kHz, `stop`, `cancel`)
  */
 
+import { appendAuthTokenToUrl, withAuthFetchInit } from '../council/apiAuth';
+
 export type LocalSpeechProviderId = 'local-tinyasr' | 'local-cohere-nano';
 export type CloudSpeechProviderId = 'openai' | 'xai' | 'openrouter' | 'elevenlabs';
 export type SpeechProviderId = LocalSpeechProviderId | CloudSpeechProviderId;
@@ -319,7 +321,7 @@ export function defaultSpeechWsUrl(): string {
 
 export async function fetchSpeechProviders(): Promise<SpeechProvidersResponse> {
   try {
-    const res = await fetch('/api/speech/providers');
+    const res = await fetch('/api/speech/providers', withAuthFetchInit());
     if (!res.ok) {
       return {
         providers: DEFAULT_SPEECH_PROVIDERS,
@@ -357,7 +359,7 @@ export async function fetchSpeechProviders(): Promise<SpeechProvidersResponse> {
 }
 
 export async function fetchSpeechStatus(signal?: AbortSignal): Promise<SpeechStatusResponse> {
-  const res = await fetch('/api/speech/status', { signal });
+  const res = await fetch('/api/speech/status', withAuthFetchInit({ signal }));
   if (!res.ok) {
     throw new Error(`Failed to load speech status (HTTP ${res.status}).`);
   }
@@ -367,11 +369,14 @@ export async function fetchSpeechStatus(signal?: AbortSignal): Promise<SpeechSta
 export async function updateSpeechSettings(
   patch: Partial<SpeechSettingsConfig>,
 ): Promise<{ settings: SpeechSettingsConfig; status: SpeechStatusResponse }> {
-  const res = await fetch('/api/speech/settings', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(patch),
-  });
+  const res = await fetch(
+    '/api/speech/settings',
+    withAuthFetchInit({
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  );
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error || `Failed to save speech settings (HTTP ${res.status}).`);
@@ -383,11 +388,14 @@ export async function startSpeechModelDownload(
   modelId: LocalSpeechProviderId,
   packId?: string,
 ): Promise<{ accepted: boolean; downloadState: SpeechModelDownloadState }> {
-  const res = await fetch('/api/speech/models/download', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(packId ? { modelId, packId } : { modelId }),
-  });
+  const res = await fetch(
+    '/api/speech/models/download',
+    withAuthFetchInit({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(packId ? { modelId, packId } : { modelId }),
+    }),
+  );
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error || `Failed to start model download (HTTP ${res.status}).`);
@@ -398,11 +406,14 @@ export async function startSpeechModelDownload(
 export async function cancelSpeechModelDownload(
   modelId: LocalSpeechProviderId,
 ): Promise<{ cancelled: boolean; status: SpeechStatusResponse }> {
-  const res = await fetch('/api/speech/models/cancel', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ modelId }),
-  });
+  const res = await fetch(
+    '/api/speech/models/cancel',
+    withAuthFetchInit({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modelId }),
+    }),
+  );
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error || `Failed to cancel model download (HTTP ${res.status}).`);
@@ -415,9 +426,10 @@ export async function deleteSpeechModel(
   packId?: string,
 ): Promise<{ deleted: boolean; status: SpeechStatusResponse }> {
   const qs = packId ? `?packId=${encodeURIComponent(packId)}` : '';
-  const res = await fetch(`/api/speech/models/${encodeURIComponent(modelId)}${qs}`, {
-    method: 'DELETE',
-  });
+  const res = await fetch(
+    `/api/speech/models/${encodeURIComponent(modelId)}${qs}`,
+    withAuthFetchInit({ method: 'DELETE' }),
+  );
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error || `Failed to delete speech model (HTTP ${res.status}).`);
@@ -460,11 +472,14 @@ export async function transcribeAudioFile(
   if (options?.contextPrompt) form.append('contextPrompt', options.contextPrompt);
   if (options?.allowCloudFallback) form.append('allowCloudFallback', 'true');
 
-  const res = await fetch('/api/speech/transcribe-file', {
-    method: 'POST',
-    body: form,
-    signal: options?.signal,
-  });
+  const res = await fetch(
+    '/api/speech/transcribe-file',
+    withAuthFetchInit({
+      method: 'POST',
+      body: form,
+      signal: options?.signal,
+    }),
+  );
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as {
       error?: string;
@@ -497,7 +512,7 @@ export function subscribeSpeechModelEvents(handlers: SpeechModelEventsHandlers):
   if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
     return () => {};
   }
-  const source = new EventSource('/api/speech/models/events');
+  const source = new EventSource(appendAuthTokenToUrl('/api/speech/models/events'));
 
   const handleSnapshot = (ev: MessageEvent) => {
     try {
@@ -568,7 +583,7 @@ export interface OpenSpeechStreamParams extends SpeechStartOptions {
  * Callers MUST obtain microphone permission before invoking this function.
  */
 export function openSpeechWsStream(params: OpenSpeechStreamParams): Promise<SpeechStreamHandle> {
-  const url = params.url ?? defaultSpeechWsUrl();
+  const url = appendAuthTokenToUrl(params.url ?? defaultSpeechWsUrl());
   const factory: SpeechWsFactory =
     params.wsFactory ?? ((target) => new WebSocket(target) as unknown as SpeechSocketLike);
 
@@ -950,21 +965,24 @@ export async function transcribeAudioFallback(params: {
   const bytes = new Uint8Array(merged.buffer, merged.byteOffset, merged.byteLength);
   const audioBase64 = await encodeBytesToBase64(bytes);
 
-  const res = await fetch('/api/speech/transcribe', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      audioBase64,
-      sampleRate: 16000,
-      provider: params.provider,
-      model: params.model,
-      language: params.language,
-      packId: params.packId,
-      removeFillers: params.removeFillers,
-      postProcess: params.postProcess,
-      ...(params.allowCloudFallback ? { allowCloudFallback: true } : {}),
+  const res = await fetch(
+    '/api/speech/transcribe',
+    withAuthFetchInit({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        audioBase64,
+        sampleRate: 16000,
+        provider: params.provider,
+        model: params.model,
+        language: params.language,
+        packId: params.packId,
+        removeFillers: params.removeFillers,
+        postProcess: params.postProcess,
+        ...(params.allowCloudFallback ? { allowCloudFallback: true } : {}),
+      }),
     }),
-  });
+  );
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as {
       error?: string;

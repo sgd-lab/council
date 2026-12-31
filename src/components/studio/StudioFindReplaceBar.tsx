@@ -93,6 +93,7 @@ export function StudioFindReplaceBar({
   >(null);
 
   const findInputRef = useRef<HTMLInputElement>(null);
+  const wrapPulseTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const activeSessionIdRef = useRef(currentSessionId);
   const activeProjectIdRef = useRef(projectId);
@@ -105,6 +106,10 @@ export function StudioFindReplaceBar({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (wrapPulseTimerRef.current !== null) {
+        window.clearTimeout(wrapPulseTimerRef.current);
+        wrapPulseTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -207,8 +212,23 @@ export function StudioFindReplaceBar({
 
   const stepMatch = useCallback(
     (delta: 1 | -1) => {
-      if (localResult.matches.length === 0) return;
-      setActiveMatchIndex((prev) => (prev + delta + localResult.matches.length) % localResult.matches.length);
+      const len = localResult.matches.length;
+      if (len === 0) return;
+      setActiveMatchIndex((prev) => {
+        const wrapped =
+          len > 1 && ((delta === 1 && prev >= len - 1) || (delta === -1 && prev <= 0));
+        if (wrapped) {
+          setWrapPulse(true);
+          if (wrapPulseTimerRef.current !== null) {
+            window.clearTimeout(wrapPulseTimerRef.current);
+          }
+          wrapPulseTimerRef.current = window.setTimeout(() => {
+            wrapPulseTimerRef.current = null;
+            if (mountedRef.current) setWrapPulse(false);
+          }, 260);
+        }
+        return (prev + delta + len) % len;
+      });
     },
     [localResult.matches.length],
   );

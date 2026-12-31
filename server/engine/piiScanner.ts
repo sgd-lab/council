@@ -134,9 +134,9 @@ export function validateCustomPiiPattern(
   if (trimmed.length > MAX_CUSTOM_PATTERN_LENGTH) {
     return { ok: false, reason: `Pattern exceeds max length (${MAX_CUSTOM_PATTERN_LENGTH} chars).` };
   }
-  // Reject backreferences which can trigger exponential backtracking.
-  if (/\\[1-9]/.test(trimmed)) {
-    return { ok: false, reason: 'Backreferences (\\1..\\9) are disallowed for ReDoS safety.' };
+  // Reject numeric and named backreferences which can trigger exponential backtracking.
+  if (/\\[1-9]|\\k<[^>]+>/.test(trimmed)) {
+    return { ok: false, reason: 'Backreferences (\\1..\\9, \\k<...>) are disallowed for ReDoS safety.' };
   }
   // Reject nested quantifiers such as (a+)+, (\w*)+, (a|aa)+, ([^x]+){2,}.
   let parenDepth = 0;
@@ -181,6 +181,11 @@ export function validateCustomPiiPattern(
     if (parenDepth > 0 && (ch === '+' || ch === '*' || ch === '{')) {
       groupHasQuantifier[parenDepth] = true;
     }
+    // Inner `?` quantifiers (e.g. `(a?a)+`, `(a?a?)+`) also enable exponential backtracking;
+    // ignore `?` immediately after `(` which introduces group syntax (`(?:`, `(?=`, `(?!`, `(?<`).
+    if (parenDepth > 0 && ch === '?' && trimmed[i - 1] !== '(') {
+      groupHasQuantifier[parenDepth] = true;
+    }
     // Reject overlapping alternation inside quantified group heuristic (e.g. (a|a)+)
     if (parenDepth > 0 && ch === '|') {
       groupHasQuantifier[parenDepth] = true;
@@ -192,8 +197,9 @@ export function validateCustomPiiPattern(
   if (parenDepth !== 0) {
     return { ok: false, reason: 'Unbalanced opening parenthesis.' };
   }
-  // Reject adjacent quantifiers like a++ or a** or .*{2,}.
-  if (/[+*?]\s*[+*{]/.test(trimmed.replace(/\\./g, ''))) {
+  // Reject adjacent quantifiers like a++ or a** or .*{2,} (outside character classes).
+  const withoutEscapesAndClasses = trimmed.replace(/\\./g, 'x').replace(/\[[^\]]*\]/g, 'x');
+  if (/[+*?]\s*[+*{]/.test(withoutEscapesAndClasses)) {
     return { ok: false, reason: 'Adjacent quantifiers are disallowed for ReDoS safety.' };
   }
   let compiled: RegExp;

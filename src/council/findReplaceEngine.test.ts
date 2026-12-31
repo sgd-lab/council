@@ -27,9 +27,29 @@ test('findMatchesInText supports case-insensitive, case-sensitive, and whole-wor
 });
 
 test('compileSafeFindRegex blocks catastrophic backtracking ReDoS patterns and zero-length matches', () => {
-  const redos = compileSafeFindRegex('(a+)+b', { useRegex: true });
-  assert.equal(redos.regex, null);
-  assert.ok(redos.error && redos.error.includes('Nested quantified'));
+  const redosPatterns = [
+    '(a+)+b',
+    '(a+)+?b',
+    '(a{1,})+b',
+    '(a+){2,}b',
+    '((a+))+b',
+    '(a|aa)+b',
+    '(a?a)+b',
+    '(a?a?)+b',
+    '(a+)\\1',
+    '(?<x>a+)\\k<x>',
+  ];
+  for (const pat of redosPatterns) {
+    const res = compileSafeFindRegex(pat, { useRegex: true });
+    assert.equal(res.regex, null, `Expected unsafe pattern to be blocked: ${pat}`);
+    assert.ok(Boolean(res.error), `Expected error message for unsafe pattern: ${pat}`);
+  }
+
+  // Legitimate patterns must remain allowed.
+  for (const safePat of ['Figure (\\d+)', 'a+?', '[+*]+', '(?:alpha|beta)', '\\d{4}-\\d{2}']) {
+    const res = compileSafeFindRegex(safePat, { useRegex: true });
+    assert.ok(res.regex instanceof RegExp, `Expected safe pattern to compile: ${safePat}`);
+  }
 
   const empty = compileSafeFindRegex('.*', { useRegex: true });
   assert.equal(empty.regex, null);

@@ -5,6 +5,7 @@
  */
 
 import { create } from 'zustand';
+import { appendAuthTokenToUrl } from '../council/apiAuth';
 import {
   applyThreadStreamBatch,
   buildSubagentTree,
@@ -240,9 +241,10 @@ export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set
     clearReconnectTimer();
     const factory =
       socketFactory ?? ((targetUrl: string) => new WebSocket(targetUrl) as unknown as WebSocketLike);
+    const authedUrl = appendAuthTokenToUrl(url);
     let nextSocket: WebSocketLike;
     try {
-      nextSocket = factory(url);
+      nextSocket = factory(authedUrl);
     } catch (err) {
       set({
         status: 'error',

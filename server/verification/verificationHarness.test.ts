@@ -458,6 +458,26 @@ describe('verification — Retraction Watch & PubMed XML Unit Tests', () => {
     assert.equal(parsedEfetch.hasErratum, false);
     assert.ok(parsedEfetch.publicationTypes.includes('Retracted Publication'));
 
+    // Single-pass XML entity decoding (no double-decode, hex entities supported, RefType attributes decoded)
+    const encodedXml = `
+      <PubmedArticleSet>
+        <PubmedArticle>
+          <MedlineCitation>
+            <Article>
+              <PublicationTypeList>
+                <PublicationType>Note &amp;lt;A&amp;gt; &#x2014; &amp;amp;</PublicationType>
+              </PublicationTypeList>
+            </Article>
+            <CommentsCorrectionsList>
+              <CommentsCorrections RefType='Retraction&#x49;n'><PMID>39000888</PMID></CommentsCorrections>
+            </CommentsCorrectionsList>
+          </MedlineCitation>
+        </PubmedArticle>
+      </PubmedArticleSet>`;
+    const parsedEncoded = parsePubMedRetractionXml(encodedXml, '39000112');
+    assert.equal(parsedEncoded.isRetracted, true);
+    assert.ok(parsedEncoded.publicationTypes.includes('Note &lt;A&gt; \u2014 &amp;'));
+
     const esummaryNotice = `
       <eSummaryResult>
         <DocSum>

@@ -94,14 +94,42 @@ function resolveEffectiveSelectedProvider(
   return serverDefault ?? currentSelected ?? 'local-tinyasr';
 }
 
+function isTerminalDownloadPhase(phase: SpeechModelDownloadState['phase']): boolean {
+  return phase === 'ready' || phase === 'error' || phase === 'cancelled';
+}
+
+function shouldAcceptDownloadState(
+  prev: SpeechModelDownloadState | undefined | null,
+  next: SpeechModelDownloadState,
+): boolean {
+  if (!prev) return true;
+  if (next.updatedAt < prev.updatedAt) return false;
+  if (
+    next.updatedAt === prev.updatedAt &&
+    isTerminalDownloadPhase(prev.phase) &&
+    !isTerminalDownloadPhase(next.phase)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function extractDownloadsFromStatus(
   status: SpeechStatusResponse,
   prev: Partial<Record<LocalSpeechProviderId, SpeechModelDownloadState>>,
 ): Partial<Record<LocalSpeechProviderId, SpeechModelDownloadState>> {
   const next: Partial<Record<LocalSpeechProviderId, SpeechModelDownloadState>> = { ...prev };
   for (const provider of status.providers) {
-    if (provider.kind === 'local' && provider.downloadState) {
-      next[provider.id as LocalSpeechProviderId] = provider.downloadState;
+    if (provider.kind === 'local') {
+      const id = provider.id as LocalSpeechProviderId;
+      if (provider.downloadState) {
+        if (shouldAcceptDownloadState(next[id], provider.downloadState)) {
+          next[id] = provider.downloadState;
+        }
+      } else if (prev[id] && !isTerminalDownloadPhase(prev[id].phase)) {
+        // Server no longer reports an active download (e.g., deleted or restarted)
+        delete next[id];
+      }
     }
   }
   return next;
@@ -125,9 +153,14 @@ export const useSpeechStore = create<SpeechStoreState>((set, get) => ({
     set((prev) => {
       const mergedDownloads = extractDownloadsFromStatus(status, prev.downloads);
       if (downloadsMap) {
-        for (const [k, v] of Object.entries(downloadsMap)) {
-          if (k === 'local-tinyasr' || k === 'local-cohere-nano') {
-            mergedDownloads[k] = v;
+        const items: SpeechModelDownloadState[] = Array.isArray(downloadsMap)
+          ? downloadsMap
+          : Object.values(downloadsMap);
+        for (const v of items) {
+          if (v && (v.modelId === 'local-tinyasr' || v.modelId === 'local-cohere-nano')) {
+            if (shouldAcceptDownloadState(mergedDownloads[v.modelId], v)) {
+              mergedDownloads[v.modelId] = v;
+            }
           }
         }
       }
@@ -155,15 +188,21 @@ export const useSpeechStore = create<SpeechStoreState>((set, get) => ({
   },
 
   applyDownloadProgress: (downloadState) => {
-    set((prev) => ({
-      downloads: {
-        ...prev.downloads,
-        [downloadState.modelId]: downloadState,
-      },
-      providers: prev.providers.map((p) =>
-        p.id === downloadState.modelId ? { ...p, downloadState } : p,
-      ),
-    }));
+    set((prev) => {
+      const existing = prev.downloads[downloadState.modelId];
+      if (!shouldAcceptDownloadState(existing, downloadState)) {
+        return prev;
+      }
+      return {
+        downloads: {
+          ...prev.downloads,
+          [downloadState.modelId]: downloadState,
+        },
+        providers: prev.providers.map((p) =>
+          p.id === downloadState.modelId ? { ...p, downloadState } : p,
+        ),
+      };
+    });
   },
 
   refresh: async () => {

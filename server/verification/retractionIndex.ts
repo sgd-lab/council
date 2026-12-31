@@ -258,12 +258,51 @@ export function formatRetractionWatchNote(entry: RetractionWatchEntry): string {
 }
 
 function decodeXmlEntities(text: string): string {
-  return text
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'");
+  if (!text || !text.includes('&')) return text;
+  return text.replace(
+    /&(#[xX][0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g,
+    (full, entity: string) => {
+      switch (entity) {
+        case 'amp':
+          return '&';
+        case 'lt':
+          return '<';
+        case 'gt':
+          return '>';
+        case 'quot':
+          return '"';
+        case 'apos':
+          return "'";
+        default: {
+          if (entity.startsWith('#x') || entity.startsWith('#X')) {
+            const code = Number.parseInt(entity.slice(2), 16);
+            if (
+              Number.isFinite(code) &&
+              code > 0 &&
+              code <= 0x10ffff &&
+              !(code >= 0xd800 && code <= 0xdfff)
+            ) {
+              return String.fromCodePoint(code);
+            }
+            return full;
+          }
+          if (entity.startsWith('#')) {
+            const code = Number.parseInt(entity.slice(1), 10);
+            if (
+              Number.isFinite(code) &&
+              code > 0 &&
+              code <= 0x10ffff &&
+              !(code >= 0xd800 && code <= 0xdfff)
+            ) {
+              return String.fromCodePoint(code);
+            }
+            return full;
+          }
+          return full;
+        }
+      }
+    },
+  );
 }
 
 export function parsePubMedRetractionXml(xml: string, pmid: string): PubMedRetractionCheckResult {
@@ -280,8 +319,12 @@ export function parsePubMedRetractionXml(xml: string, pmid: string): PubMedRetra
   }
 
   const refTypes = new Set<string>();
-  for (const match of xml.matchAll(/<CommentsCorrections\b[^>]*RefType="([^"]+)"/gi)) {
-    refTypes.add(match[1].trim());
+  for (const match of xml.matchAll(
+    /<CommentsCorrections\b[^>]*\bRefType\s*=\s*(?:"([^"]+)"|'([^']+)')/gi,
+  )) {
+    const rawRefType = match[1] ?? match[2] ?? '';
+    const decoded = decodeXmlEntities(rawRefType).trim();
+    if (decoded) refTypes.add(decoded);
   }
 
   const publicationTypes = Array.from(pubTypes);

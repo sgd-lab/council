@@ -452,25 +452,175 @@ export function buildBibtexFile(references: OverleafReferenceRecord[]): {
   };
 }
 
+function stripBalancedOuterBraces(value: string): string {
+  let out = value.trim();
+  while (out.startsWith('{') && out.endsWith('}')) {
+    let depth = 0;
+    let wrapsWhole = true;
+    for (let i = 0; i < out.length; i += 1) {
+      if (out[i] === '\\' && i + 1 < out.length) {
+        i += 1;
+        continue;
+      }
+      if (out[i] === '{') depth += 1;
+      else if (out[i] === '}') depth -= 1;
+      if (depth === 0 && i < out.length - 1) {
+        wrapsWhole = false;
+        break;
+      }
+    }
+    if (!wrapsWhole || depth !== 0) break;
+    out = out.slice(1, -1).trim();
+  }
+  return out;
+}
+
+function parseBibtexFields(rawBody: string): Record<string, string> {
+  const fields: Record<string, string> = {};
+  const len = rawBody.length;
+  let i = 0;
+
+  while (i < len) {
+    while (i < len && (rawBody[i] === ',' || /\s/.test(rawBody[i]!))) i += 1;
+    if (i >= len) break;
+
+    const keyStart = i;
+    while (i < len && /[a-zA-Z0-9_-]/.test(rawBody[i]!)) i += 1;
+    const key = rawBody.slice(keyStart, i).toLowerCase();
+    if (!key) {
+      i += 1;
+      continue;
+    }
+
+    while (i < len && /\s/.test(rawBody[i]!)) i += 1;
+    if (rawBody[i] !== '=') {
+      while (i < len && rawBody[i] !== ',') i += 1;
+      continue;
+    }
+    i += 1; // skip '='
+
+    const parts: string[] = [];
+    while (i < len) {
+      while (i < len && /\s/.test(rawBody[i]!)) i += 1;
+      if (i >= len || rawBody[i] === ',') break;
+
+      const ch = rawBody[i];
+      if (ch === '{') {
+        i += 1;
+        let depth = 1;
+        const valStart = i;
+        while (i < len && depth > 0) {
+          if (rawBody[i] === '\\' && i + 1 < len) {
+            i += 2;
+            continue;
+          }
+          if (rawBody[i] === '{') depth += 1;
+          else if (rawBody[i] === '}') depth -= 1;
+          if (depth > 0) i += 1;
+        }
+        parts.push(rawBody.slice(valStart, i));
+        if (i < len && rawBody[i] === '}') i += 1;
+      } else if (ch === '"') {
+        i += 1;
+        let braceDepth = 0;
+        const valStart = i;
+        while (i < len) {
+          if (rawBody[i] === '\\' && i + 1 < len) {
+            i += 2;
+            continue;
+          }
+          if (rawBody[i] === '{') braceDepth += 1;
+          else if (rawBody[i] === '}' && braceDepth > 0) braceDepth -= 1;
+          else if (rawBody[i] === '"' && braceDepth === 0) break;
+          i += 1;
+        }
+        parts.push(rawBody.slice(valStart, i));
+        if (i < len && rawBody[i] === '"') i += 1;
+      } else {
+        const valStart = i;
+        while (i < len && rawBody[i] !== ',' && rawBody[i] !== '#' && !/\s/.test(rawBody[i]!)) {
+          i += 1;
+        }
+        parts.push(rawBody.slice(valStart, i));
+      }
+
+      while (i < len && /\s/.test(rawBody[i]!)) i += 1;
+      if (rawBody[i] === '#') {
+        i += 1;
+        continue;
+      }
+      break;
+    }
+
+    fields[key] = stripBalancedOuterBraces(parts.join('').trim());
+  }
+
+  return fields;
+}
+
 export function parseBibtexFile(bibtexContent: string): OverleafImportedBibEntry[] {
   const entries: OverleafImportedBibEntry[] = [];
-  const entryRegex = /@([a-zA-Z]+)\s*\{\s*([^,\s]+)\s*,([\s\S]*?)\n\}/g;
-  let match: RegExpExecArray | null = entryRegex.exec(bibtexContent);
+  const len = bibtexContent.length;
+  let i = 0;
 
-  while (match) {
-    const entryType = match[1].toLowerCase();
-    const citekey = match[2].trim();
-    const rawBody = match[3];
-    const fields: Record<string, string> = {};
-
-    const fieldRegex = /([a-zA-Z0-9_-]+)\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|"([^"]*)"|([0-9]+))/g;
-    let fMatch: RegExpExecArray | null = fieldRegex.exec(rawBody);
-    while (fMatch) {
-      const key = fMatch[1].toLowerCase();
-      const val = (fMatch[2] ?? fMatch[3] ?? fMatch[4] ?? '').trim();
-      fields[key] = val.replace(/^\{|\}$/g, '').trim();
-      fMatch = fieldRegex.exec(rawBody);
+  while (i < len) {
+    // Skip whitespace and top-level % comments until '@'
+    const ch = bibtexContent[i];
+    if (ch === '%') {
+      while (i < len && bibtexContent[i] !== '\n' && bibtexContent[i] !== '\r') i += 1;
+      continue;
     }
+    if (ch !== '@') {
+      i += 1;
+      continue;
+    }
+
+    i += 1; // skip '@'
+    const typeStart = i;
+    while (i < len && /[a-zA-Z]/.test(bibtexContent[i]!)) i += 1;
+    const entryType = bibtexContent.slice(typeStart, i).toLowerCase();
+    if (!entryType) continue;
+
+    while (i < len && /\s/.test(bibtexContent[i]!)) i += 1;
+    const openDelim = bibtexContent[i];
+    if (openDelim !== '{' && openDelim !== '(') continue;
+    const closeDelim = openDelim === '{' ? '}' : ')';
+    i += 1; // skip opening delimiter
+
+    const contentStart = i;
+    let depth = 1;
+    let inQuotes = false;
+    while (i < len && depth > 0) {
+      const c = bibtexContent[i];
+      if (c === '\\' && i + 1 < len) {
+        i += 2;
+        continue;
+      }
+      if (c === '"' && depth === 1) {
+        inQuotes = !inQuotes;
+        i += 1;
+        continue;
+      }
+      if (!inQuotes) {
+        if (c === openDelim) depth += 1;
+        else if (c === closeDelim) depth -= 1;
+      }
+      if (depth > 0) i += 1;
+    }
+    const entryContent = bibtexContent.slice(contentStart, i);
+    if (i < len && bibtexContent[i] === closeDelim) i += 1;
+
+    if (entryType === 'comment' || entryType === 'preamble' || entryType === 'string') {
+      continue;
+    }
+
+    const commaIdx = entryContent.indexOf(',');
+    if (commaIdx <= 0) continue;
+    const citekey = entryContent.slice(0, commaIdx).trim();
+    if (!citekey) continue;
+
+    const rawBody = entryContent.slice(commaIdx + 1);
+    const fields = parseBibtexFields(rawBody);
 
     const annoteMatch = (fields.annote ?? '').match(/council_canonical_key=([^\s,;]+)/);
     const authors = fields.author
@@ -507,8 +657,6 @@ export function parseBibtexFile(bibtexContent: string): OverleafImportedBibEntry
       pmid,
       url: fields.url || null,
     });
-
-    match = entryRegex.exec(bibtexContent);
   }
 
   return entries;

@@ -62,7 +62,6 @@ import {
   runMonitorTickNow,
   runSessionMatrixExtraction,
   runSessionStormRoundtable,
-  setNextRunScopedDocIds,
   setSessionScopedDocIds,
   startChatResearchCouncil,
   stopChatResearch,
@@ -427,7 +426,9 @@ async function startServer() {
           ? req.headers['x-council-token'].trim()
           : '';
       const queryToken =
-        req.method === 'GET' && typeof req.query.token === 'string' && req.path.endsWith('/stream')
+        req.method === 'GET' &&
+        typeof req.query.token === 'string' &&
+        (req.path.endsWith('/stream') || req.path === '/speech/models/events')
           ? req.query.token.trim()
           : '';
       const supplied = headerToken || councilTokenHeader || queryToken;
@@ -1003,7 +1004,6 @@ async function startServer() {
         res.status(400).json({ error: 'Please enter a topic or research prompt.' });
         return;
       }
-      setNextRunScopedDocIds(scopedDocIds);
       const session = startChatResearchCouncil({
         prompt,
         model,
@@ -1011,6 +1011,7 @@ async function startServer() {
         providerMode,
         researchMode,
         chatMode,
+        scopedDocIds,
         subAgentCount,
         pinnedModel,
       });
@@ -2057,6 +2058,10 @@ app.use(createBackupRouter());
     }
   });
 
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
@@ -2080,9 +2085,6 @@ app.use(createBackupRouter());
         },
       }),
     );
-    app.all('/api/*', (_req, res) => {
-      res.status(404).json({ error: 'API endpoint not found.' });
-    });
     app.get('*', (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));

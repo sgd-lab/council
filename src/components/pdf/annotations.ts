@@ -1,3 +1,4 @@
+import { withAuthFetchInit } from '../../council/apiAuth';
 import type { PdfBbox } from '../../council/types';
 
 export type HighlightColor = 'amber' | 'sage' | 'sky' | 'rose';
@@ -327,7 +328,7 @@ export async function fetchDocumentAnnotations(
   docId: string,
   signal?: AbortSignal,
 ): Promise<PdfAnnotationRecord[]> {
-  const res = await fetch(annotationsBaseUrl(docId), { signal });
+  const res = await fetch(annotationsBaseUrl(docId), withAuthFetchInit({ signal }));
   if (!res.ok) {
     if (res.status === 404) return [];
     throw new Error(`Failed to fetch annotations (${res.status})`);
@@ -340,11 +341,14 @@ export async function createDocumentAnnotation(
   docId: string,
   input: CreatePdfAnnotationInput,
 ): Promise<PdfAnnotationRecord> {
-  const res = await fetch(annotationsBaseUrl(docId), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-  });
+  const res = await fetch(
+    annotationsBaseUrl(docId),
+    withAuthFetchInit({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    }),
+  );
   if (!res.ok) {
     throw new Error(`Failed to create annotation (${res.status})`);
   }
@@ -359,11 +363,11 @@ export async function updateDocumentAnnotation(
 ): Promise<PdfAnnotationRecord> {
   const res = await fetch(
     `${annotationsBaseUrl(docId)}/${encodeURIComponent(annotationId)}`,
-    {
+    withAuthFetchInit({
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
-    },
+    }),
   );
   if (!res.ok) {
     throw new Error(`Failed to update annotation (${res.status})`);
@@ -378,7 +382,7 @@ export async function deleteDocumentAnnotation(
 ): Promise<void> {
   const res = await fetch(
     `${annotationsBaseUrl(docId)}/${encodeURIComponent(annotationId)}`,
-    { method: 'DELETE' },
+    withAuthFetchInit({ method: 'DELETE' }),
   );
   if (!res.ok) {
     throw new Error(`Failed to delete annotation (${res.status})`);
@@ -389,7 +393,10 @@ export async function exportDocumentAnnotationsFromApi(
   docId: string,
   format: 'markdown' | 'zotero',
 ): Promise<string> {
-  const res = await fetch(`${annotationsBaseUrl(docId)}/export?format=${format}`);
+  const res = await fetch(
+    `${annotationsBaseUrl(docId)}/export?format=${format}`,
+    withAuthFetchInit(),
+  );
   if (!res.ok) {
     throw new Error(`Failed to export annotations (${res.status})`);
   }

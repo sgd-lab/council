@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
+import { appendAuthTokenToUrl } from '../../council/apiAuth';
 import { councilClient, type CouncilUsage } from '../../council/client';
 import type { StreamHealthInfo } from '../../council/longChatTypes';
 import {
@@ -60,10 +61,15 @@ export function shouldResyncOnSseOpen(
  * an authoritative cursor for the target council so reconnects/re-mounts replay
  * compact deltas instead of re-shipping a full snapshot.
  */
-export function buildStreamUrl(councilId: string, lastSeq?: number | null): string {
+export function buildStreamUrl(
+  councilId: string,
+  lastSeq?: number | null,
+  apiToken?: string | null,
+): string {
   const base = `/api/councils/${encodeURIComponent(councilId)}/stream`;
   const normalized = normalizeSeq(lastSeq);
-  return normalized !== null ? `${base}?lastEventId=${normalized}` : base;
+  const url = normalized !== null ? `${base}?lastEventId=${normalized}` : base;
+  return appendAuthTokenToUrl(url, apiToken);
 }
 
 export function resolveInitialActiveId(routeCouncilId: string | null | undefined): string {

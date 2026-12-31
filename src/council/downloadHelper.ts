@@ -4,6 +4,8 @@
  * so downloads work reliably across Chrome, Safari, Firefox, Electron, and auth-protected routes.
  */
 
+import { withAuthFetchInit } from './apiAuth';
+
 const BLOB_REVOKE_DELAY_MS = 30_000;
 
 export function sanitizeDownloadSlug(raw: string, fallback = 'visual'): string {
@@ -59,11 +61,14 @@ export async function downloadFromUrl(
   fallbackFilename: string,
   init?: RequestInit,
 ): Promise<{ filename: string; bytes: number }> {
-  const res = await fetch(url, {
-    cache: 'no-store',
-    credentials: 'same-origin',
-    ...init,
-  });
+  const res = await fetch(
+    url,
+    withAuthFetchInit({
+      cache: 'no-store',
+      credentials: 'same-origin',
+      ...init,
+    }),
+  );
 
   if (!res.ok) {
     let detail = `Export failed (${res.status})`;

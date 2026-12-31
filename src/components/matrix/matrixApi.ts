@@ -1,3 +1,4 @@
+import { buildAuthHeaders } from '../../council/apiAuth';
 import type { EvidenceExtractionMatrix, PrismaDecision } from '../../council/types';
 import type {
   ActiveLearningRankingResult,
@@ -18,8 +19,11 @@ import type {
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     ...init,
+    headers: buildAuthHeaders({
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
