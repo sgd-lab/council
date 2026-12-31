@@ -50,11 +50,14 @@ export const DEFAULT_APPEARANCE_FONT_PREFERENCES: AppearanceFontPreferences = {
 };
 
 function quoteFontFamilyName(name: string): string {
-  const bare = name.trim();
-  if (bare.length === 0) return '';
-  if (/^(['"]).*\1$/.test(bare)) return bare;
-  if (/^[a-zA-Z][a-zA-Z0-9-]*$/.test(bare)) return bare;
-  return `"${bare.replaceAll('"', '')}"`;
+  const unquoted = name
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .replace(/[;{}()\\"'\r\n]/g, '')
+    .trim();
+  if (unquoted.length === 0) return '';
+  if (/^[a-zA-Z][a-zA-Z0-9-]*$/.test(unquoted)) return unquoted;
+  return `"${unquoted}"`;
 }
 
 function cssFontFamilies(input: string): string | null {
