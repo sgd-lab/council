@@ -11,6 +11,7 @@ import { useEffect, useState, useRef } from 'react';
 import {
   Loader2,
   RotateCcw,
+  Settings2,
   Square,
   X,
 } from 'lucide-react';
@@ -111,6 +112,8 @@ export interface VoiceInputPillProps {
   readonly onStop: () => void;
   readonly onCancel: () => void;
   readonly onRetry: () => void;
+  readonly onAcceptCloudFallback?: (mode: 'always' | 'once') => void;
+  readonly onOpenSetup?: () => void;
   readonly compact?: boolean;
   readonly showLevelLine?: boolean;
   readonly className?: string;
@@ -125,6 +128,8 @@ export function VoiceInputPill({
   onStop,
   onCancel,
   onRetry,
+  onAcceptCloudFallback,
+  onOpenSetup,
   compact = false,
   showLevelLine = true,
   className = '',
@@ -215,17 +220,31 @@ export function VoiceInputPill({
             size="xs"
             direction="up"
             align="right"
-            minMenuWidth="w-52"
+            minMenuWidth="w-60"
             searchable={false}
             options={providers.map((p) => ({
               value: p.id,
               label: p.label,
               badges: [
+                ...(p.kind === 'local' ? [{ label: 'Local', tone: 'done' as const }] : []),
                 ...(p.zdr ? [{ label: 'ZDR', tone: 'done' as const }] : []),
                 ...(p.configured ? [{ label: 'Ready', tone: 'accent' as const }] : []),
               ],
             }))}
           />
+
+          {onOpenSetup && (
+            <button
+              type="button"
+              data-testid="voice-setup-btn"
+              onClick={onOpenSetup}
+              aria-label="Configure speech-to-text models and API keys"
+              title="Voice & Speech setup"
+              className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-recessed transition-colors"
+            >
+              <Settings2 className="w-3 h-3" aria-hidden="true" />
+            </button>
+          )}
 
           {!compact && isRecording && (
             <span className="hidden sm:inline font-mono text-[10px] text-ink-faint px-1">
@@ -290,6 +309,36 @@ export function VoiceInputPill({
         >
           {state.partialText}
         </p>
+      )}
+
+      {isError && state.fallbackSuggestion && onAcceptCloudFallback && (
+        <div
+          data-testid="voice-cloud-fallback-prompt"
+          className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-error-border/60 text-ink"
+        >
+          <span className="text-[11px] leading-snug">
+            Switch to <strong>{state.fallbackSuggestion.suggestedLabel}</strong>
+            {state.fallbackSuggestion.suggestedKind === 'local' ? ' (runs locally)' : ''}?
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="voice-fallback-allow-always-btn"
+              onClick={() => onAcceptCloudFallback('always')}
+              className="px-2 py-0.5 rounded-md bg-ink text-paper hover:opacity-90 text-[10.5px] font-medium transition-opacity"
+            >
+              Use &amp; Remember
+            </button>
+            <button
+              type="button"
+              data-testid="voice-fallback-allow-once-btn"
+              onClick={() => onAcceptCloudFallback('once')}
+              className="px-2 py-0.5 rounded-md border border-hairline-strong bg-paper text-ink hover:bg-recessed text-[10.5px] font-medium transition-colors"
+            >
+              Use Once
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -386,6 +435,8 @@ export function VoiceDictationControl({
           onStop={() => void voice.stop()}
           onCancel={voice.cancel}
           onRetry={() => void voice.start()}
+          onAcceptCloudFallback={(mode) => void voice.acceptCloudFallback(mode)}
+          onOpenSetup={voice.openSetupModal}
           compact
           showLevelLine
         />

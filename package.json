@@ -20,6 +20,7 @@
   "dependencies": {
     "@base-ui/react": "^1.10.0",
     "@google/genai": "^3.7.0",
+    "@huggingface/transformers": "^4.4.0",
     "@legendapp/list": "^3.10.0",
     "@tailwindcss/vite": "^4.3.3",
     "@tiptap/extension-placeholder": "^3.35.1",

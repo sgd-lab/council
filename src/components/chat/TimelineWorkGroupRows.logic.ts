@@ -252,6 +252,31 @@ export function summarizeWorkGroup(
   };
 }
 
+export interface PartitionedWorkEntries {
+  readonly reasoning: TimelineWorkEntry[];
+  readonly actions: TimelineWorkEntry[];
+}
+
+/**
+ * Separates reasoning traces from concrete research actions (searches, reads, edits, tools, Q&A)
+ * so thinking traces can render as first-class live/collapsible chat elements instead of being
+ * buried inside a generic step counter.
+ */
+export function partitionWorkEntries(
+  entries: ReadonlyArray<TimelineWorkEntry>,
+): PartitionedWorkEntries {
+  const reasoning: TimelineWorkEntry[] = [];
+  const actions: TimelineWorkEntry[] = [];
+  for (const entry of entries) {
+    if (entry.itemType === 'reasoning') {
+      reasoning.push(entry);
+    } else {
+      actions.push(entry);
+    }
+  }
+  return { reasoning, actions };
+}
+
 /**
  * Produces one calm single-line status label for a `WorkDisclosure` group header.
  */
@@ -267,7 +292,7 @@ export function describeWorkGroupLiveStatus(entries: ReadonlyArray<TimelineWorkE
       return active.resourcePath ? `Reading ${active.resourcePath}` : active.title;
     }
     if (active.itemType === 'file_edit' || active.itemType === 'draft_write') {
-      return active.targetPath ? `Editing ${active.targetPath}` : active.title;
+      return active.targetPath ? `Drafting ${active.sectionTitle || active.targetPath}` : active.title;
     }
     return active.title;
   }
@@ -275,11 +300,41 @@ export function describeWorkGroupLiveStatus(entries: ReadonlyArray<TimelineWorkE
   const failed = entries.filter(isWorkEntryFailure).length;
   const pendingQ = entries.filter(isWorkEntryPendingQuestion).length;
   const parts: string[] = [];
+
   if (entries.length === 1) {
     parts.push(entries[0]!.title);
   } else {
-    parts.push(`${entries.length} steps`);
+    let searches = 0;
+    let reads = 0;
+    let edits = 0;
+    let thoughts = 0;
+    let tools = 0;
+    for (const e of entries) {
+      if (e.itemType === 'search' || e.itemType === 'web_search' || e.itemType === 'file_search') {
+        searches += 1;
+      } else if (e.itemType === 'resource_read') {
+        reads += 1;
+      } else if (e.itemType === 'file_edit' || e.itemType === 'draft_write' || e.itemType === 'file_change') {
+        edits += 1;
+      } else if (e.itemType === 'reasoning') {
+        thoughts += 1;
+      } else {
+        tools += 1;
+      }
+    }
+    const breakdown: string[] = [];
+    if (searches > 0) breakdown.push(`${searches} search${searches === 1 ? '' : 'es'}`);
+    if (reads > 0) breakdown.push(`${reads} read${reads === 1 ? '' : 's'}`);
+    if (edits > 0) breakdown.push(`${edits} edit${edits === 1 ? '' : 's'}`);
+    if (thoughts > 0 && breakdown.length === 0) {
+      breakdown.push(`${thoughts} thought${thoughts === 1 ? '' : 's'}`);
+    }
+    if (tools > 0 && breakdown.length < 2) {
+      breakdown.push(`${tools} step${tools === 1 ? '' : 's'}`);
+    }
+    parts.push(breakdown.length > 0 ? breakdown.join(' · ') : `${entries.length} steps`);
   }
+
   if (failed > 0) parts.push(`${failed} failed`);
   if (pendingQ > 0) parts.push(`${pendingQ} question${pendingQ === 1 ? '' : 's'} pending`);
   return parts.join(' · ');

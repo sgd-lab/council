@@ -9,7 +9,12 @@
  *  3. Cancellation immediately aborts active WS & capture without inserting partial/final text.
  */
 
-import type { SpeechProviderId, SpeechStreamHandle } from './speechWsClient';
+import {
+  SpeechClientError,
+  type SpeechFallbackSuggestion,
+  type SpeechProviderId,
+  type SpeechStreamHandle,
+} from './speechWsClient';
 
 export type VoiceInputPhase =
   | 'idle'
@@ -40,6 +45,7 @@ export interface VoiceInputState {
   readonly partialText: string;
   readonly provider?: string;
   readonly model?: string;
+  readonly fallbackSuggestion?: SpeechFallbackSuggestion | null;
 }
 
 export interface VoiceDraftSnapshot {
@@ -62,7 +68,11 @@ export interface VoiceInputControllerDependencies {
     readonly provider?: SpeechProviderId;
     readonly signal?: AbortSignal;
     readonly onPartial: (text: string) => void;
-    readonly onError: (err: { code: string; message: string }) => void;
+    readonly onError: (err: {
+      code: string;
+      message: string;
+      fallbackSuggestion?: SpeechFallbackSuggestion;
+    }) => void;
   }) => Promise<SpeechStreamHandle>;
   readonly getProvider?: () => SpeechProviderId | undefined;
   readonly postProcess?: (
@@ -121,12 +131,16 @@ export function resolveTranscriptCommit(
   };
 }
 
+const MAX_RETRY_BUFFER_BYTES = 16 * 1024 * 1024; // 16 MiB cap for ask-once cloud fallback retry
+
 export class VoiceInputController {
   private readonly deps: VoiceInputControllerDependencies;
   private state: VoiceInputState = IDLE_VOICE_STATE;
   private stream: SpeechStreamHandle | null = null;
   private abortController: AbortController | null = null;
   private capturedDraft: VoiceDraftSnapshot | null = null;
+  private recordedChunks: Int16Array[] = [];
+  private recordedBytes = 0;
   private generation = 0;
 
   constructor(deps: VoiceInputControllerDependencies) {
@@ -137,6 +151,41 @@ export class VoiceInputController {
     return this.state;
   }
 
+  getLastRecordedChunks(): ReadonlyArray<Int16Array> {
+    return this.recordedChunks;
+  }
+
+  clearRecordedChunks(): void {
+    this.recordedChunks = [];
+    this.recordedBytes = 0;
+  }
+
+  setTranscribingForFallback(provider: SpeechProviderId): void {
+    this.setState({
+      phase: 'transcribing',
+      error: null,
+      errorAction: null,
+      partialText: '',
+      provider,
+      fallbackSuggestion: null,
+    });
+  }
+
+  commitExternalTranscript(transcript: string): void {
+    const currentDraft = this.deps.readDraft();
+    const baseDraft = this.capturedDraft ?? currentDraft;
+    if (baseDraft && currentDraft) {
+      const resolved = resolveTranscriptCommit(baseDraft, currentDraft, transcript);
+      if (resolved.kind === 'commit') {
+        this.deps.commitDraft(resolved.text, resolved.selection);
+        this.deps.onDraftCommitted?.();
+      }
+    }
+    this.capturedDraft = null;
+    this.clearRecordedChunks();
+    this.setState(IDLE_VOICE_STATE);
+  }
+
   private setState(next: VoiceInputState): void {
     this.state = next;
     this.deps.onStateChange(next);
@@ -144,6 +193,10 @@ export class VoiceInputController {
 
   sendPcmChunk(chunk: Int16Array): void {
     if (this.state.phase !== 'recording' || !this.stream) return;
+    if (this.recordedBytes + chunk.byteLength <= MAX_RETRY_BUFFER_BYTES) {
+      this.recordedChunks.push(chunk.slice());
+      this.recordedBytes += chunk.byteLength;
+    }
     this.stream.sendPcm(chunk);
   }
 
@@ -151,6 +204,7 @@ export class VoiceInputController {
     if (this.state.phase !== 'idle' && this.state.phase !== 'error') {
       return;
     }
+    this.clearRecordedChunks();
 
     const draft = this.deps.readDraft();
     if (!draft) {
@@ -236,18 +290,26 @@ export class VoiceInputController {
         },
         onError: (err) => {
           if (gen !== this.generation) return;
-          this.reportFailure('transcription-failed', err.message, 'retry');
+          this.reportFailure(
+            'transcription-failed',
+            err.message,
+            'retry',
+            err.fallbackSuggestion,
+          );
         },
       });
     } catch (err) {
       if (gen !== this.generation || ac.signal.aborted) return;
       this.deps.cancelCapture();
+      const suggestion =
+        err instanceof SpeechClientError ? err.fallbackSuggestion ?? null : null;
       this.setState({
         phase: 'error',
         error: err instanceof Error ? err.message : 'Unable to connect to speech transcription service.',
         errorAction: 'retry',
         errorCode: 'start-failed',
         partialText: '',
+        fallbackSuggestion: suggestion,
       });
       return;
     }
@@ -309,14 +371,20 @@ export class VoiceInputController {
     } catch (err) {
       if (gen !== this.generation || ac?.signal.aborted) return;
       this.stream = null;
-      this.capturedDraft = null;
       this.abortController = null;
+      const suggestion =
+        err instanceof SpeechClientError ? err.fallbackSuggestion ?? null : null;
+      if (!suggestion) {
+        this.capturedDraft = null;
+        this.clearRecordedChunks();
+      }
       this.setState({
         phase: 'error',
         error: err instanceof Error ? err.message : 'Transcription failed.',
         errorAction: 'retry',
         errorCode: 'transcription-failed',
         partialText: '',
+        fallbackSuggestion: suggestion,
       });
       return;
     }
@@ -367,6 +435,7 @@ export class VoiceInputController {
     }
     this.capturedDraft = null;
     this.abortController = null;
+    this.clearRecordedChunks();
     this.setState(IDLE_VOICE_STATE);
   }
 
@@ -379,6 +448,7 @@ export class VoiceInputController {
     this.stream = null;
     this.deps.cancelCapture();
     this.capturedDraft = null;
+    this.clearRecordedChunks();
     this.setState(IDLE_VOICE_STATE);
   }
 
@@ -386,6 +456,7 @@ export class VoiceInputController {
     code: VoiceInputErrorCode,
     message: string,
     action: 'retry' | 'settings' | null = 'retry',
+    fallbackSuggestion?: SpeechFallbackSuggestion | null,
   ): void {
     this.generation += 1;
     this.abortController?.abort();
@@ -393,13 +464,17 @@ export class VoiceInputController {
     this.stream?.cancel();
     this.stream = null;
     this.deps.cancelCapture();
-    this.capturedDraft = null;
+    if (!fallbackSuggestion) {
+      this.capturedDraft = null;
+      this.clearRecordedChunks();
+    }
     this.setState({
       phase: 'error',
       error: message,
       errorAction: action,
       errorCode: code,
       partialText: '',
+      fallbackSuggestion: fallbackSuggestion ?? null,
     });
   }
 }

@@ -362,26 +362,10 @@ html.no-transitions *::after {
       var(--shadow-popover);
   }
 
-  /* Responsive floating top navigation bar: compact edge bar on mobile, floating rounded glass island on desktop */
+  /* Flush editorial top navigation bar: zero floating chrome gap, crisp hairline separation */
   .floating-top-navbar {
-    background-color: var(--c-glass-bg, var(--background));
+    background-color: var(--surface);
     border-bottom: 1px solid var(--border);
-    backdrop-filter: blur(14px) saturate(130%);
-    -webkit-backdrop-filter: blur(14px) saturate(130%);
-  }
-
-  @media (min-width: 1024px) {
-    .floating-top-navbar {
-      margin: 12px 14px 4px 14px;
-      border-radius: 16px;
-      background-color: var(--c-glass-strong-bg, var(--surface-raised));
-      border: 1px solid var(--c-glass-border, var(--border-strong));
-      backdrop-filter: blur(20px) saturate(145%);
-      -webkit-backdrop-filter: blur(20px) saturate(145%);
-      box-shadow:
-        inset 0 1px 0 var(--c-glass-specular, rgba(255, 255, 255, 0.5)),
-        var(--shadow-sm);
-    }
   }
 
   /* Refractive "riddle glass" fluted highlight sheen for tactile featured cards */
@@ -867,6 +851,10 @@ html.no-transitions *::after {
   outline: none;
   min-height: 55vh;
   caret-color: var(--c-accent);
+}
+
+.dark .council-prose .ProseMirror {
+  letter-spacing: 0.005em;
 }
 
 .council-prose .ProseMirror > *:first-child {

@@ -3,6 +3,7 @@ import { AlertTriangle } from 'lucide-react';
 import type { ContextBudgetResponse } from '../../council/longChatTypes';
 import { cn, formatUsd } from '../../lib/utils';
 import { Button, Popover, PopoverPopup, PopoverTrigger, Spinner } from '../ui';
+import { shouldShowContextMeter } from '../../design/editorialLayoutHelpers';
 import {
   formatTokenCount,
   getContextMeterTone,
@@ -121,6 +122,10 @@ export const ContextMeter = memo(function ContextMeter({
   const showCostSection =
     (typeof estimatedCostUsd === 'number' && estimatedCostUsd > 0) ||
     (typeof sessionCostUsd === 'number' && sessionCostUsd > 0);
+
+  if (!open && !compacting && !shouldShowContextMeter(pct)) {
+    return null;
+  }
 
   return (
     <Popover

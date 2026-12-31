@@ -407,7 +407,16 @@ export function SessionSplitWorkspace({
     const map = new Map<string, SubagentEntry>();
     for (const e of subagentEntries) {
       map.set(e.id, e);
-      if (e.agentName) map.set(e.agentName, e);
+      map.set(e.threadId, e);
+      if (e.agentName) {
+        map.set(e.agentName, e);
+        map.set(`member:${e.agentName}`, e);
+      }
+      if (e.title) {
+        const lowerTitle = e.title.trim().toLowerCase();
+        if (!map.has(lowerTitle)) map.set(lowerTitle, e);
+        if (!map.has(`member:${e.title}`)) map.set(`member:${e.title}`, e);
+      }
     }
     return map;
   }, [subagentEntries]);
@@ -418,8 +427,16 @@ export function SessionSplitWorkspace({
     return map;
   }, [session?.members]);
 
-  const sideEntry = openSideThreadId ? (entryById.get(openSideThreadId) ?? null) : null;
-  const mainEntry = mainViewSubagentId ? (entryById.get(mainViewSubagentId) ?? null) : null;
+  const sideEntry = openSideThreadId
+    ? (entryById.get(openSideThreadId) ??
+        entryById.get(openSideThreadId.replace(/^member:/, '').trim().toLowerCase()) ??
+        null)
+    : null;
+  const mainEntry = mainViewSubagentId
+    ? (entryById.get(mainViewSubagentId) ??
+        entryById.get(mainViewSubagentId.replace(/^member:/, '').trim().toLowerCase()) ??
+        null)
+    : null;
 
   // Subscribe to the open child thread stream so live deltas & work logs arrive immediately.
   const activeChildThreadId =
@@ -599,7 +616,10 @@ export function SessionSplitWorkspace({
   // Full-width Main View takeover when a user Cmd/Ctrl-clicks, middle-clicks, or clicks `↗`
   if (mainEntry && session && !isDraftNewChat) {
     const projection = wsStreamsByThread[mainEntry.threadId]?.projection ?? null;
-    const legacyMember = mainEntry.agentName ? (memberByName.get(mainEntry.agentName) ?? null) : null;
+    const legacyMember =
+      (mainEntry.agentName ? memberByName.get(mainEntry.agentName) : null) ??
+      session.members.find((m) => m.title === mainEntry.title) ??
+      null;
     const mainPending = [
       ...(wsPendingRequestsByThread[mainEntry.threadId] ?? []),
       ...(rootThreadId ? (wsPendingRequestsByThread[rootThreadId] ?? []) : []),
@@ -942,21 +962,6 @@ export function SessionSplitWorkspace({
         data-testid="right-workspace-pane"
         data-collapsed={!studioOpen && !isPdfBesideDraftActive ? 'true' : 'false'}
       >
-        {layoutSize === 'full' && !readingMode && studioOpen && !isPdfBesideDraftActive && (
-          <div className="print:hidden hidden lg:flex items-center justify-between px-4 h-9 border-b border-border bg-surface">
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => onChangeLayoutSize('split')}
-              className="gap-1.5"
-            >
-              <PanelLeftOpen className="size-3.5" aria-hidden="true" />
-              Show Chat Panel
-            </Button>
-            <span className="text-xs text-muted-foreground">Full-width studio mode</span>
-          </div>
-        )}
-
         {loadError ? (
           <div className="flex-1 flex items-center justify-center px-6">
             <div className="max-w-md w-full p-8 text-center space-y-2 border border-border rounded-xl bg-surface-raised">
@@ -1107,7 +1112,11 @@ export function SessionSplitWorkspace({
                         ...(wsPendingRequestsByThread[sideEntry.threadId] ?? []),
                         ...(rootThreadId ? (wsPendingRequestsByThread[rootThreadId] ?? []) : []),
                       ]}
-                      member={sideEntry.agentName ? (memberByName.get(sideEntry.agentName) ?? null) : null}
+                      member={
+                        (sideEntry.agentName ? memberByName.get(sideEntry.agentName) : null) ??
+                        session?.members.find((m) => m.title === sideEntry.title) ??
+                        null
+                      }
                       session={session}
                       models={models}
                       documents={libraryDocuments}
@@ -1198,6 +1207,25 @@ export function SessionSplitWorkspace({
                         }
                         setReportSurfaceMode(nextMode);
                       }}
+                      activeRightPanelTab={rightPanelTab}
+                      onSelectRightPanelTab={(tab) => {
+                        setRightPanelTab(tab);
+                        if (tab === 'matrix') {
+                          setStudioPanelMode('matrix');
+                          setReportSurfaceMode('matrix');
+                        } else if (tab === 'storm') {
+                          setStudioPanelMode('document');
+                        } else if (tab === 'review') {
+                          setStudioPanelMode('review');
+                          setReportSurfaceMode('review');
+                        } else if (tab === 'subagents' || tab === 'side-thread') {
+                          setStudioPanelMode('subagents');
+                        } else if (tab === 'report') {
+                          setStudioPanelMode('document');
+                          setReportSurfaceMode('document');
+                        }
+                      }}
+                      hasPdfDoc={Boolean(activePdfDoc)}
                       theme={theme}
                       onChangeTheme={setTheme}
                       readingMode={readingMode}

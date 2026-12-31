@@ -1132,34 +1132,83 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
     >
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
         <div
-          className={`shrink-0 border-b border-border bg-surface px-4 sm:px-5 pt-2.5 space-y-2 ${
-            centerMode === 'documents' ? 'pb-2.5' : 'pb-0'
+          className={`shrink-0 border-b border-border bg-surface px-4 sm:px-5 ${
+            centerMode === 'documents' && documents.length > 0 ? 'pb-2.5 space-y-2' : ''
           }`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <h1 className="font-editorial text-[18px] font-semibold tracking-[-0.015em] text-foreground truncate">
-                Knowledge Library
-              </h1>
-              <span className="font-mono text-[11px] text-muted-foreground tabular-nums shrink-0">
-                {documents.length} source{documents.length === 1 ? '' : 's'}
-              </span>
-              {scopedDocIds.length > 0 && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-accent-tint border border-accent/30 text-[11px] font-mono text-accent shrink-0">
-                  {scopedDocIds.length} scoped
-                  <button
-                    type="button"
-                    onClick={() => onScopedDocIdsChange([])}
-                    aria-label="Clear scoped documents"
-                    className="hover:text-signal-error transition-colors"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
+          {/* Band 1: Editorial title + flat underline section tabs + single Import action */}
+          <div
+            className={`min-h-[44px] flex flex-wrap items-center justify-between gap-x-4 gap-y-1 ${
+              centerMode === 'documents' && documents.length > 0 ? 'border-b border-border/70' : ''
+            }`}
+          >
+            <div className="flex items-center gap-4 min-w-0 flex-wrap">
+              <div className="flex items-center gap-2 min-w-0 py-1.5">
+                <h1 className="font-editorial text-[16px] font-semibold tracking-[-0.015em] text-foreground truncate">
+                  Knowledge Library
+                </h1>
+                <span className="font-mono text-[11px] text-muted-foreground tabular-nums shrink-0">
+                  {documents.length}
                 </span>
-              )}
+                {scopedDocIds.length > 0 && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-accent-tint border border-accent/30 text-[10.5px] font-mono text-accent shrink-0">
+                    {scopedDocIds.length} scoped
+                    <button
+                      type="button"
+                      onClick={() => onScopedDocIdsChange([])}
+                      aria-label="Clear scoped documents"
+                      className="hover:text-signal-error transition-colors"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                )}
+              </div>
+
+              <div
+                role="tablist"
+                aria-label="Library sections"
+                data-testid="library-section-tabs"
+                className="flex items-center gap-1 overflow-x-auto no-scrollbar"
+              >
+                {CENTER_TABS.map((tab) => {
+                  const active = centerMode === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-testid={`library-tab-${tab.id}`}
+                      onClick={() => setCenterMode(tab.id)}
+                      className={`relative inline-flex items-center gap-1.5 h-[42px] px-2.5 text-[12px] font-medium whitespace-nowrap shrink-0 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
+                        active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {tab.spark && <BrainResearchIcon className="w-3.5 h-3.5" aria-hidden="true" />}
+                      {tab.graph && <TopologyStarIcon className="w-3.5 h-3.5" aria-hidden="true" />}
+                      {tab.alerts && <Bell className="w-3.5 h-3.5" aria-hidden="true" />}
+                      <span>{tab.label}</span>
+                      {tab.alerts && unreadAlertCount > 0 && (
+                        <span className="font-mono text-[10.5px] text-accent tabular-nums">
+                          · {unreadAlertCount}
+                        </span>
+                      )}
+                      {active && (
+                        <motion.span
+                          layoutId="library-section-underline"
+                          transition={COUNCIL_MOTION.springSnappy}
+                          aria-hidden="true"
+                          className="absolute left-1.5 right-1.5 bottom-0 h-[1.5px] bg-foreground"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0 py-1.5">
               {documents.length >= 2 && (
                 <Button
                   variant={duplicateClusterCount > 0 ? 'outline' : 'ghost'}
@@ -1226,7 +1275,7 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
 
               <div ref={importMenuRef} className="relative">
                 <SplitButton
-                  variant="default"
+                  variant={documents.length === 0 ? 'outline' : 'default'}
                   size="sm"
                   icon={<Plus className="w-3.5 h-3.5" aria-hidden="true" />}
                   label="Import"
@@ -1312,52 +1361,8 @@ export const KnowledgeVaultView = memo(function KnowledgeVaultView({
             </div>
           </div>
 
-          {/* Section Tabs (Documents / Library Q&A / Citation Graph / Alerts) */}
-          <div
-            role="tablist"
-            aria-label="Library sections"
-            data-testid="library-section-tabs"
-            className={`flex items-center gap-1 -mx-4 sm:-mx-5 px-4 sm:px-5 overflow-x-auto no-scrollbar ${
-              centerMode === 'documents' ? 'border-b border-border' : ''
-            }`}
-          >
-            {CENTER_TABS.map((tab) => {
-              const active = centerMode === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  data-testid={`library-tab-${tab.id}`}
-                  onClick={() => setCenterMode(tab.id)}
-                  className={`relative inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium whitespace-nowrap shrink-0 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface rounded-t-md ${
-                    active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {tab.spark && <BrainResearchIcon className="w-3.5 h-3.5" aria-hidden="true" />}
-                  {tab.graph && <TopologyStarIcon className="w-3.5 h-3.5" aria-hidden="true" />}
-                  {tab.alerts && <Bell className="w-3.5 h-3.5" aria-hidden="true" />}
-                  <span>{tab.label}</span>
-                  {tab.alerts && unreadAlertCount > 0 && (
-                    <Badge variant="count" className="ml-0.5 bg-accent-tint text-accent">
-                      {unreadAlertCount}
-                    </Badge>
-                  )}
-                  {active && (
-                    <motion.span
-                      layoutId="library-section-underline"
-                      transition={COUNCIL_MOTION.springSnappy}
-                      aria-hidden="true"
-                      className="absolute left-1 right-1 bottom-0 h-[2px] rounded-full bg-accent"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          {centerMode === 'documents' && (
+          {/* Band 2: Search & filter controls — shown only when the library has documents */}
+          {centerMode === 'documents' && documents.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative flex-1 min-w-[180px]">
                 <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none z-10" aria-hidden="true" />

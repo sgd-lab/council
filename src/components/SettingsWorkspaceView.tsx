@@ -63,6 +63,9 @@ const BackupAndSyncPanel = lazy(() =>
 const PluginsAndMcpPanel = lazy(() =>
   import('./settings/PluginsAndMcpPanel').then((m) => ({ default: m.PluginsAndMcpPanel })),
 );
+const SpeechSettingsPanel = lazy(() =>
+  import('./settings/SpeechSettingsPanel').then((m) => ({ default: m.SpeechSettingsPanel })),
+);
 
 export interface SettingsWorkspaceViewProps {
   section: SettingsSectionId;
@@ -121,6 +124,7 @@ const THEME_ICONS: Record<CouncilTheme, LucideIcon> = {
 const SETTINGS_SECTIONS: Array<{ id: SettingsSectionId; label: string }> = [
   { id: 'preferences', label: 'Preferences' },
   { id: 'providers', label: 'Providers & Models' },
+  { id: 'speech', label: 'Voice & Speech' },
   { id: 'connectors', label: 'Connectors' },
   { id: 'usage', label: 'Usage & Budget' },
   { id: 'skills', label: 'Skills' },
@@ -401,6 +405,16 @@ export const SettingsWorkspaceView = memo(function SettingsWorkspaceView({
                   onUpdateVisibleModels={onUpdateVisibleModels}
                   onUpdatePolicy={onUpdatePolicy}
                 />
+              </Suspense>
+            </div>
+          ) : section === 'speech' ? (
+            <div className="space-y-5">
+              <SectionHeading
+                title="Voice & Speech"
+                subtitle="Run free on-device speech-to-text with Telegram TinyASR (34 MB, 74 languages) or Cohere Transcribe 2.0 Nano (450M), or connect a cloud API key."
+              />
+              <Suspense fallback={<PanelFallback label="Voice & Speech" />}>
+                <SpeechSettingsPanel />
               </Suspense>
             </div>
           ) : section === 'preferences' ? (

@@ -3,12 +3,15 @@ import { test } from 'node:test';
 import {
   buildSubagentsVirtualRows,
   buildUnifiedSubagentEntries,
+  cleanSubagentActionPreview,
   filterSubagentEntries,
   formatCompactCost,
   formatCompactTokens,
+  formatDisplayModelName,
   formatSubagentElapsed,
   formatSubagentFooterSummary,
   getProviderBrandMeta,
+  inferSubagentActivityKind,
   MAX_SUBAGENT_TREE_DEPTH,
 } from './SubagentsPanel.logic';
 import { parseUnifiedDiffLines } from './WorkDiffModal';
@@ -230,4 +233,25 @@ test('parseUnifiedDiffLines parses hunks, additions, deletions, and line numbers
   const firstAdd = rows.find((r) => r.kind === 'add');
   assert.equal(firstAdd?.rightNo, 11);
   assert.equal(firstAdd?.text, 'verified claim');
+});
+
+test('formatDisplayModelName normalizes inconsistent model slugs and labels consistently', () => {
+  assert.equal(formatDisplayModelName('coarena:gpt-6-1-sol', 'Gpt 6 1 Sol'), 'GPT-6.1 Sol');
+  assert.equal(formatDisplayModelName('coarena:gpt-6-2-astra', null), 'GPT-6.2 Astra');
+  assert.equal(formatDisplayModelName('gemini-4-hydrogen', 'gemini-4-hydrogen'), 'Gemini 4 Hydrogen');
+  assert.equal(formatDisplayModelName('gemini-3.1-flash-lite', null), 'Gemini 3.1 Flash Lite');
+  assert.equal(formatDisplayModelName('anthropic:claude-sonnet-4-5', null), 'Claude Sonnet 4.5');
+  assert.equal(getProviderBrandMeta('coarena', 'coarena:gpt-6-1-sol').code, 'O');
+});
+
+test('cleanSubagentActionPreview strips redundant completed prefixes and inferSubagentActivityKind classifies live verbs', () => {
+  assert.equal(cleanSubagentActionPreview('Completed · 38 sources', 'completed'), '38 sources');
+  assert.equal(cleanSubagentActionPreview('Completed', 'completed'), '');
+  assert.equal(cleanSubagentActionPreview('Reading arxiv.org/abs/2502.11402', 'running'), 'Reading arxiv.org/abs/2502.11402');
+
+  assert.equal(inferSubagentActivityKind('Thinking through scaling laws', 'running'), 'thinking');
+  assert.equal(inferSubagentActivityKind('Reading IEA Report p. 12', 'running'), 'reading');
+  assert.equal(inferSubagentActivityKind('Searching OpenAlex for verifier benchmarks', 'running'), 'searching');
+  assert.equal(inferSubagentActivityKind('Drafting synthesis section', 'running'), 'writing');
+  assert.equal(inferSubagentActivityKind('Completed · 50 sources', 'completed'), 'done');
 });

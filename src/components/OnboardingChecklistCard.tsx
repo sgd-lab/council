@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from 'react';
-import { ArrowRight, CheckCircle2, Circle, X } from 'lucide-react';
-import { Badge, Button, StaggerItem } from './ui';
+import { ArrowRight, CheckCircle2, ChevronDown, Circle, X } from 'lucide-react';
+import { computeSetupProgress } from '../design/editorialLayoutHelpers';
+import { Button, StaggerItem } from './ui';
 
 export const ONBOARDING_DISMISSED_KEY = 'council.onboardingDismissed.v1';
 export const ONBOARDING_AUDIT_SEEN_KEY = 'council.onboardingAuditSeen.v1';
@@ -128,6 +129,7 @@ export const OnboardingChecklistCard = memo(function OnboardingChecklistCard({
   onOpenAudit,
 }: OnboardingChecklistCardProps) {
   const [state, setState] = useState<OnboardingState>(() => loadOnboardingState());
+  const [expanded, setExpanded] = useState(false);
 
   const steps = useMemo(
     () =>
@@ -140,10 +142,14 @@ export const OnboardingChecklistCard = memo(function OnboardingChecklistCard({
     [hasProvider, docCount, sessionCount, hasAuditedClaim, state.auditVisited],
   );
 
-  const completedCount = steps.filter((s) => s.completed).length;
-  const pct = Math.round((completedCount / steps.length) * 100);
+  const progress = useMemo(
+    () => computeSetupProgress(steps.map((s) => ({ done: s.completed }))),
+    [steps],
+  );
 
-  if (state.dismissed || completedCount === steps.length) return null;
+  if (state.dismissed || progress.isComplete) return null;
+
+  const pct = progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0;
 
   const handleDismiss = () => {
     saveOnboardingDismissed(true);
@@ -163,84 +169,93 @@ export const OnboardingChecklistCard = memo(function OnboardingChecklistCard({
 
   return (
     <section
-      aria-label="Getting started checklist"
+      aria-label="Workspace setup checklist"
       data-testid="onboarding-checklist-card"
-      className="rounded-xl surface-glass p-4 space-y-3"
+      className="border-t border-border/80 pt-3"
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="space-y-0.5 min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-[13px] font-semibold text-foreground">
-              Getting Started
-            </h2>
-            <Badge variant={completedCount > 0 ? 'accent' : 'count'}>
-              {completedCount}/{steps.length} complete
-            </Badge>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Four quick steps to run your first citation-audited research workflow.
-          </p>
-        </div>
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          data-testid="onboarding-toggle-btn"
+          className="group flex items-center gap-2.5 min-w-0 flex-1 py-1 text-left rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <ChevronDown
+            className={`w-3.5 h-3.5 text-muted-foreground group-hover:text-foreground shrink-0 transition-transform duration-150 ${
+              expanded ? 'rotate-0' : '-rotate-90'
+            }`}
+            aria-hidden="true"
+          />
+          <span className="text-[12px] font-medium text-muted-foreground group-hover:text-foreground transition-colors truncate">
+            {progress.label}
+          </span>
+          <span
+            className="hidden sm:inline-block h-1 w-16 rounded-full bg-recessed overflow-hidden shrink-0"
+            aria-hidden="true"
+          >
+            <span
+              className="block h-full rounded-full bg-accent/80 transition-[width] duration-200"
+              style={{ width: `${pct}%` }}
+            />
+          </span>
+        </button>
+
         <Button
           variant="ghost"
-          size="xs"
+          size="icon-micro"
           onClick={handleDismiss}
           data-testid="onboarding-dismiss-btn"
-          aria-label="Dismiss getting started checklist"
+          aria-label="Dismiss workspace setup checklist"
+          title="Dismiss setup checklist"
           className="shrink-0 text-muted-foreground hover:text-foreground"
         >
-          <span>Hide</span>
-          <X className="w-3 h-3" aria-hidden="true" />
+          <X className="w-3.5 h-3.5" aria-hidden="true" />
         </Button>
       </div>
 
-      <div className="h-1 w-full rounded-full bg-recessed overflow-hidden" aria-hidden="true">
-        <div
-          className="h-full rounded-full bg-accent transition-[width] duration-300"
-          style={{ width: `${pct}%` }}
-        />
-      </div>
-
-      <ul className="divide-y divide-border/80 border-t border-border/80">
-        {steps.map((step, idx) => (
-          <li key={step.id} className="py-2.5 first:pt-2.5 last:pb-0">
-            <StaggerItem index={idx} className="flex items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
-                {step.completed ? (
-                  <CheckCircle2
-                    className="w-4 h-4 text-signal-done shrink-0 mt-0.5"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Circle className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" aria-hidden="true" />
-                )}
-                <div className="min-w-0 space-y-0.5">
-                  <div
-                    className={`text-[12.5px] font-medium leading-snug ${
-                      step.completed ? 'text-muted-foreground line-through' : 'text-foreground'
-                    }`}
-                  >
-                    {step.title}
+      {expanded && (
+        <ul className="mt-2 divide-y divide-border/70 border-t border-border/70">
+          {steps.map((step, idx) => (
+            <li key={step.id} className="py-2.5 last:pb-0">
+              <StaggerItem index={idx} className="flex items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  {step.completed ? (
+                    <CheckCircle2
+                      className="w-4 h-4 text-signal-done shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Circle className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" aria-hidden="true" />
+                  )}
+                  <div className="min-w-0 space-y-0.5">
+                    <div
+                      className={`text-[12.5px] font-medium leading-snug ${
+                        step.completed ? 'text-muted-foreground line-through' : 'text-foreground'
+                      }`}
+                    >
+                      {step.title}
+                    </div>
+                    <p className="text-[11.5px] text-muted-foreground leading-snug">{step.description}</p>
                   </div>
-                  <p className="text-[11.5px] text-muted-foreground leading-snug">{step.description}</p>
                 </div>
-              </div>
-              {!step.completed && (
-                <Button
-                  variant="outline"
-                  size="xs"
-                  onClick={() => triggerStep(step.id)}
-                  data-testid={`onboarding-step-${step.id}`}
-                  className="shrink-0"
-                >
-                  <span>{step.actionLabel}</span>
-                  <ArrowRight className="w-3 h-3" aria-hidden="true" />
-                </Button>
-              )}
-            </StaggerItem>
-          </li>
-        ))}
-      </ul>
+                {!step.completed && (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => triggerStep(step.id)}
+                    data-testid={`onboarding-step-${step.id}`}
+                    className="shrink-0"
+                  >
+                    <span>{step.actionLabel}</span>
+                    <ArrowRight className="w-3 h-3" aria-hidden="true" />
+                  </Button>
+                )}
+              </StaggerItem>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 });

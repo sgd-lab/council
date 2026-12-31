@@ -1,62 +1,269 @@
 /**
- * Shared wire contract client for Phase 3 Council Speech:
+ * Shared wire contract client for Council Speech (Local On-Device + Cloud BYOK):
  *  - `GET /api/speech/providers`
+ *  - `GET /api/speech/status`
+ *  - `PUT /api/speech/settings`
+ *  - `POST /api/speech/models/download`
+ *  - `POST /api/speech/models/cancel`
+ *  - `DELETE /api/speech/models/:modelId`
+ *  - `GET /api/speech/models/events` (SSE live download progress)
  *  - `POST /api/speech/transcribe`
+ *  - `POST /api/speech/transcribe-file` (multipart audio upload)
  *  - `WS /ws/speech` (`start`, binary `Int16Array` PCM s16le @ 16 kHz, `stop`, `cancel`)
  */
 
-export type SpeechProviderId = 'openai' | 'xai' | 'openrouter' | 'elevenlabs';
+export type LocalSpeechProviderId = 'local-tinyasr' | 'local-cohere-nano';
+export type CloudSpeechProviderId = 'openai' | 'xai' | 'openrouter' | 'elevenlabs';
+export type SpeechProviderId = LocalSpeechProviderId | CloudSpeechProviderId;
+export type OpenAiSpeechModel = 'gpt-transcribe' | 'whisper-1';
+
+export const LOCAL_SPEECH_PROVIDER_IDS: ReadonlyArray<LocalSpeechProviderId> = [
+  'local-tinyasr',
+  'local-cohere-nano',
+];
+
+export const CLOUD_SPEECH_PROVIDER_IDS: ReadonlyArray<CloudSpeechProviderId> = [
+  'openai',
+  'xai',
+  'openrouter',
+  'elevenlabs',
+];
+
+export function isLocalSpeechProviderId(value: unknown): value is LocalSpeechProviderId {
+  return value === 'local-tinyasr' || value === 'local-cohere-nano';
+}
+
+export function isSpeechProviderId(value: unknown): value is SpeechProviderId {
+  return (
+    value === 'local-tinyasr' ||
+    value === 'local-cohere-nano' ||
+    value === 'openai' ||
+    value === 'xai' ||
+    value === 'openrouter' ||
+    value === 'elevenlabs'
+  );
+}
+
+export type SpeechModelDownloadPhase =
+  | 'idle'
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'error'
+  | 'cancelled';
+
+export interface SpeechModelDownloadState {
+  readonly modelId: LocalSpeechProviderId;
+  readonly packId?: string;
+  readonly phase: SpeechModelDownloadPhase;
+  readonly bytesDownloaded: number;
+  readonly totalBytes: number;
+  readonly percent: number;
+  readonly currentFile: string;
+  readonly message: string;
+  readonly error?: string;
+  readonly updatedAt: number;
+}
+
+export type CloudFallbackMode = 'ask' | 'allow' | 'never';
+
+export interface SpeechFallbackSuggestion {
+  readonly failedProvider: SpeechProviderId;
+  readonly suggestedProvider: SpeechProviderId;
+  readonly suggestedLabel: string;
+  readonly suggestedKind: 'local' | 'cloud';
+  readonly requiresConsent: boolean;
+}
+
+export class SpeechClientError extends Error {
+  readonly code?: string;
+  readonly provider?: string;
+  readonly retryable?: boolean;
+  readonly fallbackSuggestion?: SpeechFallbackSuggestion;
+
+  constructor(input: {
+    message: string;
+    code?: string;
+    provider?: string;
+    retryable?: boolean;
+    fallbackSuggestion?: SpeechFallbackSuggestion;
+  }) {
+    super(input.message);
+    this.name = 'SpeechClientError';
+    this.code = input.code;
+    this.provider = input.provider;
+    this.retryable = input.retryable;
+    this.fallbackSuggestion = input.fallbackSuggestion;
+  }
+}
+
+export interface SpeechSettingsConfig {
+  readonly defaultProviderId: SpeechProviderId | null;
+  readonly defaultLanguage: string;
+  readonly tinyAsrPackId: string;
+  readonly openaiModel: OpenAiSpeechModel;
+  readonly removeFillers: boolean;
+  readonly postProcess: boolean;
+  readonly cohereTranscriptMode: 'clean' | 'verbatim';
+  readonly localFallbackEnabled: boolean;
+  readonly cloudFallbackMode: CloudFallbackMode;
+}
 
 export interface SpeechProviderInfo {
   readonly id: SpeechProviderId;
+  readonly kind: 'local' | 'cloud';
   readonly model: string;
   readonly label: string;
   readonly configured: boolean;
+  readonly installed?: boolean;
+  readonly installedBytes?: number;
+  readonly activePackId?: string;
+  readonly installedPacks?: ReadonlyArray<string>;
   readonly zdr?: boolean;
   readonly supportsStreaming: boolean;
+  readonly supportsWordStreaming?: boolean;
+  readonly supportsFileUpload?: boolean;
+  readonly sizeLabel?: string;
+  readonly languagesCount?: number;
+  readonly recommendedFor?: string;
+  readonly downloadState?: SpeechModelDownloadState;
+}
+
+export interface TinyAsrPackInfo {
+  readonly id: string;
+  readonly label: string;
+  readonly languages: ReadonlyArray<string>;
+  readonly languageNames: ReadonlyArray<string>;
+  readonly sizeMb: number;
+  readonly featured?: boolean;
+  readonly installed: boolean;
+}
+
+export interface LocalSpeechModelCatalogEntry {
+  readonly id: LocalSpeechProviderId;
+  readonly name: string;
+  readonly shortName: string;
+  readonly vendor: string;
+  readonly tagline: string;
+  readonly description: string;
+  readonly recommendedFor: string;
+  readonly parametersLabel: string;
+  readonly sizeLabel: string;
+  readonly approxBytes: number;
+  readonly languagesCount: number;
+  readonly supportsWordStreaming: boolean;
+  readonly supportsFileUpload: boolean;
+  readonly license: string;
+  readonly repoUrl: string;
 }
 
 export interface SpeechProvidersResponse {
   readonly providers: ReadonlyArray<SpeechProviderInfo>;
   readonly defaultProviderId: SpeechProviderId | null;
+  readonly anyConfigured: boolean;
+  readonly settings: SpeechSettingsConfig;
+}
+
+export interface SpeechStatusResponse extends SpeechProvidersResponse {
+  readonly tinyAsrPacks: ReadonlyArray<TinyAsrPackInfo>;
+  readonly cohereLanguages: ReadonlyArray<{ readonly code: string; readonly name: string }>;
+  readonly localCatalog: Record<LocalSpeechProviderId, LocalSpeechModelCatalogEntry>;
 }
 
 export const SPEECH_WS_PATH = '/ws/speech';
 
+export const DEFAULT_SPEECH_SETTINGS: SpeechSettingsConfig = {
+  defaultProviderId: null,
+  defaultLanguage: 'en',
+  tinyAsrPackId: 'en-ru-uk',
+  openaiModel: 'gpt-transcribe',
+  removeFillers: true,
+  postProcess: false,
+  cohereTranscriptMode: 'clean',
+  localFallbackEnabled: true,
+  cloudFallbackMode: 'ask',
+};
+
 export const DEFAULT_SPEECH_PROVIDERS: ReadonlyArray<SpeechProviderInfo> = [
   {
+    id: 'local-tinyasr',
+    kind: 'local',
+    model: 'telegram-tinyasr',
+    label: 'Telegram TinyASR · Local 34 MB',
+    configured: false,
+    installed: false,
+    installedBytes: 0,
+    activePackId: 'en-ru-uk',
+    installedPacks: [],
+    supportsStreaming: true,
+    supportsWordStreaming: true,
+    supportsFileUpload: true,
+    sizeLabel: '~34 MB',
+    languagesCount: 74,
+    recommendedFor: 'Recommended · Runs on every CPU',
+  },
+  {
+    id: 'local-cohere-nano',
+    kind: 'local',
+    model: 'cohere-transcribe-2.0-nano',
+    label: 'Cohere Transcribe 2.0 Nano · Local 450M',
+    configured: false,
+    installed: false,
+    installedBytes: 0,
+    supportsStreaming: true,
+    supportsWordStreaming: false,
+    supportsFileUpload: true,
+    sizeLabel: '~370 MB',
+    languagesCount: 14,
+    recommendedFor: 'Higher Accuracy · Modern Laptop',
+  },
+  {
     id: 'openai',
+    kind: 'cloud',
     model: 'gpt-transcribe',
     label: 'OpenAI · gpt-transcribe',
     configured: false,
     supportsStreaming: true,
+    supportsFileUpload: true,
   },
   {
     id: 'xai',
+    kind: 'cloud',
     model: 'grok-voice-transcribe-2.0',
     label: 'xAI · grok-voice-transcribe-2.0',
     configured: false,
     supportsStreaming: true,
+    supportsFileUpload: true,
   },
   {
     id: 'openrouter',
+    kind: 'cloud',
     model: 'openrouter-zdr-transcribe',
     label: 'OpenRouter ZDR',
     configured: false,
     zdr: true,
     supportsStreaming: true,
+    supportsFileUpload: true,
   },
   {
     id: 'elevenlabs',
+    kind: 'cloud',
     model: 'scribe_v3',
     label: 'ElevenLabs · scribe_v3',
     configured: false,
     supportsStreaming: true,
+    supportsFileUpload: true,
   },
 ];
 
 export type SpeechServerMessage =
-  | { readonly type: 'ready'; readonly sessionId: string; readonly provider: string; readonly model: string }
+  | {
+      readonly type: 'ready';
+      readonly sessionId: string;
+      readonly provider: string;
+      readonly model: string;
+      readonly fallbackFrom?: SpeechProviderId;
+    }
   | { readonly type: 'partial'; readonly sessionId: string; readonly text: string }
   | {
       readonly type: 'final';
@@ -66,6 +273,8 @@ export type SpeechServerMessage =
       readonly provider: string;
       readonly model: string;
       readonly durationMs: number;
+      readonly fallbackUsed?: boolean;
+      readonly fallbackFrom?: SpeechProviderId;
     }
   | {
       readonly type: 'error';
@@ -73,6 +282,7 @@ export type SpeechServerMessage =
       readonly code: string;
       readonly message: string;
       readonly retryable?: boolean;
+      readonly fallbackSuggestion?: SpeechFallbackSuggestion;
     };
 
 export interface SpeechStartOptions {
@@ -80,10 +290,12 @@ export interface SpeechStartOptions {
   readonly provider?: SpeechProviderId;
   readonly model?: string;
   readonly language?: string;
+  readonly packId?: string;
   readonly removeFillers?: boolean;
   readonly postProcess?: boolean;
   readonly customWords?: ReadonlyArray<string>;
   readonly contextPrompt?: string;
+  readonly allowCloudFallback?: boolean;
 }
 
 export interface SpeechSocketLike {
@@ -109,24 +321,231 @@ export async function fetchSpeechProviders(): Promise<SpeechProvidersResponse> {
   try {
     const res = await fetch('/api/speech/providers');
     if (!res.ok) {
-      return { providers: DEFAULT_SPEECH_PROVIDERS, defaultProviderId: null };
+      return {
+        providers: DEFAULT_SPEECH_PROVIDERS,
+        defaultProviderId: null,
+        anyConfigured: false,
+        settings: DEFAULT_SPEECH_SETTINGS,
+      };
     }
     const data = (await res.json()) as Partial<SpeechProvidersResponse>;
     if (!Array.isArray(data.providers) || data.providers.length === 0) {
-      return { providers: DEFAULT_SPEECH_PROVIDERS, defaultProviderId: null };
+      return {
+        providers: DEFAULT_SPEECH_PROVIDERS,
+        defaultProviderId: null,
+        anyConfigured: false,
+        settings: DEFAULT_SPEECH_SETTINGS,
+      };
     }
     return {
       providers: data.providers,
       defaultProviderId: data.defaultProviderId ?? null,
+      anyConfigured:
+        typeof data.anyConfigured === 'boolean'
+          ? data.anyConfigured
+          : data.providers.some((p) => p.configured),
+      settings: data.settings ?? DEFAULT_SPEECH_SETTINGS,
     };
   } catch {
-    return { providers: DEFAULT_SPEECH_PROVIDERS, defaultProviderId: null };
+    return {
+      providers: DEFAULT_SPEECH_PROVIDERS,
+      defaultProviderId: null,
+      anyConfigured: false,
+      settings: DEFAULT_SPEECH_SETTINGS,
+    };
   }
+}
+
+export async function fetchSpeechStatus(signal?: AbortSignal): Promise<SpeechStatusResponse> {
+  const res = await fetch('/api/speech/status', { signal });
+  if (!res.ok) {
+    throw new Error(`Failed to load speech status (HTTP ${res.status}).`);
+  }
+  return (await res.json()) as SpeechStatusResponse;
+}
+
+export async function updateSpeechSettings(
+  patch: Partial<SpeechSettingsConfig>,
+): Promise<{ settings: SpeechSettingsConfig; status: SpeechStatusResponse }> {
+  const res = await fetch('/api/speech/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || `Failed to save speech settings (HTTP ${res.status}).`);
+  }
+  return (await res.json()) as { settings: SpeechSettingsConfig; status: SpeechStatusResponse };
+}
+
+export async function startSpeechModelDownload(
+  modelId: LocalSpeechProviderId,
+  packId?: string,
+): Promise<{ accepted: boolean; downloadState: SpeechModelDownloadState }> {
+  const res = await fetch('/api/speech/models/download', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(packId ? { modelId, packId } : { modelId }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || `Failed to start model download (HTTP ${res.status}).`);
+  }
+  return (await res.json()) as { accepted: boolean; downloadState: SpeechModelDownloadState };
+}
+
+export async function cancelSpeechModelDownload(
+  modelId: LocalSpeechProviderId,
+): Promise<{ cancelled: boolean; status: SpeechStatusResponse }> {
+  const res = await fetch('/api/speech/models/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ modelId }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || `Failed to cancel model download (HTTP ${res.status}).`);
+  }
+  return (await res.json()) as { cancelled: boolean; status: SpeechStatusResponse };
+}
+
+export async function deleteSpeechModel(
+  modelId: LocalSpeechProviderId,
+  packId?: string,
+): Promise<{ deleted: boolean; status: SpeechStatusResponse }> {
+  const qs = packId ? `?packId=${encodeURIComponent(packId)}` : '';
+  const res = await fetch(`/api/speech/models/${encodeURIComponent(modelId)}${qs}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || `Failed to delete speech model (HTTP ${res.status}).`);
+  }
+  return (await res.json()) as { deleted: boolean; status: SpeechStatusResponse };
+}
+
+export interface SpeechFileTranscriptionResult {
+  readonly text: string;
+  readonly rawText: string;
+  readonly provider: string;
+  readonly model: string;
+  readonly durationMs: number;
+  readonly fileName?: string;
+  readonly language?: string;
+  readonly fallbackUsed?: boolean;
+  readonly fallbackFrom?: SpeechProviderId;
+}
+
+export async function transcribeAudioFile(
+  file: File,
+  options?: {
+    readonly provider?: SpeechProviderId;
+    readonly language?: string;
+    readonly packId?: string;
+    readonly removeFillers?: boolean;
+    readonly contextPrompt?: string;
+    readonly allowCloudFallback?: boolean;
+    readonly signal?: AbortSignal;
+  },
+): Promise<SpeechFileTranscriptionResult> {
+  const form = new FormData();
+  form.append('file', file, file.name);
+  if (options?.provider) form.append('provider', options.provider);
+  if (options?.language) form.append('language', options.language);
+  if (options?.packId) form.append('packId', options.packId);
+  if (options?.removeFillers !== undefined) {
+    form.append('removeFillers', options.removeFillers ? 'true' : 'false');
+  }
+  if (options?.contextPrompt) form.append('contextPrompt', options.contextPrompt);
+  if (options?.allowCloudFallback) form.append('allowCloudFallback', 'true');
+
+  const res = await fetch('/api/speech/transcribe-file', {
+    method: 'POST',
+    body: form,
+    signal: options?.signal,
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      code?: string;
+      provider?: string;
+      retryable?: boolean;
+      fallbackSuggestion?: SpeechFallbackSuggestion;
+    };
+    throw new SpeechClientError({
+      message: body.error || `Audio transcription failed (HTTP ${res.status}).`,
+      code: body.code,
+      provider: body.provider,
+      retryable: body.retryable,
+      fallbackSuggestion: body.fallbackSuggestion,
+    });
+  }
+  return (await res.json()) as SpeechFileTranscriptionResult;
+}
+
+export interface SpeechModelEventsHandlers {
+  readonly onSnapshot?: (payload: {
+    downloads: Record<string, SpeechModelDownloadState>;
+    status: SpeechStatusResponse;
+  }) => void;
+  readonly onProgress?: (state: SpeechModelDownloadState) => void;
+  readonly onError?: () => void;
+}
+
+export function subscribeSpeechModelEvents(handlers: SpeechModelEventsHandlers): () => void {
+  if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    return () => {};
+  }
+  const source = new EventSource('/api/speech/models/events');
+
+  const handleSnapshot = (ev: MessageEvent) => {
+    try {
+      const data = JSON.parse(String(ev.data)) as {
+        downloads: Record<string, SpeechModelDownloadState>;
+        status: SpeechStatusResponse;
+      };
+      handlers.onSnapshot?.(data);
+    } catch {
+      // ignore malformed frame
+    }
+  };
+
+  const handleProgress = (ev: MessageEvent) => {
+    try {
+      const data = JSON.parse(String(ev.data)) as SpeechModelDownloadState;
+      handlers.onProgress?.(data);
+    } catch {
+      // ignore malformed frame
+    }
+  };
+
+  source.addEventListener('snapshot', handleSnapshot as EventListener);
+  source.addEventListener('progress', handleProgress as EventListener);
+  source.onerror = () => {
+    handlers.onError?.();
+  };
+
+  return () => {
+    source.removeEventListener('snapshot', handleSnapshot as EventListener);
+    source.removeEventListener('progress', handleProgress as EventListener);
+    source.close();
+  };
+}
+
+export interface SpeechStreamFinalResult {
+  readonly text: string;
+  readonly rawText: string;
+  readonly provider: string;
+  readonly model: string;
+  readonly durationMs: number;
+  readonly fallbackUsed?: boolean;
+  readonly fallbackFrom?: SpeechProviderId;
 }
 
 export interface SpeechStreamHandle {
   readonly sendPcm: (pcm: Int16Array) => void;
-  readonly stop: () => Promise<{ text: string; rawText: string; provider: string; model: string; durationMs: number }>;
+  readonly stop: () => Promise<SpeechStreamFinalResult>;
   readonly cancel: () => void;
 }
 
@@ -134,9 +553,14 @@ export interface OpenSpeechStreamParams extends SpeechStartOptions {
   readonly url?: string;
   readonly wsFactory?: SpeechWsFactory;
   readonly signal?: AbortSignal;
-  readonly onReady?: (info: { provider: string; model: string }) => void;
+  readonly onReady?: (info: { provider: string; model: string; fallbackFrom?: SpeechProviderId }) => void;
   readonly onPartial?: (text: string) => void;
-  readonly onError?: (err: { code: string; message: string; retryable?: boolean }) => void;
+  readonly onError?: (err: {
+    code: string;
+    message: string;
+    retryable?: boolean;
+    fallbackSuggestion?: SpeechFallbackSuggestion;
+  }) => void;
 }
 
 /**
@@ -151,7 +575,7 @@ export function openSpeechWsStream(params: OpenSpeechStreamParams): Promise<Spee
   return new Promise<SpeechStreamHandle>((resolveOpen, rejectOpen) => {
     let settledOpen = false;
     let settledFinal = false;
-    let finalResolve: ((val: { text: string; rawText: string; provider: string; model: string; durationMs: number }) => void) | null = null;
+    let finalResolve: ((val: SpeechStreamFinalResult) => void) | null = null;
     let finalReject: ((err: Error) => void) | null = null;
     let stopTimer: ReturnType<typeof setTimeout> | null = null;
     let ws: SpeechSocketLike;
@@ -229,7 +653,7 @@ export function openSpeechWsStream(params: OpenSpeechStreamParams): Promise<Spee
             finalReject = null;
             try { ws.close(); } catch { /* ignore */ }
             rej(new Error('Speech transcription timed out.'));
-          }, 30_000);
+          }, 90_000);
           finalResolve = (value) => {
             if (stopTimer !== null) {
               clearTimeout(stopTimer);
@@ -298,12 +722,14 @@ export function openSpeechWsStream(params: OpenSpeechStreamParams): Promise<Spee
         ...(params.provider ? { provider: params.provider } : {}),
         ...(params.model ? { model: params.model } : {}),
         ...(params.language ? { language: params.language } : {}),
+        ...(params.packId ? { packId: params.packId } : {}),
         sampleRate: 16000,
         encoding: 'pcm_s16le',
         ...(params.removeFillers !== undefined ? { removeFillers: params.removeFillers } : {}),
         ...(params.postProcess !== undefined ? { postProcess: params.postProcess } : {}),
         ...(params.customWords ? { customWords: params.customWords } : {}),
         ...(params.contextPrompt ? { contextPrompt: params.contextPrompt } : {}),
+        ...(params.allowCloudFallback ? { allowCloudFallback: true } : {}),
       };
       try {
         ws.send(JSON.stringify(startFrame));
@@ -321,7 +747,11 @@ export function openSpeechWsStream(params: OpenSpeechStreamParams): Promise<Spee
       }
 
       if (msg.type === 'ready') {
-        params.onReady?.({ provider: msg.provider, model: msg.model });
+        params.onReady?.({
+          provider: msg.provider,
+          model: msg.model,
+          ...(msg.fallbackFrom ? { fallbackFrom: msg.fallbackFrom } : {}),
+        });
         resolveOpenOnce(handle);
         return;
       }
@@ -339,6 +769,7 @@ export function openSpeechWsStream(params: OpenSpeechStreamParams): Promise<Spee
           provider: msg.provider,
           model: msg.model,
           durationMs: msg.durationMs,
+          ...(msg.fallbackUsed ? { fallbackUsed: true, fallbackFrom: msg.fallbackFrom } : {}),
         });
         try {
           ws.close();
@@ -349,8 +780,18 @@ export function openSpeechWsStream(params: OpenSpeechStreamParams): Promise<Spee
       }
 
       if (msg.type === 'error') {
-        params.onError?.({ code: msg.code, message: msg.message, retryable: msg.retryable });
-        const err = new Error(msg.message || msg.code);
+        params.onError?.({
+          code: msg.code,
+          message: msg.message,
+          retryable: msg.retryable,
+          ...(msg.fallbackSuggestion ? { fallbackSuggestion: msg.fallbackSuggestion } : {}),
+        });
+        const err = new SpeechClientError({
+          message: msg.message || msg.code,
+          code: msg.code,
+          retryable: msg.retryable,
+          fallbackSuggestion: msg.fallbackSuggestion,
+        });
         if (!settledOpen) {
           rejectOpenOnce(err);
         } else if (!settledFinal) {
@@ -488,9 +929,11 @@ export async function transcribeAudioFallback(params: {
   provider?: SpeechProviderId;
   model?: string;
   language?: string;
+  packId?: string;
   removeFillers?: boolean;
   postProcess?: boolean;
-}): Promise<{ text: string; rawText: string; provider: string; model: string; durationMs: number }> {
+  allowCloudFallback?: boolean;
+}): Promise<SpeechStreamFinalResult> {
   let merged: Int16Array;
   if (params.pcmChunks.length === 1) {
     merged = params.pcmChunks[0]!;
@@ -516,19 +959,27 @@ export async function transcribeAudioFallback(params: {
       provider: params.provider,
       model: params.model,
       language: params.language,
+      packId: params.packId,
       removeFillers: params.removeFillers,
       postProcess: params.postProcess,
+      ...(params.allowCloudFallback ? { allowCloudFallback: true } : {}),
     }),
   });
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error || `Transcription failed (HTTP ${res.status}).`);
+    const body = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      code?: string;
+      provider?: string;
+      retryable?: boolean;
+      fallbackSuggestion?: SpeechFallbackSuggestion;
+    };
+    throw new SpeechClientError({
+      message: body.error || `Transcription failed (HTTP ${res.status}).`,
+      code: body.code,
+      provider: body.provider,
+      retryable: body.retryable,
+      fallbackSuggestion: body.fallbackSuggestion,
+    });
   }
-  return (await res.json()) as {
-    text: string;
-    rawText: string;
-    provider: string;
-    model: string;
-    durationMs: number;
-  };
+  return (await res.json()) as SpeechStreamFinalResult;
 }

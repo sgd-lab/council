@@ -8811,6 +8811,7 @@ var init_unifiedCache = __esm({
         this.diskHydrated = false;
         this.generation = 0;
         this.keyGenerations = /* @__PURE__ */ new Map();
+        this.activeFetchCounts = /* @__PURE__ */ new Map();
         this.flushTimer = null;
         this.compactTimer = null;
         this.hits = 0;
@@ -9499,7 +9500,9 @@ var init_unifiedCache = __esm({
         return this.peek(key).hit;
       }
       set(key, value, options = {}) {
-        this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+        if (this.activeFetchCounts.has(key)) {
+          this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+        }
         return this.setInternal(key, value, options);
       }
       setInternal(key, value, options = {}) {
@@ -9568,7 +9571,9 @@ var init_unifiedCache = __esm({
         return entry;
       }
       delete(key) {
-        this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+        if (this.activeFetchCounts.has(key)) {
+          this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+        }
         let removed = false;
         const slot = this.inFlight.get(key);
         if (slot) {
@@ -9697,6 +9702,16 @@ var init_unifiedCache = __esm({
       launchUpstreamSlot(key, fetcher, options, registerInFlight, backgroundOnly) {
         const slotGeneration = this.generation;
         const slotKeyGeneration = this.keyGenerations.get(key) ?? 0;
+        this.activeFetchCounts.set(key, (this.activeFetchCounts.get(key) ?? 0) + 1);
+        const releaseActiveFetch = () => {
+          const nextCount = (this.activeFetchCounts.get(key) ?? 1) - 1;
+          if (nextCount <= 0) {
+            this.activeFetchCounts.delete(key);
+            this.keyGenerations.delete(key);
+          } else {
+            this.activeFetchCounts.set(key, nextCount);
+          }
+        };
         const upstreamController = new AbortController();
         const slot = {
           upstreamController,
@@ -9725,6 +9740,7 @@ var init_unifiedCache = __esm({
                 negativeTtlMs: options.negativeTtlMs
               });
             }
+            releaseActiveFetch();
             if (registerInFlight && this.inFlight.get(key) === slot) {
               this.inFlight.delete(key);
             }
@@ -9743,6 +9759,7 @@ var init_unifiedCache = __esm({
             }
           },
           (err) => {
+            releaseActiveFetch();
             if (registerInFlight && this.inFlight.get(key) === slot) {
               this.inFlight.delete(key);
             }
@@ -9891,6 +9908,7 @@ var init_fastCache = __esm({
         this.evictions = 0;
         this.generation = 0;
         this.keyGenerations = /* @__PURE__ */ new Map();
+        this.activeFetchCounts = /* @__PURE__ */ new Map();
         this.maxEntries = Math.max(1, Math.floor(options.maxEntries ?? 256));
         this.maxBytes = options.maxBytes !== void 0 && Number.isFinite(options.maxBytes) ? Math.max(128, Math.floor(options.maxBytes)) : null;
         this.defaultTtlMs = Math.max(1, Math.floor(options.ttlMs ?? 3e5));
@@ -9923,7 +9941,9 @@ var init_fastCache = __esm({
         return true;
       }
       set(key, value, ttlMs, explicitBytes) {
-        this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+        if (this.activeFetchCounts.has(key)) {
+          this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+        }
         return this.setInternal(key, value, ttlMs, explicitBytes);
       }
       setInternal(key, value, ttlMs, explicitBytes) {
@@ -9950,21 +9970,26 @@ var init_fastCache = __esm({
         return true;
       }
       delete(key) {
-        this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+        if (this.activeFetchCounts.has(key)) {
+          this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+        }
         this.inFlight.delete(key);
         return this.removeEntry(key);
       }
       deleteByPrefix(prefix) {
-        for (const key of Array.from(this.inFlight.keys())) {
+        for (const key of Array.from(this.activeFetchCounts.keys())) {
           if (key.startsWith(prefix)) {
             this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+          }
+        }
+        for (const key of Array.from(this.inFlight.keys())) {
+          if (key.startsWith(prefix)) {
             this.inFlight.delete(key);
           }
         }
         let removed = 0;
         for (const key of Array.from(this.store.keys())) {
           if (key.startsWith(prefix)) {
-            this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
             if (this.removeEntry(key)) removed += 1;
           }
         }
@@ -9986,9 +10011,13 @@ var init_fastCache = __esm({
         this.misses += 1;
         const gen = this.generation;
         const keyGen = this.keyGenerations.get(key) ?? 0;
+        this.activeFetchCounts.set(key, (this.activeFetchCounts.get(key) ?? 0) + 1);
         const promise = (async () => {
           const value = await fetcher();
           if (gen === this.generation && keyGen === (this.keyGenerations.get(key) ?? 0) && (options.shouldCache ? options.shouldCache(value) : true)) {
+            if (options.bypassCache) {
+              this.keyGenerations.set(key, (this.keyGenerations.get(key) ?? 0) + 1);
+            }
             this.setInternal(key, value, options.ttlMs);
           }
           return value;
@@ -10001,6 +10030,13 @@ var init_fastCache = __esm({
         } finally {
           if (!options.bypassCache && this.inFlight.get(key) === promise) {
             this.inFlight.delete(key);
+          }
+          const nextCount = (this.activeFetchCounts.get(key) ?? 1) - 1;
+          if (nextCount <= 0) {
+            this.activeFetchCounts.delete(key);
+            this.keyGenerations.delete(key);
+          } else {
+            this.activeFetchCounts.set(key, nextCount);
           }
         }
       }
@@ -22160,7 +22196,14 @@ function installAirGapGuard(options = {}) {
           throw new Error(`Air-gap fetch exceeded maximum redirect hops (${MAX_AIRGAP_REDIRECTS}).`);
         }
         const baseHref = typeof currentInput === "string" ? currentInput : currentInput instanceof URL ? currentInput.href : currentInput.url;
-        const nextUrl = new URL(location, baseHref);
+        let nextUrl;
+        try {
+          nextUrl = new URL(location, baseHref);
+        } catch (err) {
+          void response.body?.cancel().catch(() => {
+          });
+          throw err;
+        }
         const redirectCheck = extractFetchTarget(nextUrl);
         if (!redirectCheck.local) {
           try {
@@ -22185,7 +22228,9 @@ function installAirGapGuard(options = {}) {
         }
         if (nextUrl.origin !== new URL(baseHref).origin) {
           nextHeaders.delete("authorization");
+          nextHeaders.delete("proxy-authorization");
           nextHeaders.delete("cookie");
+          nextHeaders.delete("x-api-key");
         }
         currentInput = nextUrl;
         currentInit = {
@@ -27934,23 +27979,22 @@ function settleSessionBudgetReservation(councilId, reservationId) {
   if (map.size === 0) reservedUsdByCouncil.delete(councilId);
   return roundUsd(released);
 }
-function extractLightweightSummaryFromParsed(councilId, parsed, options) {
-  const parsedCap = normalizeBudgetCapUsd(parsed.budgetCapUsd);
-  let budgetCapUsd;
-  if (parsedCap !== null) {
-    budgetCapUsd = parsedCap;
-  } else if (options?.knownDbBudgetCapUsd !== void 0 && !budgetCapFallbackProvider) {
-    budgetCapUsd = normalizeBudgetCapUsd(options.knownDbBudgetCapUsd) ?? normalizeBudgetCapUsd(options.fallbackBudgetCapUsd);
-  } else {
-    budgetCapUsd = readFailSafeBudgetCap(councilId, options?.fallbackBudgetCapUsd);
+function resolveSummaryBudgetCap(councilId, fileCap, options) {
+  if (fileCap !== null) return fileCap;
+  if (options?.knownDbBudgetCapUsd !== void 0 && !budgetCapFallbackProvider) {
+    return normalizeBudgetCapUsd(options.knownDbBudgetCapUsd) ?? normalizeBudgetCapUsd(options.fallbackBudgetCapUsd);
   }
+  return readFailSafeBudgetCap(councilId, options?.fallbackBudgetCapUsd);
+}
+function extractLightweightSummaryFromParsed(parsed) {
+  const parsedCap = normalizeBudgetCapUsd(parsed.budgetCapUsd);
   const records = Array.isArray(parsed.records) ? parsed.records : [];
   const rawTotals = parsed.totals;
   if (rawTotals && typeof rawTotals === "object" && typeof rawTotals.totalCalls === "number" && Number.isFinite(rawTotals.totalCalls) && rawTotals.totalCalls >= records.length) {
     return {
       totalCostUsd: roundUsd(Number(rawTotals.totalCostUsd ?? 0)),
       totalTokens: Number.isFinite(rawTotals.totalTokens) ? Math.max(0, Number(rawTotals.totalTokens)) : 0,
-      budgetCapUsd
+      budgetCapUsd: parsedCap
     };
   }
   let totalCostUsd = 0;
@@ -27962,7 +28006,7 @@ function extractLightweightSummaryFromParsed(councilId, parsed, options) {
   return {
     totalCostUsd: roundUsd(totalCostUsd),
     totalTokens: Math.max(0, Math.floor(totalTokens)),
-    budgetCapUsd
+    budgetCapUsd: parsedCap
   };
 }
 function getCouncilUsageSummary(councilId, options) {
@@ -27979,11 +28023,10 @@ function getCouncilUsageSummary(councilId, options) {
   const nowMs = Date.now();
   const cached = usageSummaryCache.get(councilId);
   if (cached && nowMs - cached.checkedAtMs < USAGE_SUMMARY_REVALIDATE_MS) {
-    const cap = cached.summary.budgetCapUsd !== null ? cached.summary.budgetCapUsd : normalizeBudgetCapUsd(options?.fallbackBudgetCapUsd);
     return {
       totalCostUsd: cached.summary.totalCostUsd,
       totalTokens: cached.summary.totalTokens,
-      budgetCapUsd: cap
+      budgetCapUsd: resolveSummaryBudgetCap(councilId, cached.summary.budgetCapUsd, options)
     };
   }
   let filePath = "";
@@ -28014,11 +28057,10 @@ function getCouncilUsageSummary(councilId, options) {
     if (stillFresh) {
       usageSummaryCache.delete(councilId);
       usageSummaryCache.set(councilId, cached);
-      const cap = cached.summary.budgetCapUsd !== null ? cached.summary.budgetCapUsd : normalizeBudgetCapUsd(options?.fallbackBudgetCapUsd);
       return {
         totalCostUsd: cached.summary.totalCostUsd,
         totalTokens: cached.summary.totalTokens,
-        budgetCapUsd: cap
+        budgetCapUsd: resolveSummaryBudgetCap(councilId, cached.summary.budgetCapUsd, options)
       };
     }
   }
@@ -28029,9 +28071,13 @@ function getCouncilUsageSummary(councilId, options) {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("usage.json root is not a JSON object");
     }
-    const summary = extractLightweightSummaryFromParsed(councilId, parsed, options);
+    const summary = extractLightweightSummaryFromParsed(parsed);
     setUsageSummaryCacheEntry(councilId, summary, filePath, st.mtimeMs, st.size, nowMs);
-    return { ...summary };
+    return {
+      totalCostUsd: summary.totalCostUsd,
+      totalTokens: summary.totalTokens,
+      budgetCapUsd: resolveSummaryBudgetCap(councilId, summary.budgetCapUsd, options)
+    };
   } catch (err) {
     const code = err?.code;
     if (code === "ENOENT") {
@@ -30692,6 +30738,7 @@ var registeredDefaultCaller;
 var init_cascadingRouter = __esm({
   "server/engine/cascadingRouter.ts"() {
     init_costLedger();
+    init_piiScanner();
     init_engineUtils();
     registeredDefaultCaller = null;
   }
@@ -34624,8 +34671,8 @@ var init_quoteGuardIndex = __esm({
 import "dotenv/config";
 import crypto53 from "node:crypto";
 import express24 from "express";
-import path38 from "node:path";
-import { z as z36 } from "zod";
+import path40 from "node:path";
+import { z as z37 } from "zod";
 
 // server/httpCompression.ts
 import zlib from "node:zlib";
@@ -38718,9 +38765,12 @@ async function embedTextsWithCache(texts, options) {
       }
     }
   }
+  let recomputedMisses = 0;
   if (mismatchedOrder.length > 0) {
     const recomputed = await embedImpl(mismatchedOrder.map((m) => m.normalizedText));
-    if ((recomputed.model || actualModel) === actualModel) {
+    const recomputedModel = recomputed.model || actualModel;
+    if (recomputedModel === actualModel) {
+      recomputedMisses = mismatchedOrder.length;
       for (let idx = 0; idx < mismatchedOrder.length; idx += 1) {
         const bucket = mismatchedOrder[idx];
         const vec = recomputed.vectors[idx];
@@ -38737,13 +38787,30 @@ async function embedTextsWithCache(texts, options) {
           });
         }
       }
+    } else {
+      console.warn(
+        `[ragVault] Embedding model switched during mismatch recompute (${actualModel} -> ${recomputedModel}); skipping mixed-space vectors for ${mismatchedOrder.length} item(s).`
+      );
+      if (!options?.bypassCache && recomputedModel) {
+        for (let idx = 0; idx < mismatchedOrder.length; idx += 1) {
+          const bucket = mismatchedOrder[idx];
+          const vec = recomputed.vectors[idx];
+          if (!Array.isArray(vec) || vec.length === 0) continue;
+          cache.set(computeEmbeddingCacheKey(recomputedModel, bucket.normalizedText), {
+            vector: vec,
+            model: recomputedModel,
+            dimensions: vec.length,
+            cachedAt: nowIso2
+          });
+        }
+      }
     }
   }
   return {
     vectors,
     model: resolvedModel,
     cacheHits,
-    cacheMisses: missingOrder.length + mismatchedOrder.length
+    cacheMisses: missingOrder.length + recomputedMisses
   };
 }
 async function embedTextsUniversalSafe(texts) {
@@ -38781,44 +38848,54 @@ function readPositiveIntEnv(name, fallback) {
 }
 async function transcribeScannedPageBatchWithGemini(params, batchPages) {
   const ai = getGeminiClient();
-  const { response } = await generateContentWithFallback(ai, {
-    contents: [
-      {
-        role: "user",
-        parts: [
-          {
-            inlineData: {
-              data: params.buffer.toString("base64"),
-              mimeType: params.mimeType
+  const promptText = `Transcribe ONLY the scanned/image pages [${batchPages.join(", ")}] of "${params.filename}" verbatim in clean Markdown. Return JSON with pages: [{ pageNumber, text }]. Never invent numbers or text.`;
+  const { response } = await generateContentWithFallback(
+    ai,
+    {
+      contents: [
+        {
+          role: "user",
+          parts: [
+            {
+              inlineData: {
+                data: params.buffer.toString("base64"),
+                mimeType: params.mimeType
+              }
+            },
+            {
+              text: promptText
+            }
+          ]
+        }
+      ],
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            pages: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  pageNumber: { type: Type.INTEGER },
+                  text: { type: Type.STRING }
+                },
+                required: ["pageNumber", "text"]
+              }
             }
           },
-          {
-            text: `Transcribe ONLY the scanned/image pages [${batchPages.join(", ")}] of "${params.filename}" verbatim in clean Markdown. Return JSON with pages: [{ pageNumber, text }]. Never invent numbers or text.`
-          }
-        ]
+          required: ["pages"]
+        }
       }
-    ],
-    config: {
-      responseMimeType: "application/json",
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          pages: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                pageNumber: { type: Type.INTEGER },
-                text: { type: Type.STRING }
-              },
-              required: ["pageNumber", "text"]
-            }
-          }
-        },
-        required: ["pages"]
-      }
+    },
+    {
+      councilId: params.councilId,
+      stage: "vault_ocr",
+      agentName: "vault-rag",
+      promptChars: promptText.length
     }
-  });
+  );
   const parsed = JSON.parse(response.text?.trim() || "{}");
   const batchOut = /* @__PURE__ */ new Map();
   for (const p of parsed.pages ?? []) {
@@ -38846,6 +38923,18 @@ async function runGeminiScannedPagesOcr(params, options = {}) {
   }
   const warnings = [];
   if (!options.transcribeBatch) {
+    if (isAirGapEnabled()) {
+      const warning = `Gemini OCR skipped for "${params.filename}": Air-Gap mode is enabled (${normalizedPages.length} scanned page(s) unprocessed).`;
+      console.warn(`[vault-rag] ${warning}`);
+      return {
+        pages: /* @__PURE__ */ new Map(),
+        status: "failed",
+        warnings: [warning],
+        processedPages: [],
+        failedPages: normalizedPages,
+        skippedPages: []
+      };
+    }
     if (!isProviderConfigured("google_search")) {
       const warning = `Gemini OCR skipped for "${params.filename}": google_search provider is not configured (${normalizedPages.length} scanned page(s) unprocessed).`;
       console.warn(`[vault-rag] ${warning}`);
@@ -38931,39 +39020,49 @@ async function runGeminiScannedPagesOcr(params, options = {}) {
   };
 }
 async function runGeminiImageOcr(params) {
-  if (!isProviderConfigured("google_search")) return null;
+  if (isAirGapEnabled() || !isProviderConfigured("google_search")) return null;
   if (params.buffer.byteLength > 18 * 1024 * 1024) return null;
   try {
     const ai = getGeminiClient();
-    const { response, modelUsed } = await generateContentWithFallback(ai, {
-      contents: [
-        {
-          role: "user",
-          parts: [
-            {
-              inlineData: {
-                data: params.buffer.toString("base64"),
-                mimeType: params.mimeType
+    const promptText = `Transcribe all visible text, tables, axis labels, numbers, and legends from image "${params.filename}" verbatim in Markdown. Return JSON { title, text }.`;
+    const { response, modelUsed } = await generateContentWithFallback(
+      ai,
+      {
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                inlineData: {
+                  data: params.buffer.toString("base64"),
+                  mimeType: params.mimeType
+                }
+              },
+              {
+                text: promptText
               }
+            ]
+          }
+        ],
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              text: { type: Type.STRING }
             },
-            {
-              text: `Transcribe all visible text, tables, axis labels, numbers, and legends from image "${params.filename}" verbatim in Markdown. Return JSON { title, text }.`
-            }
-          ]
+            required: ["text"]
+          }
         }
-      ],
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            title: { type: Type.STRING },
-            text: { type: Type.STRING }
-          },
-          required: ["text"]
-        }
+      },
+      {
+        councilId: params.councilId,
+        stage: "vault_ocr",
+        agentName: "vault-rag",
+        promptChars: promptText.length
       }
-    });
+    );
     const parsed = JSON.parse(response.text?.trim() || "{}");
     if (!parsed.text?.trim()) return null;
     return {
@@ -39007,8 +39106,8 @@ async function ingestLibraryDocument(file, options = {}) {
     filename: safeFilename,
     mimeType: effectiveMime,
     docId,
-    scannedPageOcrFallback: isProviderConfigured("google_search") ? runGeminiScannedPagesOcr : void 0,
-    imageOcrFallback: isProviderConfigured("google_search") ? runGeminiImageOcr : void 0
+    scannedPageOcrFallback: !isAirGapEnabled() && isProviderConfigured("google_search") ? (ocrParams) => runGeminiScannedPagesOcr({ ...ocrParams, councilId: options.councilId ?? void 0 }) : void 0,
+    imageOcrFallback: !isAirGapEnabled() && isProviderConfigured("google_search") ? (ocrParams) => runGeminiImageOcr({ ...ocrParams, councilId: options.councilId ?? void 0 }) : void 0
   });
   const finalTitle = options.title?.trim() || parsed.title || deriveDocumentTitleFromFilename(safeFilename);
   const finalAuthors = options.authors && options.authors.length > 0 ? options.authors : parsed.authors;
@@ -40617,6 +40716,7 @@ function createSseSessionHub(hubOptions) {
   const clientsByCouncil = /* @__PURE__ */ new Map();
   const seqByCouncil = /* @__PURE__ */ new Map();
   const lastSnapshotByCouncil = /* @__PURE__ */ new Map();
+  const lastSnapshotSeqByCouncil = /* @__PURE__ */ new Map();
   const historyByCouncil = /* @__PURE__ */ new Map();
   const historyBytesByCouncil = /* @__PURE__ */ new Map();
   const pendingTimers = /* @__PURE__ */ new Map();
@@ -40684,6 +40784,7 @@ function createSseSessionHub(hubOptions) {
     clearPendingTokenDelta(councilId);
     flushSeqPersist(councilId);
     lastSnapshotByCouncil.delete(councilId);
+    lastSnapshotSeqByCouncil.delete(councilId);
     historyByCouncil.delete(councilId);
     historyBytesByCouncil.delete(councilId);
     seqByCouncil.delete(councilId);
@@ -40742,16 +40843,16 @@ function createSseSessionHub(hubOptions) {
         entry.pendingBytes = 0;
         entry.needsSnapshotResync = false;
         const latest = lastSnapshotByCouncil.get(councilId);
-        const latestSeq = seqByCouncil.get(councilId) ?? 0;
+        const snapshotSeq = lastSnapshotSeqByCouncil.get(councilId) ?? (seqByCouncil.get(councilId) ?? 0);
         if (latest) {
           const snapshotJson = entry.legacy ? JSON.stringify(latest) : JSON.stringify({
             kind: "session_snapshot",
             councilId,
-            seq: latestSeq,
+            seq: snapshotSeq,
             session: latest
           });
           const frame = formatSseFrame(
-            latestSeq,
+            snapshotSeq,
             entry.legacy ? "state" : "session_snapshot",
             snapshotJson
           );
@@ -40760,13 +40861,29 @@ function createSseSessionHub(hubOptions) {
             entry.cleanup();
             return;
           }
+          if (!entry.legacy) {
+            const history = historyByCouncil.get(councilId);
+            if (history && history.length > 0) {
+              for (const h of history) {
+                if (h.seq > snapshotSeq) {
+                  entry.pendingFrames.push({
+                    seq: h.seq,
+                    eventName: h.eventName,
+                    payloadJson: h.payloadJson,
+                    bytes: h.bytes
+                  });
+                  entry.pendingBytes += h.bytes;
+                }
+              }
+            }
+          }
           if (res.backpressured) {
             entry.backpressured = true;
             attachDrainHandler(councilId, entry);
             return;
           }
         }
-        return;
+        if (entry.pendingFrames.length === 0) return;
       }
       while (entry.pendingFrames.length > 0) {
         const next = entry.pendingFrames.shift();
@@ -40931,6 +41048,7 @@ function createSseSessionHub(hubOptions) {
       const nextSeq2 = prevSeq + 1;
       advanceSeq(session.id, nextSeq2, true);
       lastSnapshotByCouncil.set(session.id, currentSnapshot);
+      lastSnapshotSeqByCouncil.set(session.id, nextSeq2);
       const snapshotPacket = {
         kind: "session_snapshot",
         councilId: session.id,
@@ -40992,6 +41110,7 @@ function createSseSessionHub(hubOptions) {
     }
     advanceSeq(session.id, nextSeq, isTerminal);
     lastSnapshotByCouncil.set(session.id, nextSnapshot);
+    lastSnapshotSeqByCouncil.set(session.id, nextSeq);
     const deltaJson = JSON.stringify(delta);
     const deltaBytes = Buffer.byteLength(deltaJson, "utf8");
     appendHistory(session.id, {
@@ -41098,6 +41217,7 @@ function createSseSessionHub(hubOptions) {
       });
       advanceSeq(session.id, seq, true);
       lastSnapshotByCouncil.set(session.id, baseline);
+      lastSnapshotSeqByCouncil.set(session.id, seq);
       const snapshotPacket = {
         kind: "session_snapshot",
         councilId: session.id,
@@ -41245,6 +41365,7 @@ function createSseSessionHub(hubOptions) {
     disconnectedLru.delete(councilId);
     pendingSessions.delete(councilId);
     lastSnapshotByCouncil.delete(councilId);
+    lastSnapshotSeqByCouncil.delete(councilId);
     seqByCouncil.delete(councilId);
     lastTokenFlushMeta.delete(councilId);
     cancelIdleCleanup(councilId);
@@ -44713,9 +44834,1157 @@ Respond strictly as JSON with keys: {"thinking": "2-3 sentence analytical reason
 
 // server/engine/chatResearchPipeline.ts
 init_protocol();
+import crypto26 from "node:crypto";
+
+// src/features/visuals/schemas.ts
+init_protocol();
+import { z as z4 } from "zod";
+
+// src/council/visualPrimitives.ts
+var EDITORIAL_CHART_PALETTE = [
+  "#111317",
+  "#1D4ED8",
+  "#0F766E",
+  "#B45309",
+  "#6D28D9",
+  "#475569"
+];
+var PLACEHOLDER_PATTERN = /^(item|node|step|category|label|series|metric|example|sample|placeholder|option|group|stage|phase)\s*[a-z0-9#_-]*$|^tbd$|^n\/a$|^lorem(\s+ipsum)?$|^foo$|^bar$|^baz$/i;
+function isSlopPlaceholder(text) {
+  const clean = text.trim();
+  if (!clean) return true;
+  return PLACEHOLDER_PATTERN.test(clean);
+}
+function normalizeSourceIds(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of raw) {
+    const s = String(item ?? "").trim().replace(/^\[|\]$/g, "");
+    if (/^ev-\d+$/i.test(s)) {
+      const norm = s.toLowerCase();
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        out.push(norm);
+      }
+    }
+  }
+  return out;
+}
+
+// src/features/visuals/schemas.ts
+function parseCouncilFigureSpec(rawJson) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (err) {
+    return {
+      spec: null,
+      error: `Invalid JSON: ${err instanceof Error ? err.message : "parse error"}`
+    };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { spec: null, error: "Figure spec must be an object" };
+  }
+  const obj = parsed;
+  const imageUrl = String(obj.imageUrl ?? obj.url ?? "").trim();
+  const caption = String(obj.caption ?? "").trim();
+  if (!imageUrl || !isSafeExternalUrl(imageUrl)) {
+    return { spec: null, error: "Figure requires a valid https imageUrl" };
+  }
+  if (!caption || caption.length < 6 || isSlopPlaceholder(caption)) {
+    return { spec: null, error: "Figure requires a descriptive caption" };
+  }
+  const rawSource = String(obj.sourceId ?? "").trim().replace(/^\[|\]$/g, "");
+  const sourceId = /^ev-\d+$/i.test(rawSource) ? rawSource.toLowerCase() : void 0;
+  return {
+    spec: {
+      imageUrl,
+      caption,
+      alt: typeof obj.alt === "string" && obj.alt.trim() ? obj.alt.trim() : caption,
+      sourceId,
+      publisher: typeof obj.publisher === "string" && obj.publisher.trim() ? obj.publisher.trim() : void 0
+    }
+  };
+}
+var VISUAL_KINDS = ["reactflow", "markmap", "echarts"];
+var UNSAFE_JSON_STRING = /(<\s*script|<\s*iframe|javascript:|vbscript:|on\w+\s*=|^\s*function\s*\(|=>\s*\{|\beval\s*\(|\bnew\s+Function\b)/i;
+var FORBIDDEN_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+function assertSafePureJson(value, depth = 0) {
+  if (depth > 14) return false;
+  if (value === null || value === void 0) return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value === "boolean") return true;
+  if (typeof value === "string") return !UNSAFE_JSON_STRING.test(value);
+  if (Array.isArray(value)) {
+    return value.length <= 2e3 && value.every((item) => assertSafePureJson(item, depth + 1));
+  }
+  if (typeof value === "object") {
+    const entries = Object.entries(value);
+    if (entries.length > 200) return false;
+    return entries.every(([k, v]) => !FORBIDDEN_KEYS.has(k) && assertSafePureJson(v, depth + 1));
+  }
+  return false;
+}
+var SourceIdsSchema = z4.array(z4.string()).optional().default([]).transform((arr) => normalizeSourceIds(arr));
+var NonSlopTitleSchema = z4.string().trim().min(4, "Visual title must be specific (at least 4 characters)").max(140).refine((v) => !isSlopPlaceholder(v), "Visual title cannot be a generic placeholder");
+var VisualProvenanceSchema = z4.object({
+  status: z4.enum(["data_bound", "illustrative_unverified"]),
+  dataRef: z4.string().trim().max(120).optional(),
+  sourceLabel: z4.string().trim().max(140).optional(),
+  verifiedNumericMatches: z4.number().int().min(0).optional(),
+  totalNumericPoints: z4.number().int().min(0).optional()
+});
+var BaseVisualFields = {
+  id: z4.string().trim().min(1).max(64).optional(),
+  title: NonSlopTitleSchema,
+  subtitle: z4.string().trim().max(220).optional(),
+  note: z4.string().trim().max(320).optional(),
+  sourceIds: SourceIdsSchema,
+  height: z4.number().int().min(220).max(760).optional(),
+  dataRef: z4.string().trim().max(120).optional(),
+  provenance: VisualProvenanceSchema.optional()
+};
+var ReactFlowNodeToneSchema = z4.enum([
+  "primary",
+  "accent",
+  "neutral",
+  "constraint",
+  "outcome"
+]);
+var ReactFlowNodeSpecSchema = z4.object({
+  id: z4.string().trim().min(1).max(64),
+  label: z4.string().trim().min(1).max(72).refine((v) => !isSlopPlaceholder(v), "Node label cannot be a generic placeholder"),
+  sublabel: z4.string().trim().max(96).optional(),
+  metric: z4.string().trim().max(42).optional(),
+  detail: z4.string().trim().max(360).optional(),
+  lane: z4.string().trim().max(48).optional(),
+  tone: ReactFlowNodeToneSchema.optional().default("neutral"),
+  sourceIds: SourceIdsSchema,
+  position: z4.object({
+    x: z4.number().finite(),
+    y: z4.number().finite()
+  }).optional().default({ x: 0, y: 0 })
+});
+var ReactFlowEdgeSpecSchema = z4.object({
+  id: z4.string().trim().min(1).max(80).optional(),
+  source: z4.string().trim().min(1).max(64),
+  target: z4.string().trim().min(1).max(64),
+  label: z4.string().trim().max(44).optional(),
+  dashed: z4.boolean().optional().default(false),
+  animated: z4.boolean().optional().default(false)
+});
+var ReactFlowVisualSpecSchema = z4.object({
+  kind: z4.literal("reactflow"),
+  ...BaseVisualFields,
+  direction: z4.enum(["LR", "TB"]).optional().default("LR"),
+  nodes: z4.array(ReactFlowNodeSpecSchema).min(2).max(24),
+  edges: z4.array(ReactFlowEdgeSpecSchema).min(1).max(48)
+}).superRefine((val, ctx) => {
+  const ids = new Set(val.nodes.map((n) => n.id));
+  if (ids.size !== val.nodes.length) {
+    ctx.addIssue({
+      code: z4.ZodIssueCode.custom,
+      message: "React Flow node IDs must be unique",
+      path: ["nodes"]
+    });
+  }
+  const validEdges = val.edges.filter(
+    (e) => e.source !== e.target && ids.has(e.source) && ids.has(e.target)
+  );
+  if (validEdges.length === 0) {
+    ctx.addIssue({
+      code: z4.ZodIssueCode.custom,
+      message: "React Flow graph requires at least one edge linking declared nodes",
+      path: ["edges"]
+    });
+  }
+});
+var MarkmapVisualSpecSchema = z4.object({
+  kind: z4.literal("markmap"),
+  ...BaseVisualFields,
+  markdown: z4.string().trim().min(18, "Markmap requires structured Markdown hierarchy").max(12e3).refine(
+    (md) => !/(<\s*script|<\s*iframe|javascript:|onerror\s*=|onload\s*=)/i.test(md),
+    "Markmap Markdown cannot contain raw scripts or event handlers"
+  ).refine(
+    (md) => md.split("\n").filter((l) => /^\s*(#{1,6}\s+|[-*+]\s+)/.test(l)).length >= 3,
+    "Markmap requires at least 3 hierarchical headings or bullet branches"
+  ),
+  initialExpandLevel: z4.number().int().min(1).max(6).optional().default(3),
+  notes: z4.record(z4.string(), z4.string().max(320)).optional()
+});
+var EChartsVisualSpecSchema = z4.object({
+  kind: z4.literal("echarts"),
+  ...BaseVisualFields,
+  unit: z4.string().trim().max(24).optional(),
+  option: z4.record(z4.string(), z4.unknown()).refine((opt) => assertSafePureJson(opt), "ECharts option must be pure JSON without functions or scripts").refine(
+    (opt) => Array.isArray(opt.series) ? opt.series.length > 0 : Boolean(opt.series && typeof opt.series === "object"),
+    "ECharts option must include at least one series"
+  ),
+  tabularData: z4.object({
+    columns: z4.array(z4.string().trim().min(1)).min(2).max(10),
+    rows: z4.array(z4.array(z4.union([z4.string(), z4.number()]))).min(1).max(40)
+  }).optional()
+});
+var VisualArtifactSpecSchema = z4.discriminatedUnion("kind", [
+  ReactFlowVisualSpecSchema,
+  MarkmapVisualSpecSchema,
+  EChartsVisualSpecSchema
+]);
+function escapeUnescapedControlCharsInJsonStrings(raw) {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+      } else if (ch === "\\") {
+        out += ch;
+        escaped = true;
+      } else if (ch === '"') {
+        out += ch;
+        inString = false;
+      } else if (ch === "\n") {
+        out += "\\n";
+      } else if (ch === "\r") {
+        if (raw[i + 1] !== "\n") {
+          out += "\\n";
+        }
+      } else if (ch === "	") {
+        out += "\\t";
+      } else {
+        out += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    }
+    out += ch;
+  }
+  return out;
+}
+function cleanRawVisualJsonText(rawText) {
+  let cleaned = rawText.replace(/^\uFEFF/, "").replace(/^```(?:json|council-visual|echarts|reactflow|markmap)?\s*\n?/i, "").replace(/\n?```\s*$/i, "").trim();
+  cleaned = cleaned.replace(/^council-visual\s*:?\s*/i, "").trim();
+  cleaned = cleaned.replace(/[\u201C\u201D]/g, '"').replace(/[\u2018\u2019]/g, "'");
+  cleaned = escapeUnescapedControlCharsInJsonStrings(cleaned);
+  cleaned = cleaned.replace(/,\s*([}\]])/g, "$1");
+  return cleaned.trim();
+}
+function normalizeEChartsDashValue(rawDash) {
+  if (rawDash === true) return "dashed";
+  if (rawDash === false) return "solid";
+  if (typeof rawDash !== "string") return null;
+  const normalized = rawDash.trim().toLowerCase();
+  if (normalized === "dash" || normalized === "dashed" || normalized === "longdash") {
+    return "dashed";
+  }
+  if (normalized === "dot" || normalized === "dotted") {
+    return "dotted";
+  }
+  if (normalized === "solid" || normalized === "none") {
+    return "solid";
+  }
+  return null;
+}
+function normalizeEChartsSeriesItem(item) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+  const seriesObj = { ...item };
+  if ("dash" in seriesObj) {
+    const lineType = normalizeEChartsDashValue(seriesObj.dash);
+    delete seriesObj.dash;
+    if (lineType) {
+      const existingLineStyle = seriesObj.lineStyle && typeof seriesObj.lineStyle === "object" && !Array.isArray(seriesObj.lineStyle) ? seriesObj.lineStyle : {};
+      seriesObj.lineStyle = {
+        ...existingLineStyle,
+        type: existingLineStyle.type ?? lineType
+      };
+    }
+  }
+  return seriesObj;
+}
+function normalizeEChartsOptionQuirks(option) {
+  const nextOption = { ...option };
+  if (Array.isArray(nextOption.series)) {
+    nextOption.series = nextOption.series.map(normalizeEChartsSeriesItem);
+  } else if (nextOption.series && typeof nextOption.series === "object") {
+    nextOption.series = normalizeEChartsSeriesItem(nextOption.series);
+  }
+  return nextOption;
+}
+var ECHARTS_TOP_LEVEL_OPTION_KEYS = [
+  "series",
+  "xAxis",
+  "yAxis",
+  "legend",
+  "tooltip",
+  "grid",
+  "radar",
+  "dataset",
+  "color",
+  "visualMap",
+  "polar",
+  "angleAxis",
+  "radiusAxis"
+];
+function normalizeVisualSpecObject(rawObj) {
+  if (!rawObj || typeof rawObj !== "object" || Array.isArray(rawObj)) return rawObj;
+  const obj = { ...rawObj };
+  if (obj.kind === "echarts") {
+    if ((!obj.option || typeof obj.option !== "object" || Array.isArray(obj.option)) && obj.series) {
+      const liftedOption = {};
+      for (const key of ECHARTS_TOP_LEVEL_OPTION_KEYS) {
+        if (key in obj) {
+          liftedOption[key] = obj[key];
+          delete obj[key];
+        }
+      }
+      obj.option = liftedOption;
+    }
+    if (obj.option && typeof obj.option === "object" && !Array.isArray(obj.option)) {
+      obj.option = normalizeEChartsOptionQuirks(obj.option);
+    }
+  }
+  return obj;
+}
+function parseVisualArtifactSpec(input) {
+  let rawObj = input;
+  if (typeof input === "string") {
+    try {
+      rawObj = JSON.parse(input);
+    } catch {
+      const cleaned = cleanRawVisualJsonText(input);
+      try {
+        rawObj = JSON.parse(cleaned);
+      } catch (err) {
+        return {
+          spec: null,
+          error: `Invalid JSON: ${err instanceof Error ? err.message : "parse error"}`
+        };
+      }
+    }
+  }
+  const normalizedObj = normalizeVisualSpecObject(rawObj);
+  const parsed = VisualArtifactSpecSchema.safeParse(normalizedObj);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map(
+      (issue) => `${issue.path.length ? `${issue.path.join(".")}: ` : ""}${issue.message}`
+    );
+    return {
+      spec: null,
+      error: issues[0] || "Visual specification failed schema validation",
+      issues
+    };
+  }
+  return { spec: parsed.data };
+}
+function adaptLegacyChartToECharts(legacy) {
+  const categories = legacy.data.map((row) => String(row[legacy.xKey] ?? ""));
+  const unitSuffix = legacy.unit ? ` ${legacy.unit}` : "";
+  const tabularColumns = [
+    legacy.xLabel || legacy.xKey.charAt(0).toUpperCase() + legacy.xKey.slice(1),
+    ...legacy.series.map((s) => `${s.label}${s.unit || legacy.unit ? ` (${s.unit || legacy.unit})` : ""}`)
+  ];
+  const tabularRows = legacy.data.map((row) => [
+    String(row[legacy.xKey] ?? ""),
+    ...legacy.series.map((s) => {
+      const val = row[s.key];
+      return typeof val === "number" ? val : String(val ?? "\u2014");
+    })
+  ]);
+  if (legacy.type === "donut") {
+    const primaryKey = legacy.series[0]?.key ?? "value";
+    return {
+      kind: "echarts",
+      title: legacy.title,
+      subtitle: legacy.subtitle,
+      note: legacy.note,
+      sourceIds: legacy.sourceIds,
+      unit: legacy.unit,
+      tabularData: { columns: tabularColumns, rows: tabularRows },
+      option: {
+        tooltip: { trigger: "item" },
+        legend: { bottom: 0 },
+        series: [
+          {
+            name: legacy.series[0]?.label ?? legacy.title,
+            type: "pie",
+            radius: ["46%", "72%"],
+            center: ["50%", "46%"],
+            avoidLabelOverlap: true,
+            itemStyle: { borderRadius: 4, borderColor: "#FFFFFF", borderWidth: 2 },
+            data: legacy.data.map((row, idx) => ({
+              name: String(row[legacy.xKey] ?? `Item ${idx + 1}`),
+              value: Number(row[primaryKey] ?? 0),
+              itemStyle: { color: EDITORIAL_CHART_PALETTE[idx % EDITORIAL_CHART_PALETTE.length] }
+            }))
+          }
+        ]
+      }
+    };
+  }
+  if (legacy.type === "radar") {
+    const maxVal = Math.max(
+      1,
+      ...legacy.data.flatMap((row) => legacy.series.map((s) => Number(row[s.key] ?? 0)))
+    );
+    return {
+      kind: "echarts",
+      title: legacy.title,
+      subtitle: legacy.subtitle,
+      note: legacy.note,
+      sourceIds: legacy.sourceIds,
+      unit: legacy.unit,
+      tabularData: { columns: tabularColumns, rows: tabularRows },
+      option: {
+        tooltip: { trigger: "item" },
+        legend: { top: 0 },
+        radar: {
+          indicator: categories.map((name) => ({ name, max: Math.ceil(maxVal * 1.15) })),
+          radius: "64%"
+        },
+        series: [
+          {
+            type: "radar",
+            data: legacy.series.map((s, idx) => ({
+              name: s.label,
+              value: legacy.data.map((row) => Number(row[s.key] ?? 0)),
+              lineStyle: { color: s.color || EDITORIAL_CHART_PALETTE[idx % EDITORIAL_CHART_PALETTE.length], width: 2 },
+              itemStyle: { color: s.color || EDITORIAL_CHART_PALETTE[idx % EDITORIAL_CHART_PALETTE.length] },
+              areaStyle: { opacity: 0.12 }
+            }))
+          }
+        ]
+      }
+    };
+  }
+  if (legacy.type === "scatter") {
+    const yKey = legacy.series[0]?.key ?? "y";
+    return {
+      kind: "echarts",
+      title: legacy.title,
+      subtitle: legacy.subtitle,
+      note: legacy.note,
+      sourceIds: legacy.sourceIds,
+      unit: legacy.unit,
+      tabularData: { columns: tabularColumns, rows: tabularRows },
+      option: {
+        tooltip: { trigger: "item" },
+        grid: { left: 48, right: 24, top: 32, bottom: 40, containLabel: true },
+        xAxis: { type: "value", name: legacy.xLabel || legacy.xKey },
+        yAxis: { type: "value", name: legacy.yLabel || legacy.series[0]?.label },
+        series: [
+          {
+            name: legacy.series[0]?.label ?? legacy.title,
+            type: "scatter",
+            symbolSize: 11,
+            data: legacy.data.map((row) => [Number(row[legacy.xKey] ?? 0), Number(row[yKey] ?? 0)]),
+            itemStyle: { color: EDITORIAL_CHART_PALETTE[1] }
+          }
+        ]
+      }
+    };
+  }
+  const isArea = legacy.type === "area";
+  const isLine = legacy.type === "line" || isArea;
+  const isStacked = legacy.type === "stacked_bar";
+  const series = legacy.series.map((s, idx) => {
+    const color = s.color || EDITORIAL_CHART_PALETTE[idx % EDITORIAL_CHART_PALETTE.length];
+    const resolvedType = legacy.type === "composed" ? s.renderAs === "line" || s.renderAs === "area" ? "line" : "bar" : isLine ? "line" : "bar";
+    const base = {
+      name: s.label,
+      type: resolvedType,
+      data: legacy.data.map((row) => {
+        const raw = row[s.key];
+        return typeof raw === "number" ? raw : null;
+      }),
+      itemStyle: {
+        color,
+        ...resolvedType === "bar" ? { borderRadius: isStacked ? [0, 0, 0, 0] : [4, 4, 0, 0] } : {}
+      }
+    };
+    if (resolvedType === "bar") {
+      base.barMaxWidth = 42;
+      if (isStacked) base.stack = "total";
+    } else {
+      base.smooth = 0.18;
+      base.symbol = "circle";
+      base.symbolSize = 7;
+      base.lineStyle = { width: 2.2, color };
+      if (isArea || s.renderAs === "area") {
+        base.areaStyle = { opacity: 0.12, color };
+      }
+    }
+    return base;
+  });
+  return {
+    kind: "echarts",
+    title: legacy.title,
+    subtitle: legacy.subtitle,
+    note: legacy.note,
+    sourceIds: legacy.sourceIds,
+    unit: legacy.unit,
+    tabularData: { columns: tabularColumns, rows: tabularRows },
+    option: {
+      tooltip: {
+        trigger: "axis",
+        axisPointer: { type: isLine ? "line" : "shadow" }
+      },
+      legend: legacy.series.length > 1 ? { top: 0, left: 0 } : void 0,
+      grid: {
+        left: 16,
+        right: 18,
+        top: legacy.series.length > 1 ? 38 : 18,
+        bottom: 18,
+        containLabel: true
+      },
+      xAxis: {
+        type: "category",
+        data: categories,
+        axisLabel: { hideOverlap: true }
+      },
+      yAxis: {
+        type: "value",
+        name: legacy.yLabel || (unitSuffix ? unitSuffix.trim() : void 0),
+        axisLabel: { hideOverlap: true }
+      },
+      series
+    }
+  };
+}
+function adaptLegacyDiagramToReactFlow(legacy) {
+  return {
+    kind: "reactflow",
+    title: legacy.title,
+    subtitle: legacy.subtitle,
+    note: legacy.note,
+    sourceIds: legacy.sourceIds,
+    direction: legacy.direction ?? "LR",
+    nodes: legacy.nodes.map((n) => ({
+      id: n.id,
+      label: n.label,
+      sublabel: n.sublabel,
+      metric: n.metric,
+      detail: n.detail,
+      lane: n.lane,
+      tone: n.tone ?? "neutral",
+      sourceIds: n.sourceIds ?? [],
+      position: { x: 0, y: 0 }
+    })),
+    edges: legacy.edges.map((e, idx) => ({
+      id: `edge-${idx}-${e.from}-${e.to}`,
+      source: e.from,
+      target: e.to,
+      label: e.label,
+      dashed: Boolean(e.dashed),
+      animated: false
+    }))
+  };
+}
+var LEGACY_CHART_TYPES = /* @__PURE__ */ new Set([
+  "bar",
+  "grouped_bar",
+  "stacked_bar",
+  "line",
+  "area",
+  "composed",
+  "scatter",
+  "radar",
+  "donut"
+]);
+var LEGACY_DIAGRAM_TONES = /* @__PURE__ */ new Set([
+  "primary",
+  "accent",
+  "neutral",
+  "constraint",
+  "outcome"
+]);
+function upgradeLegacyVisualBlock(blockType, rawJson) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed;
+  if (blockType === "council-chart") {
+    const title2 = String(obj.title ?? "").trim();
+    if (!title2 || title2.length < 4 || isSlopPlaceholder(title2)) return null;
+    const rawType = String(obj.type ?? "bar").trim().toLowerCase();
+    const type = LEGACY_CHART_TYPES.has(rawType) ? rawType : "bar";
+    const xKey = String(obj.xKey ?? "label").trim() || "label";
+    const series = (Array.isArray(obj.series) ? obj.series : []).slice(0, 6).map((s, idx) => {
+      if (!s || typeof s !== "object") return null;
+      const sObj3 = s;
+      const key = String(sObj3.key ?? "").trim();
+      const label = String(sObj3.label ?? key).trim();
+      if (!key || !label || isSlopPlaceholder(label)) return null;
+      const renderAs = sObj3.renderAs === "bar" || sObj3.renderAs === "line" || sObj3.renderAs === "area" ? sObj3.renderAs : void 0;
+      return {
+        key,
+        label,
+        unit: typeof sObj3.unit === "string" && sObj3.unit.trim() ? sObj3.unit.trim() : void 0,
+        renderAs,
+        color: EDITORIAL_CHART_PALETTE[idx % EDITORIAL_CHART_PALETTE.length]
+      };
+    }).filter((s) => Boolean(s));
+    if (series.length === 0) return null;
+    const data = [];
+    for (const row of (Array.isArray(obj.data) ? obj.data : []).slice(0, 24)) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+      const r = row;
+      const xValRaw = r[xKey] ?? r.label ?? r.name ?? r.x;
+      if (xValRaw === void 0 || xValRaw === null) continue;
+      const xValStr = String(xValRaw).trim();
+      if (!xValStr || isSlopPlaceholder(xValStr)) continue;
+      const cleanRow = {
+        [xKey]: type === "scatter" && Number.isFinite(Number(xValRaw)) ? Number(xValRaw) : xValStr
+      };
+      let hasNum = false;
+      for (const s of series) {
+        const num = typeof r[s.key] === "number" ? r[s.key] : Number(r[s.key]);
+        if (Number.isFinite(num)) {
+          cleanRow[s.key] = num;
+          hasNum = true;
+        }
+      }
+      if (hasNum) data.push(cleanRow);
+    }
+    if (data.length < 2) return null;
+    const adapted2 = adaptLegacyChartToECharts({
+      type,
+      title: title2,
+      subtitle: typeof obj.subtitle === "string" ? obj.subtitle.trim() || void 0 : void 0,
+      xKey,
+      xLabel: typeof obj.xLabel === "string" ? obj.xLabel.trim() || void 0 : void 0,
+      yLabel: typeof obj.yLabel === "string" ? obj.yLabel.trim() || void 0 : void 0,
+      unit: typeof obj.unit === "string" ? obj.unit.trim() || void 0 : void 0,
+      series,
+      data,
+      sourceIds: normalizeSourceIds(obj.sourceIds ?? obj.sources),
+      note: typeof obj.note === "string" ? obj.note.trim() || void 0 : void 0
+    });
+    return parseVisualArtifactSpec(adapted2).spec;
+  }
+  const title = String(obj.title ?? "").trim();
+  if (!title || title.length < 4 || isSlopPlaceholder(title)) return null;
+  const rawNodes = Array.isArray(obj.nodes) ? obj.nodes : [];
+  const seen = /* @__PURE__ */ new Set();
+  const nodes = [];
+  for (const rawNode of rawNodes.slice(0, 16)) {
+    if (!rawNode || typeof rawNode !== "object") continue;
+    const n = rawNode;
+    const id = String(n.id ?? "").trim();
+    const label = String(n.label ?? "").trim();
+    if (!id || !label || seen.has(id) || isSlopPlaceholder(label)) continue;
+    seen.add(id);
+    const rawTone = String(n.tone ?? "neutral").trim().toLowerCase();
+    nodes.push({
+      id,
+      label,
+      sublabel: typeof n.sublabel === "string" ? n.sublabel.trim() || void 0 : void 0,
+      metric: typeof n.metric === "string" ? n.metric.trim() || void 0 : void 0,
+      detail: typeof n.detail === "string" ? n.detail.trim() || void 0 : void 0,
+      lane: typeof n.lane === "string" ? n.lane.trim() || void 0 : void 0,
+      tone: LEGACY_DIAGRAM_TONES.has(rawTone) ? rawTone : "neutral",
+      sourceIds: normalizeSourceIds(n.sourceIds ?? n.sources)
+    });
+  }
+  if (nodes.length < 2) return null;
+  const rawEdges = Array.isArray(obj.edges) ? obj.edges : [];
+  const edges = [];
+  for (const rawEdge of rawEdges.slice(0, 32)) {
+    if (!rawEdge || typeof rawEdge !== "object") continue;
+    const e = rawEdge;
+    const from = String(e.from ?? e.source ?? "").trim();
+    const to = String(e.to ?? e.target ?? "").trim();
+    if (!from || !to || from === to || !seen.has(from) || !seen.has(to)) continue;
+    const rawLabel = typeof e.label === "string" ? e.label.trim() : "";
+    edges.push({
+      from,
+      to,
+      label: rawLabel && !isSlopPlaceholder(rawLabel) ? rawLabel : void 0,
+      dashed: Boolean(e.dashed)
+    });
+  }
+  if (edges.length < 1) return null;
+  const topSources = normalizeSourceIds(obj.sourceIds ?? obj.sources);
+  const nodeSources = nodes.flatMap((n) => n.sourceIds ?? []);
+  const adapted = adaptLegacyDiagramToReactFlow({
+    kind: "architecture",
+    title,
+    subtitle: typeof obj.subtitle === "string" ? obj.subtitle.trim() || void 0 : void 0,
+    direction: obj.direction === "TB" ? "TB" : "LR",
+    nodes,
+    edges,
+    sourceIds: Array.from(/* @__PURE__ */ new Set([...topSources, ...nodeSources])),
+    note: typeof obj.note === "string" ? obj.note.trim() || void 0 : void 0
+  });
+  return parseVisualArtifactSpec(adapted).spec;
+}
+
+// src/council/visualIntelligence.ts
+var QUANT_METRIC_REGEX = /\b\d+(?:[.,]\d+)?\s*(?:%|TWh|GWh|MWh|GW|MW|kW|kWh|years?|yrs?|months?|billion|million|trillion|B\b|M\b|ms\b|s\b|USD|\$|€|£|kg|tons?|mt|nm|TOPS|FLOPS|GB|TB|rpm)/gi;
+var YEAR_SERIES_REGEX = /\b20(?:1\d|2\d|3\d)\b/g;
+var PROCESS_CAUSAL_REGEX = /\b(pipeline|architecture|bottleneck|queue|licensing|workflow|transition|pathway|mechanism|supply chain|grid|protocol|lifecycle|deployment|interconnection|stage|phase|bridge|causal)\b/i;
+var TAXONOMY_REGEX = /\b(taxonomy|framework|comparison|across|landscape|categories|pillars|approaches|vendors|regions|strategies|mechanisms|regimes|ecosystem)\b/i;
+function scoreEvidenceQuantDensity(ev) {
+  const corpus = [ev.title, ev.rawSnippet, ev.fullTextExcerpt ?? "", ...ev.extractedFacts].join(" ");
+  const quantMatches = corpus.match(QUANT_METRIC_REGEX) ?? [];
+  const years = new Set(corpus.match(YEAR_SERIES_REGEX) ?? []);
+  return {
+    quantHits: quantMatches.length,
+    distinctYears: years.size,
+    hasProcessSignal: PROCESS_CAUSAL_REGEX.test(corpus)
+  };
+}
+function recommendVisualBlueprints(params) {
+  const { prompt, branches, evidence, mode } = params;
+  const maxBlueprints = mode === "fast" ? 2 : 3;
+  if (evidence.length === 0) return [];
+  const scored = evidence.map((ev) => ({
+    ev,
+    ...scoreEvidenceQuantDensity(ev)
+  }));
+  const quantRich = scored.filter((s) => s.quantHits >= 2).sort((a, b) => b.quantHits - a.quantHits);
+  const yearRich = scored.filter((s) => s.distinctYears >= 2 && s.quantHits >= 1).sort((a, b) => b.distinctYears + b.quantHits - (a.distinctYears + a.quantHits));
+  const processRich = scored.filter((s) => s.hasProcessSignal);
+  const blueprints = [];
+  if (quantRich.length >= 2) {
+    const isTimeSeries = yearRich.length >= 2;
+    const chosen = (isTimeSeries ? yearRich : quantRich).slice(0, 5);
+    blueprints.push({
+      engine: "echarts",
+      chartSubtype: isTimeSeries ? "multi-series grouped bar or line trajectory" : "horizontal comparative bar chart",
+      purpose: isTimeSeries ? "Plot verified multi-year trajectory or scenario comparison using exact figures from the ledger" : "Compare observed quantitative benchmarks across regions, vendors, or technologies",
+      suggestedTitle: isTimeSeries ? "Observed & Projected Quantitative Trajectory" : "Cross-Entity Quantitative Benchmark Comparison",
+      recommendedSourceIds: chosen.map((c) => c.ev.id),
+      rationale: `${quantRich.length} indexed sources contain verified quantitative figures (${isTimeSeries ? "multi-year series detected" : "cross-sectional metrics detected"}).`
+    });
+  }
+  if (blueprints.length < maxBlueprints && (processRich.length >= 2 || PROCESS_CAUSAL_REGEX.test(prompt))) {
+    const chosen = (processRich.length > 0 ? processRich : scored).slice(0, 5);
+    blueprints.push({
+      engine: "reactflow",
+      chartSubtype: "LR layered architecture / causal dependency graph (5\u20138 nodes)",
+      purpose: "Map the causal constraints, interim mitigations, decision gates, and target outcomes with per-node metrics and evidence IDs",
+      suggestedTitle: "System Architecture, Bottlenecks & Delivery Pathway",
+      recommendedSourceIds: chosen.map((c) => c.ev.id),
+      rationale: "Causal mechanisms, bottlenecks, or multi-stage pathways are central to the retrieved evidence."
+    });
+  }
+  if (blueprints.length < maxBlueprints) {
+    if (branches.length >= 2 || TAXONOMY_REGEX.test(prompt)) {
+      const topIds = evidence.slice(0, 6).map((e) => e.id);
+      blueprints.push({
+        engine: "markmap",
+        chartSubtype: "collapsible multi-branch concept taxonomy with inline metrics",
+        purpose: "Synthesize all research tracks into an expandable hierarchical taxonomy with concise quantitative leaf nodes",
+        suggestedTitle: "Structured Research Taxonomy & Decision Landscape",
+        recommendedSourceIds: topIds,
+        rationale: `${branches.length} distinct research tracks benefit from a collapsible structural overview.`
+      });
+    }
+  }
+  return blueprints.slice(0, maxBlueprints);
+}
+function formatVisualBlueprintsForPrompt(blueprints) {
+  if (blueprints.length === 0) return "";
+  const lines = blueprints.map(
+    (bp, idx) => `${idx + 1}. Engine \`"${bp.engine}"\` (${bp.chartSubtype ?? bp.engine}) \u2014 ${bp.purpose}. Ground primarily in [${bp.recommendedSourceIds.join(", ")}].`
+  );
+  return `RECOMMENDED DATA-DRIVEN VISUAL BLUEPRINTS (derived from your retrieved Evidence Ledger \u2014 follow these engine choices so every figure fits the exact data shape):
+${lines.join("\n")}`;
+}
+function extractEChartsTabularData(option) {
+  const getCategoryAxis = (axis) => {
+    const raw = Array.isArray(axis) ? axis[0] : axis;
+    if (!raw || typeof raw !== "object") return null;
+    const obj = raw;
+    if (!Array.isArray(obj.data) || obj.data.length === 0) return null;
+    return {
+      data: obj.data.map(
+        (v) => typeof v === "object" && v !== null && "value" in v ? String(v.value ?? "") : String(v)
+      ),
+      name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : void 0
+    };
+  };
+  const catAxis = getCategoryAxis(option.xAxis) ?? getCategoryAxis(option.yAxis);
+  const seriesList = Array.isArray(option.series) ? option.series : option.series && typeof option.series === "object" ? [option.series] : [];
+  if (!catAxis || seriesList.length === 0) return null;
+  const usableSeries = seriesList.filter((s) => Array.isArray(s.data));
+  if (usableSeries.length === 0) return null;
+  const columns = [
+    catAxis.name || "Category",
+    ...usableSeries.map((s, idx) => String(s.name ?? `Series ${idx + 1}`))
+  ].slice(0, 10);
+  const limitedSeries = usableSeries.slice(0, columns.length - 1);
+  const rows = catAxis.data.slice(0, 40).map((cat, rowIdx) => [
+    cat,
+    ...limitedSeries.map((s) => {
+      const val = s.data[rowIdx];
+      if (typeof val === "number" || typeof val === "string") return val;
+      if (val && typeof val === "object" && "value" in val) {
+        const inner = val.value;
+        if (typeof inner === "number" || typeof inner === "string") return inner;
+      }
+      return "\u2014";
+    })
+  ]);
+  if (rows.length === 0) return null;
+  return { columns, rows };
+}
+function extractNumbersFromText(text) {
+  const matches = text.match(/-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?/g) ?? [];
+  const nums = [];
+  for (const m of matches) {
+    const parsed = Number(m.replace(/,/g, ""));
+    if (Number.isFinite(parsed)) nums.push(parsed);
+  }
+  return nums;
+}
+function extractPlottedNumbersFromSpec(spec) {
+  const numbers = [];
+  const pushVal = (v) => {
+    if (typeof v === "number" && Number.isFinite(v)) {
+      numbers.push(v);
+    } else if (Array.isArray(v)) {
+      for (const item of v) pushVal(item);
+    } else if (v && typeof v === "object" && "value" in v) {
+      pushVal(v.value);
+    }
+  };
+  if (spec.kind === "echarts") {
+    const series = Array.isArray(spec.option.series) ? spec.option.series : spec.option.series && typeof spec.option.series === "object" ? [spec.option.series] : [];
+    for (const s of series) {
+      if (Array.isArray(s.data)) {
+        pushVal(s.data);
+      }
+    }
+    if (numbers.length === 0 && spec.tabularData) {
+      for (const row of spec.tabularData.rows) {
+        for (let c = 1; c < row.length; c += 1) {
+          if (typeof row[c] === "number") numbers.push(row[c]);
+        }
+      }
+    }
+  } else if (spec.kind === "reactflow") {
+    for (const node of spec.nodes) {
+      if (node.metric) {
+        numbers.push(...extractNumbersFromText(node.metric));
+      }
+    }
+  }
+  return numbers;
+}
+function matchesGroundedNumber(target, corpusNumbers) {
+  const absTarget = Math.abs(target);
+  const tol = absTarget >= 100 ? absTarget * 0.01 : 0.05;
+  return corpusNumbers.some((n) => Math.abs(n - target) <= tol);
+}
+function verifyVisualNumericProvenance(spec, context) {
+  const plottedNumbers = extractPlottedNumbersFromSpec(spec);
+  const totalNumericPoints = plottedNumbers.length;
+  if (spec.dataRef && spec.dataRef.trim()) {
+    const sourceLabel2 = spec.provenance?.sourceLabel || (spec.sourceIds.length > 0 ? `${spec.dataRef.trim()} (${spec.sourceIds.slice(0, 3).join(", ")})` : spec.dataRef.trim());
+    return {
+      status: "data_bound",
+      dataRef: spec.dataRef.trim(),
+      sourceLabel: sourceLabel2,
+      verifiedNumericMatches: totalNumericPoints,
+      totalNumericPoints
+    };
+  }
+  if (totalNumericPoints === 0) {
+    if (spec.sourceIds.length > 0 && (spec.kind === "reactflow" || spec.kind === "markmap")) {
+      const evById = new Map((context?.evidence ?? []).map((e) => [e.id, e]));
+      const firstEv = evById.get(spec.sourceIds[0]);
+      return {
+        status: "data_bound",
+        sourceLabel: firstEv ? `${firstEv.title.slice(0, 48)} [${firstEv.id}]` : spec.sourceIds.slice(0, 3).join(", "),
+        verifiedNumericMatches: 0,
+        totalNumericPoints: 0
+      };
+    }
+    return {
+      status: "illustrative_unverified",
+      verifiedNumericMatches: 0,
+      totalNumericPoints: 0
+    };
+  }
+  const evidenceList = context?.evidence ?? [];
+  const matrix = context?.matrix;
+  if (evidenceList.length === 0 && !matrix) {
+    return {
+      status: "illustrative_unverified",
+      verifiedNumericMatches: 0,
+      totalNumericPoints
+    };
+  }
+  const citedSet = new Set(spec.sourceIds);
+  const relevantEvidence = citedSet.size > 0 ? evidenceList.filter((ev) => citedSet.has(ev.id)) : evidenceList;
+  const corpusParts = [];
+  for (const ev of relevantEvidence) {
+    corpusParts.push(ev.title, ev.rawSnippet, ev.fullTextExcerpt ?? "", ...ev.extractedFacts ?? []);
+  }
+  if (matrix) {
+    for (const row of matrix.rows) {
+      if (citedSet.size === 0 || citedSet.has(row.evidenceId)) {
+        for (const cell of Object.values(row.cells)) {
+          corpusParts.push(cell.value, cell.quote ?? "");
+        }
+      }
+    }
+  }
+  const corpusNumbers = extractNumbersFromText(corpusParts.join(" "));
+  let verifiedNumericMatches = 0;
+  for (const num of plottedNumbers) {
+    if (matchesGroundedNumber(num, corpusNumbers)) {
+      verifiedNumericMatches += 1;
+    }
+  }
+  const requiredMatches = totalNumericPoints <= 2 ? 1 : Math.ceil(totalNumericPoints * 0.5);
+  const isBound = verifiedNumericMatches >= requiredMatches;
+  const firstSource = relevantEvidence[0];
+  const sourceLabel = isBound ? firstSource ? `${firstSource.title.slice(0, 44)} [${spec.sourceIds.slice(0, 3).join(", ")}]` : matrix ? "Extraction Matrix" : spec.sourceIds.slice(0, 3).join(", ") : void 0;
+  return {
+    status: isBound ? "data_bound" : "illustrative_unverified",
+    sourceLabel,
+    verifiedNumericMatches,
+    totalNumericPoints
+  };
+}
+function repairAndNormalizeVisualSpec(rawBody, validEvidenceIds, provenanceContext) {
+  const direct = parseVisualArtifactSpec(rawBody);
+  if (direct.spec) {
+    return enrichVisualSpec(direct.spec, validEvidenceIds, false, provenanceContext);
+  }
+  const stripped = cleanRawVisualJsonText(rawBody);
+  let parsedObj;
+  try {
+    parsedObj = JSON.parse(stripped);
+  } catch (err) {
+    return {
+      spec: null,
+      repaired: false,
+      error: `Invalid JSON: ${err instanceof Error ? err.message : "parse error"}`
+    };
+  }
+  if (!parsedObj || typeof parsedObj !== "object" || Array.isArray(parsedObj)) {
+    return { spec: null, repaired: false, error: "Visual spec must be a JSON object" };
+  }
+  let obj = { ...parsedObj };
+  if (!obj.kind) {
+    const alias = String(obj.engine ?? obj.type ?? "").toLowerCase().trim();
+    if (VISUAL_KINDS.includes(alias)) {
+      obj.kind = alias;
+    } else if (alias === "chart" || alias === "bar" || alias === "line" || alias === "sankey") {
+      obj.kind = "echarts";
+    } else if (alias === "flow" || alias === "flowchart" || alias === "diagram" || alias === "architecture") {
+      obj.kind = "reactflow";
+    } else if (alias === "mindmap" || alias === "taxonomy" || alias === "tree") {
+      obj.kind = "markmap";
+    }
+  }
+  if (!obj.sourceIds && obj.sources) {
+    obj.sourceIds = obj.sources;
+  }
+  obj = normalizeVisualSpecObject(obj);
+  if (obj.kind === "reactflow") {
+    if (Array.isArray(obj.nodes)) {
+      const seen = /* @__PURE__ */ new Set();
+      const cleanedNodes = [];
+      for (const n of obj.nodes) {
+        if (!n || typeof n !== "object") continue;
+        const node = { ...n };
+        const id = String(node.id ?? "").trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        if (!node.position || typeof node.position !== "object") {
+          node.position = { x: 0, y: 0 };
+        }
+        if (!node.sourceIds && node.sources) {
+          node.sourceIds = node.sources;
+        }
+        cleanedNodes.push(node);
+      }
+      obj.nodes = cleanedNodes;
+      if (Array.isArray(obj.edges)) {
+        obj.edges = obj.edges.map((e) => {
+          if (!e || typeof e !== "object") return null;
+          const edge = { ...e };
+          if (!edge.source && edge.from) edge.source = edge.from;
+          if (!edge.target && edge.to) edge.target = edge.to;
+          const s = String(edge.source ?? "").trim();
+          const t = String(edge.target ?? "").trim();
+          if (!s || !t || s === t || !seen.has(s) || !seen.has(t)) return null;
+          return { ...edge, source: s, target: t };
+        }).filter(Boolean);
+      }
+    }
+  }
+  if (obj.kind === "echarts" && obj.option && typeof obj.option === "object") {
+    obj.option = stripUnsafeFunctionsFromObject(obj.option);
+  }
+  const verified = parseVisualArtifactSpec(obj);
+  if (!verified.spec) {
+    return { spec: null, repaired: false, error: verified.error };
+  }
+  return enrichVisualSpec(verified.spec, validEvidenceIds, true, provenanceContext);
+}
+function stripUnsafeFunctionsFromObject(val) {
+  if (Array.isArray(val)) return val.map(stripUnsafeFunctionsFromObject);
+  if (!val || typeof val !== "object") return val;
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    if (typeof v === "string" && /(^\s*function\s*\(|=>\s*\{|<\s*script|javascript:)/i.test(v)) {
+      continue;
+    }
+    out[k] = stripUnsafeFunctionsFromObject(v);
+  }
+  return out;
+}
+function enrichVisualSpec(spec, validEvidenceIds, repaired, provenanceContext) {
+  let candidateSources = [...spec.sourceIds];
+  if (spec.kind === "reactflow") {
+    for (const n of spec.nodes) {
+      candidateSources.push(...n.sourceIds);
+    }
+  }
+  candidateSources = normalizeSourceIds(candidateSources);
+  const groundedTop = validEvidenceIds.size > 0 ? candidateSources.filter((id) => validEvidenceIds.has(id)) : candidateSources;
+  if (validEvidenceIds.size > 0 && groundedTop.length === 0) {
+    return {
+      spec: null,
+      repaired,
+      error: "Visual block has no grounded evidence IDs from the Evidence Ledger"
+    };
+  }
+  if (spec.kind === "reactflow") {
+    const nextSpec = {
+      ...spec,
+      sourceIds: groundedTop,
+      nodes: spec.nodes.map((n) => ({
+        ...n,
+        sourceIds: validEvidenceIds.size > 0 ? n.sourceIds.filter((id) => validEvidenceIds.has(id)) : n.sourceIds
+      }))
+    };
+    const provenance2 = verifyVisualNumericProvenance(nextSpec, provenanceContext);
+    return {
+      spec: { ...nextSpec, provenance: provenance2 },
+      repaired
+    };
+  }
+  if (spec.kind === "echarts") {
+    const autoTable = spec.tabularData ?? extractEChartsTabularData(spec.option) ?? void 0;
+    const baseEnriched = {
+      ...spec,
+      sourceIds: groundedTop,
+      ...autoTable ? { tabularData: autoTable } : {}
+    };
+    const provenance2 = verifyVisualNumericProvenance(baseEnriched, provenanceContext);
+    const enriched = {
+      ...baseEnriched,
+      provenance: provenance2
+    };
+    return { spec: enriched, repaired };
+  }
+  const baseSpec = {
+    ...spec,
+    sourceIds: groundedTop
+  };
+  const provenance = verifyVisualNumericProvenance(baseSpec, provenanceContext);
+  return {
+    spec: {
+      ...baseSpec,
+      provenance
+    },
+    repaired
+  };
+}
+function sanitizeVisualBlocksInMarkdown(markdown, validEvidenceIds, allowedImageUrls, provenanceContext) {
+  const normalizedMarkdown = normalizeLeakedVisualBlocks(markdown);
+  const blockRegex = /```(council-visual|council-chart|council-diagram|council-figure|mermaid)\s*\n([\s\S]*?)```/g;
+  let keptVisuals = 0;
+  let keptCharts = 0;
+  let keptDiagrams = 0;
+  let keptFigures = 0;
+  let droppedBlocks = 0;
+  const cleaned = normalizedMarkdown.replace(blockRegex, (_match, blockType, rawBody) => {
+    const trimmedBody = rawBody.trim();
+    if (blockType === "council-visual") {
+      const repairedResult = repairAndNormalizeVisualSpec(
+        trimmedBody,
+        validEvidenceIds,
+        provenanceContext
+      );
+      if (!repairedResult.spec) {
+        droppedBlocks += 1;
+        return "";
+      }
+      keptVisuals += 1;
+      return `\`\`\`council-visual
+${JSON.stringify(repairedResult.spec, null, 2)}
+\`\`\``;
+    }
+    if (blockType === "council-chart" || blockType === "council-diagram") {
+      const upgraded = upgradeLegacyVisualBlock(blockType, trimmedBody);
+      if (!upgraded) {
+        droppedBlocks += 1;
+        return "";
+      }
+      const enriched = enrichVisualSpec(upgraded, validEvidenceIds, true, provenanceContext);
+      if (!enriched.spec) {
+        droppedBlocks += 1;
+        return "";
+      }
+      if (blockType === "council-chart") keptCharts += 1;
+      else keptDiagrams += 1;
+      return `\`\`\`council-visual
+${JSON.stringify(enriched.spec, null, 2)}
+\`\`\``;
+    }
+    if (blockType === "mermaid") {
+      droppedBlocks += 1;
+      return "";
+    }
+    if (blockType === "council-figure") {
+      const parsed = parseCouncilFigureSpec(trimmedBody);
+      if (!parsed.spec) {
+        droppedBlocks += 1;
+        return "";
+      }
+      if (allowedImageUrls && allowedImageUrls.size > 0 && !allowedImageUrls.has(parsed.spec.imageUrl)) {
+        droppedBlocks += 1;
+        return "";
+      }
+      const validSourceId = parsed.spec.sourceId && validEvidenceIds.has(parsed.spec.sourceId) ? parsed.spec.sourceId : void 0;
+      keptFigures += 1;
+      return `\`\`\`council-figure
+${JSON.stringify({ ...parsed.spec, sourceId: validSourceId }, null, 2)}
+\`\`\``;
+    }
+    return _match;
+  });
+  return {
+    markdown: cleaned.replace(/\n{3,}/g, "\n\n").trim(),
+    keptVisuals,
+    keptCharts,
+    keptDiagrams,
+    keptFigures,
+    droppedBlocks
+  };
+}
+
+// server/engine/chatResearchPipeline.ts
 init_researchMesh();
 init_modelCapabilities();
-import crypto26 from "node:crypto";
 init_academicGraph();
 init_llmProviderClient();
 init_costLedger();
@@ -48693,7 +49962,7 @@ async function executeBoundedWaves(params) {
     }
     const remainingPending = pendingIndices.length - cursor;
     const estimatedRemainingWaves = remainingPending > 0 ? Math.ceil(remainingPending / effectiveConcurrency) : 0;
-    if (params.onWaveComplete) {
+    if (params.onWaveComplete && !abortedEarly) {
       await params.onWaveComplete({
         waveIndex,
         totalWaves: waveIndex + 1 + estimatedRemainingWaves,
@@ -48703,7 +49972,8 @@ async function executeBoundedWaves(params) {
         abortedCount,
         skippedCount,
         effectiveConcurrency,
-        rateLimitHits
+        rateLimitHits,
+        abortedEarly
       });
     }
     waveIndex += 1;
@@ -49826,7 +51096,7 @@ Return strict JSON: {"thinkingSummary":"2 sentences explaining what is covered v
   }
 }
 async function synthesizeScoutTrackBrief(params) {
-  if (params.evidence.length === 0) return null;
+  if (params.evidence.length === 0 || params.signal.aborted) return null;
   const startedAt = Date.now();
   const scoutCtrl = new AbortController();
   const onParentAbort = () => scoutCtrl.abort();
@@ -50350,6 +51620,10 @@ async function runScoutStage(ctx, planned) {
       Math.round(modeProfile.deepReadBudgetMs * 0.65),
       `Round 1/${modeProfile.scoutRounds}`
     );
+    if (signal.aborted || !ctx.isRunOwner()) {
+      handleStopped();
+      return null;
+    }
     metrics.scoutRoundsCompleted = 1;
     topicBranches.forEach((tb) => {
       tb.roundsCompleted = 1;
@@ -50363,10 +51637,6 @@ async function runScoutStage(ctx, planned) {
         academicPapersIndexed: metrics.academicPapersIndexed
       }
     });
-    if (signal.aborted || !ctx.isRunOwner()) {
-      handleStopped();
-      return null;
-    }
     const scoutThinking = calibrateThinkingForMode(researchMode, thinkingLevel, "scout");
     for (let round = 2; round <= modeProfile.scoutRounds; round += 1) {
       if (signal.aborted || !ctx.isRunOwner()) {
@@ -50543,7 +51813,7 @@ Gaps to dig deeper: ${c.remainingGaps.join("; ") || "Verification & counter-evid
           );
         }
       }
-      if (round === modeProfile.scoutRounds && modeProfile.runCitationGraphExpansion && !signal.aborted) {
+      if (round === modeProfile.scoutRounds && modeProfile.runCitationGraphExpansion && !signal.aborted && ctx.isRunOwner()) {
         const maxHopsSetting = Number(
           (await Promise.resolve().then(() => (init_chatsDb(), chatsDb_exports))).getAppSetting("discovery.citationGraphDefaultMaxHops") ?? 1
         );
@@ -50572,6 +51842,10 @@ Gaps to dig deeper: ${c.remainingGaps.join("; ") || "Verification & counter-evid
             retractedFound: 0
           }))
         ]);
+        if (signal.aborted || !ctx.isRunOwner()) {
+          if (ctx.isRunOwner()) handleStopped();
+          return null;
+        }
         if (graphRes.expanded.length > 0) {
           providersUsedSet.add("openalex");
           const graphSearchResults = [];
@@ -50658,6 +51932,10 @@ Gaps to dig deeper: ${c.remainingGaps.join("; ") || "Verification & counter-evid
           );
         }
       }
+      if (signal.aborted || !ctx.isRunOwner()) {
+        handleStopped();
+        return null;
+      }
       metrics.scoutRoundsCompleted = round;
       topicBranches.forEach((tb) => {
         tb.roundsCompleted = round;
@@ -50708,8 +51986,9 @@ Gaps to dig deeper: ${c.remainingGaps.join("; ") || "Verification & counter-evid
           const scoutMember = scoutByBranchId.get(tb.id);
           const ids = branchCollectedIds.get(tb.id) ?? [];
           const scoutTid = scoutThreadIds?.get(tb.id);
-          if (!scoutMember || waveSignal.aborted || signal.aborted) {
-            if (waveSignal.aborted || signal.aborted) {
+          if (!scoutMember || waveSignal.aborted || signal.aborted || !ctx.isRunOwner()) {
+            if (scoutMember) scoutMember.state = "waiting";
+            if (waveSignal.aborted || signal.aborted || !ctx.isRunOwner()) {
               finalizedScoutBranches.add(tb.id);
               completeSubagentSafe(scoutTid, { status: "cancelled", result: "Stopped by user" });
             }
@@ -50763,7 +52042,8 @@ Gaps to dig deeper: ${c.remainingGaps.join("; ") || "Verification & counter-evid
               scoutCtrl?.signal.removeEventListener("abort", onBriefScoutAbort);
             }
           }
-          if (scoutCtrl?.signal.aborted) {
+          if (scoutCtrl?.signal.aborted || briefSignal.aborted || waveSignal.aborted || signal.aborted || !ctx.isRunOwner()) {
+            scoutMember.state = "waiting";
             finalizedScoutBranches.add(tb.id);
             completeSubagentSafe(scoutTid, { status: "cancelled", result: "Stopped by user" });
             scoutCtrlByBranch.get(tb.id)?.dispose();
@@ -55592,7 +56872,7 @@ async function runCritiqueAndMatrixStage(ctx, planned, scouted) {
   } = planned;
   const { scoutBriefSections, safeIngestOutcomes } = scouted;
   let stormFollowUpQueries = [];
-  if (modeProfile.runGapFillPass && !signal.aborted && session.evidence.length >= 3) {
+  if (modeProfile.runGapFillPass && !signal.aborted && ctx.isRunOwner() && session.evidence.length >= 3) {
     if (coordinator) coordinator.state = "working";
     setStage(
       "researching",
@@ -55732,7 +57012,7 @@ async function runCritiqueAndMatrixStage(ctx, planned, scouted) {
       if (coordinator) coordinator.state = "waiting";
     }
   }
-  if (modeProfile.runGapFillPass) {
+  if (modeProfile.runGapFillPass && !signal.aborted && ctx.isRunOwner()) {
     if (coordinator) coordinator.state = "working";
     setStage(
       "researching",
@@ -55846,7 +57126,7 @@ Return JSON.`,
               setStage("researching", `${reason} \u2014 completing verification wave...`);
             }
           });
-          if (!signal.aborted) {
+          if (!signal.aborted && ctx.isRunOwner()) {
             safeIngestOutcomes(gapOutcomes);
             const gapAdded = session.evidence.slice(gapStartIdx);
             const gapPagesRead = [];
@@ -55860,42 +57140,44 @@ Return JSON.`,
               },
               6500
             );
-            metrics.totalDeepPagesRead += gapDeep.pagesRead;
-            metrics.totalImagesFound += gapDeep.imagesFound;
-            if (session.stormRoundtable && stormFollowUpQueries.length > 0) {
-              const ranLower = new Set(gapQueries.map((q) => q.toLowerCase()));
-              for (const bs of session.stormRoundtable.blindSpots) {
-                if (bs.suggestedQuery && ranLower.has(bs.suggestedQuery.toLowerCase())) {
-                  bs.addressedInGapFill = true;
+            if (!signal.aborted && ctx.isRunOwner()) {
+              metrics.totalDeepPagesRead += gapDeep.pagesRead;
+              metrics.totalImagesFound += gapDeep.imagesFound;
+              if (session.stormRoundtable && stormFollowUpQueries.length > 0) {
+                const ranLower = new Set(gapQueries.map((q) => q.toLowerCase()));
+                for (const bs of session.stormRoundtable.blindSpots) {
+                  if (bs.suggestedQuery && ranLower.has(bs.suggestedQuery.toLowerCase())) {
+                    bs.addressedInGapFill = true;
+                  }
                 }
               }
+              if (coordinator && gapPagesRead.length > 0) {
+                appendConversation(coordinator, {
+                  role: "tool",
+                  kind: "page_read",
+                  title: `Deep-read ${gapPagesRead.length} gap-fill page${gapPagesRead.length === 1 ? "" : "s"}`,
+                  model: coordinator.model,
+                  toolName: "deep_read_pages",
+                  pagesRead: gapPagesRead.map((p) => ({
+                    title: p.title,
+                    url: p.url,
+                    domain: extractHostname(p.url),
+                    wordCount: p.pageWordCount,
+                    excerpt: (p.fullTextExcerpt || p.rawSnippet).slice(0, 320),
+                    hasImage: Boolean(p.imageUrl),
+                    evidenceId: p.id
+                  })),
+                  text: `Deep-read ${gapPagesRead.length} verification source${gapPagesRead.length === 1 ? "" : "s"} before synthesis.`
+                });
+              }
+              postBoardInternal(
+                session,
+                "coordinator",
+                `Completed mid-run verification wave (${gapQueries.length} gap-fill queries \u2192 +${gapAdded.length} verified sources; ${session.evidence.length} total).`,
+                "sources",
+                { skipWake: true }
+              );
             }
-            if (coordinator && gapPagesRead.length > 0) {
-              appendConversation(coordinator, {
-                role: "tool",
-                kind: "page_read",
-                title: `Deep-read ${gapPagesRead.length} gap-fill page${gapPagesRead.length === 1 ? "" : "s"}`,
-                model: coordinator.model,
-                toolName: "deep_read_pages",
-                pagesRead: gapPagesRead.map((p) => ({
-                  title: p.title,
-                  url: p.url,
-                  domain: extractHostname(p.url),
-                  wordCount: p.pageWordCount,
-                  excerpt: (p.fullTextExcerpt || p.rawSnippet).slice(0, 320),
-                  hasImage: Boolean(p.imageUrl),
-                  evidenceId: p.id
-                })),
-                text: `Deep-read ${gapPagesRead.length} verification source${gapPagesRead.length === 1 ? "" : "s"} before synthesis.`
-              });
-            }
-            postBoardInternal(
-              session,
-              "coordinator",
-              `Completed mid-run verification wave (${gapQueries.length} gap-fill queries \u2192 +${gapAdded.length} verified sources; ${session.evidence.length} total).`,
-              "sources",
-              { skipWake: true }
-            );
           }
         }
       }
@@ -55928,7 +57210,7 @@ Return JSON.`,
           catalog: getCachedModelCatalog().models,
           isExplicitOverride: Boolean(ctx.explicitPinnedModel)
         });
-        session.extractionMatrix = await extractEvidenceMatrixWithLLM({
+        const extractedMatrix = await extractEvidenceMatrixWithLLM({
           topic: polishedTitle,
           mainThesis: plan.mainThesis,
           evidence: session.evidence,
@@ -55936,6 +57218,11 @@ Return JSON.`,
           signal,
           callModel: (p) => callGeminiWithThinkingFallback(p)
         });
+        if (signal.aborted || !ctx.isRunOwner()) {
+          if (ctx.isRunOwner()) handleStopped();
+          return false;
+        }
+        session.extractionMatrix = extractedMatrix;
         if (coordinator) {
           appendConversation(coordinator, {
             role: "assistant",
@@ -55948,6 +57235,10 @@ Return JSON.`,
         saveCouncilSession(session);
       } catch (err) {
         if (err instanceof BudgetExceededError) throw err;
+        if (signal.aborted || !ctx.isRunOwner()) {
+          if (ctx.isRunOwner()) handleStopped();
+          return false;
+        }
         session.extractionMatrix = buildFallbackExtractionMatrix(session.evidence);
       }
     } else {
@@ -55967,1152 +57258,6 @@ Return JSON.`,
 // server/engine/pipeline/synthesisStage.ts
 init_protocol();
 init_workspaceStore();
-
-// src/features/visuals/schemas.ts
-init_protocol();
-import { z as z4 } from "zod";
-
-// src/council/visualPrimitives.ts
-var EDITORIAL_CHART_PALETTE = [
-  "#111317",
-  "#1D4ED8",
-  "#0F766E",
-  "#B45309",
-  "#6D28D9",
-  "#475569"
-];
-var PLACEHOLDER_PATTERN = /^(item|node|step|category|label|series|metric|example|sample|placeholder|option|group|stage|phase)\s*[a-z0-9#_-]*$|^tbd$|^n\/a$|^lorem(\s+ipsum)?$|^foo$|^bar$|^baz$/i;
-function isSlopPlaceholder(text) {
-  const clean = text.trim();
-  if (!clean) return true;
-  return PLACEHOLDER_PATTERN.test(clean);
-}
-function normalizeSourceIds(raw) {
-  if (!Array.isArray(raw)) return [];
-  const seen = /* @__PURE__ */ new Set();
-  const out = [];
-  for (const item of raw) {
-    const s = String(item ?? "").trim().replace(/^\[|\]$/g, "");
-    if (/^ev-\d+$/i.test(s)) {
-      const norm = s.toLowerCase();
-      if (!seen.has(norm)) {
-        seen.add(norm);
-        out.push(norm);
-      }
-    }
-  }
-  return out;
-}
-
-// src/features/visuals/schemas.ts
-function parseCouncilFigureSpec(rawJson) {
-  let parsed;
-  try {
-    parsed = JSON.parse(rawJson);
-  } catch (err) {
-    return {
-      spec: null,
-      error: `Invalid JSON: ${err instanceof Error ? err.message : "parse error"}`
-    };
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { spec: null, error: "Figure spec must be an object" };
-  }
-  const obj = parsed;
-  const imageUrl = String(obj.imageUrl ?? obj.url ?? "").trim();
-  const caption = String(obj.caption ?? "").trim();
-  if (!imageUrl || !isSafeExternalUrl(imageUrl)) {
-    return { spec: null, error: "Figure requires a valid https imageUrl" };
-  }
-  if (!caption || caption.length < 6 || isSlopPlaceholder(caption)) {
-    return { spec: null, error: "Figure requires a descriptive caption" };
-  }
-  const rawSource = String(obj.sourceId ?? "").trim().replace(/^\[|\]$/g, "");
-  const sourceId = /^ev-\d+$/i.test(rawSource) ? rawSource.toLowerCase() : void 0;
-  return {
-    spec: {
-      imageUrl,
-      caption,
-      alt: typeof obj.alt === "string" && obj.alt.trim() ? obj.alt.trim() : caption,
-      sourceId,
-      publisher: typeof obj.publisher === "string" && obj.publisher.trim() ? obj.publisher.trim() : void 0
-    }
-  };
-}
-var VISUAL_KINDS = ["reactflow", "markmap", "echarts"];
-var UNSAFE_JSON_STRING = /(<\s*script|<\s*iframe|javascript:|vbscript:|on\w+\s*=|^\s*function\s*\(|=>\s*\{|\beval\s*\(|\bnew\s+Function\b)/i;
-var FORBIDDEN_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
-function assertSafePureJson(value, depth = 0) {
-  if (depth > 14) return false;
-  if (value === null || value === void 0) return true;
-  if (typeof value === "number") return Number.isFinite(value);
-  if (typeof value === "boolean") return true;
-  if (typeof value === "string") return !UNSAFE_JSON_STRING.test(value);
-  if (Array.isArray(value)) {
-    return value.length <= 2e3 && value.every((item) => assertSafePureJson(item, depth + 1));
-  }
-  if (typeof value === "object") {
-    const entries = Object.entries(value);
-    if (entries.length > 200) return false;
-    return entries.every(([k, v]) => !FORBIDDEN_KEYS.has(k) && assertSafePureJson(v, depth + 1));
-  }
-  return false;
-}
-var SourceIdsSchema = z4.array(z4.string()).optional().default([]).transform((arr) => normalizeSourceIds(arr));
-var NonSlopTitleSchema = z4.string().trim().min(4, "Visual title must be specific (at least 4 characters)").max(140).refine((v) => !isSlopPlaceholder(v), "Visual title cannot be a generic placeholder");
-var VisualProvenanceSchema = z4.object({
-  status: z4.enum(["data_bound", "illustrative_unverified"]),
-  dataRef: z4.string().trim().max(120).optional(),
-  sourceLabel: z4.string().trim().max(140).optional(),
-  verifiedNumericMatches: z4.number().int().min(0).optional(),
-  totalNumericPoints: z4.number().int().min(0).optional()
-});
-var BaseVisualFields = {
-  id: z4.string().trim().min(1).max(64).optional(),
-  title: NonSlopTitleSchema,
-  subtitle: z4.string().trim().max(220).optional(),
-  note: z4.string().trim().max(320).optional(),
-  sourceIds: SourceIdsSchema,
-  height: z4.number().int().min(220).max(760).optional(),
-  dataRef: z4.string().trim().max(120).optional(),
-  provenance: VisualProvenanceSchema.optional()
-};
-var ReactFlowNodeToneSchema = z4.enum([
-  "primary",
-  "accent",
-  "neutral",
-  "constraint",
-  "outcome"
-]);
-var ReactFlowNodeSpecSchema = z4.object({
-  id: z4.string().trim().min(1).max(64),
-  label: z4.string().trim().min(1).max(72).refine((v) => !isSlopPlaceholder(v), "Node label cannot be a generic placeholder"),
-  sublabel: z4.string().trim().max(96).optional(),
-  metric: z4.string().trim().max(42).optional(),
-  detail: z4.string().trim().max(360).optional(),
-  lane: z4.string().trim().max(48).optional(),
-  tone: ReactFlowNodeToneSchema.optional().default("neutral"),
-  sourceIds: SourceIdsSchema,
-  position: z4.object({
-    x: z4.number().finite(),
-    y: z4.number().finite()
-  }).optional().default({ x: 0, y: 0 })
-});
-var ReactFlowEdgeSpecSchema = z4.object({
-  id: z4.string().trim().min(1).max(80).optional(),
-  source: z4.string().trim().min(1).max(64),
-  target: z4.string().trim().min(1).max(64),
-  label: z4.string().trim().max(44).optional(),
-  dashed: z4.boolean().optional().default(false),
-  animated: z4.boolean().optional().default(false)
-});
-var ReactFlowVisualSpecSchema = z4.object({
-  kind: z4.literal("reactflow"),
-  ...BaseVisualFields,
-  direction: z4.enum(["LR", "TB"]).optional().default("LR"),
-  nodes: z4.array(ReactFlowNodeSpecSchema).min(2).max(24),
-  edges: z4.array(ReactFlowEdgeSpecSchema).min(1).max(48)
-}).superRefine((val, ctx) => {
-  const ids = new Set(val.nodes.map((n) => n.id));
-  if (ids.size !== val.nodes.length) {
-    ctx.addIssue({
-      code: z4.ZodIssueCode.custom,
-      message: "React Flow node IDs must be unique",
-      path: ["nodes"]
-    });
-  }
-  const validEdges = val.edges.filter(
-    (e) => e.source !== e.target && ids.has(e.source) && ids.has(e.target)
-  );
-  if (validEdges.length === 0) {
-    ctx.addIssue({
-      code: z4.ZodIssueCode.custom,
-      message: "React Flow graph requires at least one edge linking declared nodes",
-      path: ["edges"]
-    });
-  }
-});
-var MarkmapVisualSpecSchema = z4.object({
-  kind: z4.literal("markmap"),
-  ...BaseVisualFields,
-  markdown: z4.string().trim().min(18, "Markmap requires structured Markdown hierarchy").max(12e3).refine(
-    (md) => !/(<\s*script|<\s*iframe|javascript:|onerror\s*=|onload\s*=)/i.test(md),
-    "Markmap Markdown cannot contain raw scripts or event handlers"
-  ).refine(
-    (md) => md.split("\n").filter((l) => /^\s*(#{1,6}\s+|[-*+]\s+)/.test(l)).length >= 3,
-    "Markmap requires at least 3 hierarchical headings or bullet branches"
-  ),
-  initialExpandLevel: z4.number().int().min(1).max(6).optional().default(3),
-  notes: z4.record(z4.string(), z4.string().max(320)).optional()
-});
-var EChartsVisualSpecSchema = z4.object({
-  kind: z4.literal("echarts"),
-  ...BaseVisualFields,
-  unit: z4.string().trim().max(24).optional(),
-  option: z4.record(z4.string(), z4.unknown()).refine((opt) => assertSafePureJson(opt), "ECharts option must be pure JSON without functions or scripts").refine(
-    (opt) => Array.isArray(opt.series) ? opt.series.length > 0 : Boolean(opt.series && typeof opt.series === "object"),
-    "ECharts option must include at least one series"
-  ),
-  tabularData: z4.object({
-    columns: z4.array(z4.string().trim().min(1)).min(2).max(10),
-    rows: z4.array(z4.array(z4.union([z4.string(), z4.number()]))).min(1).max(40)
-  }).optional()
-});
-var VisualArtifactSpecSchema = z4.discriminatedUnion("kind", [
-  ReactFlowVisualSpecSchema,
-  MarkmapVisualSpecSchema,
-  EChartsVisualSpecSchema
-]);
-function escapeUnescapedControlCharsInJsonStrings(raw) {
-  let out = "";
-  let inString = false;
-  let escaped = false;
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (inString) {
-      if (escaped) {
-        out += ch;
-        escaped = false;
-      } else if (ch === "\\") {
-        out += ch;
-        escaped = true;
-      } else if (ch === '"') {
-        out += ch;
-        inString = false;
-      } else if (ch === "\n") {
-        out += "\\n";
-      } else if (ch === "\r") {
-        if (raw[i + 1] !== "\n") {
-          out += "\\n";
-        }
-      } else if (ch === "	") {
-        out += "\\t";
-      } else {
-        out += ch;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-    }
-    out += ch;
-  }
-  return out;
-}
-function cleanRawVisualJsonText(rawText) {
-  let cleaned = rawText.replace(/^\uFEFF/, "").replace(/^```(?:json|council-visual|echarts|reactflow|markmap)?\s*\n?/i, "").replace(/\n?```\s*$/i, "").trim();
-  cleaned = cleaned.replace(/^council-visual\s*:?\s*/i, "").trim();
-  cleaned = cleaned.replace(/[\u201C\u201D]/g, '"').replace(/[\u2018\u2019]/g, "'");
-  cleaned = escapeUnescapedControlCharsInJsonStrings(cleaned);
-  cleaned = cleaned.replace(/,\s*([}\]])/g, "$1");
-  return cleaned.trim();
-}
-function normalizeEChartsDashValue(rawDash) {
-  if (rawDash === true) return "dashed";
-  if (rawDash === false) return "solid";
-  if (typeof rawDash !== "string") return null;
-  const normalized = rawDash.trim().toLowerCase();
-  if (normalized === "dash" || normalized === "dashed" || normalized === "longdash") {
-    return "dashed";
-  }
-  if (normalized === "dot" || normalized === "dotted") {
-    return "dotted";
-  }
-  if (normalized === "solid" || normalized === "none") {
-    return "solid";
-  }
-  return null;
-}
-function normalizeEChartsSeriesItem(item) {
-  if (!item || typeof item !== "object" || Array.isArray(item)) return item;
-  const seriesObj = { ...item };
-  if ("dash" in seriesObj) {
-    const lineType = normalizeEChartsDashValue(seriesObj.dash);
-    delete seriesObj.dash;
-    if (lineType) {
-      const existingLineStyle = seriesObj.lineStyle && typeof seriesObj.lineStyle === "object" && !Array.isArray(seriesObj.lineStyle) ? seriesObj.lineStyle : {};
-      seriesObj.lineStyle = {
-        ...existingLineStyle,
-        type: existingLineStyle.type ?? lineType
-      };
-    }
-  }
-  return seriesObj;
-}
-function normalizeEChartsOptionQuirks(option) {
-  const nextOption = { ...option };
-  if (Array.isArray(nextOption.series)) {
-    nextOption.series = nextOption.series.map(normalizeEChartsSeriesItem);
-  } else if (nextOption.series && typeof nextOption.series === "object") {
-    nextOption.series = normalizeEChartsSeriesItem(nextOption.series);
-  }
-  return nextOption;
-}
-var ECHARTS_TOP_LEVEL_OPTION_KEYS = [
-  "series",
-  "xAxis",
-  "yAxis",
-  "legend",
-  "tooltip",
-  "grid",
-  "radar",
-  "dataset",
-  "color",
-  "visualMap",
-  "polar",
-  "angleAxis",
-  "radiusAxis"
-];
-function normalizeVisualSpecObject(rawObj) {
-  if (!rawObj || typeof rawObj !== "object" || Array.isArray(rawObj)) return rawObj;
-  const obj = { ...rawObj };
-  if (obj.kind === "echarts") {
-    if ((!obj.option || typeof obj.option !== "object" || Array.isArray(obj.option)) && obj.series) {
-      const liftedOption = {};
-      for (const key of ECHARTS_TOP_LEVEL_OPTION_KEYS) {
-        if (key in obj) {
-          liftedOption[key] = obj[key];
-          delete obj[key];
-        }
-      }
-      obj.option = liftedOption;
-    }
-    if (obj.option && typeof obj.option === "object" && !Array.isArray(obj.option)) {
-      obj.option = normalizeEChartsOptionQuirks(obj.option);
-    }
-  }
-  return obj;
-}
-function parseVisualArtifactSpec(input) {
-  let rawObj = input;
-  if (typeof input === "string") {
-    try {
-      rawObj = JSON.parse(input);
-    } catch {
-      const cleaned = cleanRawVisualJsonText(input);
-      try {
-        rawObj = JSON.parse(cleaned);
-      } catch (err) {
-        return {
-          spec: null,
-          error: `Invalid JSON: ${err instanceof Error ? err.message : "parse error"}`
-        };
-      }
-    }
-  }
-  const normalizedObj = normalizeVisualSpecObject(rawObj);
-  const parsed = VisualArtifactSpecSchema.safeParse(normalizedObj);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.map(
-      (issue) => `${issue.path.length ? `${issue.path.join(".")}: ` : ""}${issue.message}`
-    );
-    return {
-      spec: null,
-      error: issues[0] || "Visual specification failed schema validation",
-      issues
-    };
-  }
-  return { spec: parsed.data };
-}
-function adaptLegacyChartToECharts(legacy) {
-  const categories = legacy.data.map((row) => String(row[legacy.xKey] ?? ""));
-  const unitSuffix = legacy.unit ? ` ${legacy.unit}` : "";
-  const tabularColumns = [
-    legacy.xLabel || legacy.xKey.charAt(0).toUpperCase() + legacy.xKey.slice(1),
-    ...legacy.series.map((s) => `${s.label}${s.unit || legacy.unit ? ` (${s.unit || legacy.unit})` : ""}`)
-  ];
-  const tabularRows = legacy.data.map((row) => [
-    String(row[legacy.xKey] ?? ""),
-    ...legacy.series.map((s) => {
-      const val = row[s.key];
-      return typeof val === "number" ? val : String(val ?? "\u2014");
-    })
-  ]);
-  if (legacy.type === "donut") {
-    const primaryKey = legacy.series[0]?.key ?? "value";
-    return {
-      kind: "echarts",
-      title: legacy.title,
-      subtitle: legacy.subtitle,
-      note: legacy.note,
-      sourceIds: legacy.sourceIds,
-      unit: legacy.unit,
-      tabularData: { columns: tabularColumns, rows: tabularRows },
-      option: {
-        tooltip: { trigger: "item" },
-        legend: { bottom: 0 },
-        series: [
-          {
-            name: legacy.series[0]?.label ?? legacy.title,
-            type: "pie",
-            radius: ["46%", "72%"],
-            center: ["50%", "46%"],
-            avoidLabelOverlap: true,
-            itemStyle: { borderRadius: 4, borderColor: "#FFFFFF", borderWidth: 2 },
-            data: legacy.data.map((row, idx) => ({
-              name: String(row[legacy.xKey] ?? `Item ${idx + 1}`),
-              value: Number(row[primaryKey] ?? 0),
-              itemStyle: { color: EDITORIAL_CHART_PALETTE[idx % EDITORIAL_CHART_PALETTE.length] }
-            }))
-          }
-        ]
-      }
-    };
-  }
-  if (legacy.type === "radar") {
-    const maxVal = Math.max(
-      1,
-      ...legacy.data.flatMap((row) => legacy.series.map((s) => Number(row[s.key] ?? 0)))
-    );
-    return {
-      kind: "echarts",
-      title: legacy.title,
-      subtitle: legacy.subtitle,
-      note: legacy.note,
-      sourceIds: legacy.sourceIds,
-      unit: legacy.unit,
-      tabularData: { columns: tabularColumns, rows: tabularRows },
-      option: {
-        tooltip: { trigger: "item" },
-        legend: { top: 0 },
-        radar: {
-          indicator: categories.map((name) => ({ name, max: Math.ceil(maxVal * 1.15) })),
-          radius: "64%"
-        },
-        series: [
-          {
-            type: "radar",
-            data: legacy.series.map((s, idx) => ({
-              name: s.label,
-              value: legacy.data.map((row) => Number(row[s.key] ?? 0)),
-              lineStyle: { color: s.color || EDITORIAL_CHART_PALETTE[idx % EDITORIAL_CHART_PALETTE.length], width: 2 },
-              itemStyle: { color: s.color || EDITORIAL_CHART_PALETTE[idx % EDITORIAL_CHART_PALETTE.length] },
-              areaStyle: { opacity: 0.12 }
-            }))
-          }
-        ]
-      }
-    };
-  }
-  if (legacy.type === "scatter") {
-    const yKey = legacy.series[0]?.key ?? "y";
-    return {
-      kind: "echarts",
-      title: legacy.title,
-      subtitle: legacy.subtitle,
-      note: legacy.note,
-      sourceIds: legacy.sourceIds,
-      unit: legacy.unit,
-      tabularData: { columns: tabularColumns, rows: tabularRows },
-      option: {
-        tooltip: { trigger: "item" },
-        grid: { left: 48, right: 24, top: 32, bottom: 40, containLabel: true },
-        xAxis: { type: "value", name: legacy.xLabel || legacy.xKey },
-        yAxis: { type: "value", name: legacy.yLabel || legacy.series[0]?.label },
-        series: [
-          {
-            name: legacy.series[0]?.label ?? legacy.title,
-            type: "scatter",
-            symbolSize: 11,
-            data: legacy.data.map((row) => [Number(row[legacy.xKey] ?? 0), Number(row[yKey] ?? 0)]),
-            itemStyle: { color: EDITORIAL_CHART_PALETTE[1] }
-          }
-        ]
-      }
-    };
-  }
-  const isArea = legacy.type === "area";
-  const isLine = legacy.type === "line" || isArea;
-  const isStacked = legacy.type === "stacked_bar";
-  const series = legacy.series.map((s, idx) => {
-    const color = s.color || EDITORIAL_CHART_PALETTE[idx % EDITORIAL_CHART_PALETTE.length];
-    const resolvedType = legacy.type === "composed" ? s.renderAs === "line" || s.renderAs === "area" ? "line" : "bar" : isLine ? "line" : "bar";
-    const base = {
-      name: s.label,
-      type: resolvedType,
-      data: legacy.data.map((row) => {
-        const raw = row[s.key];
-        return typeof raw === "number" ? raw : null;
-      }),
-      itemStyle: {
-        color,
-        ...resolvedType === "bar" ? { borderRadius: isStacked ? [0, 0, 0, 0] : [4, 4, 0, 0] } : {}
-      }
-    };
-    if (resolvedType === "bar") {
-      base.barMaxWidth = 42;
-      if (isStacked) base.stack = "total";
-    } else {
-      base.smooth = 0.18;
-      base.symbol = "circle";
-      base.symbolSize = 7;
-      base.lineStyle = { width: 2.2, color };
-      if (isArea || s.renderAs === "area") {
-        base.areaStyle = { opacity: 0.12, color };
-      }
-    }
-    return base;
-  });
-  return {
-    kind: "echarts",
-    title: legacy.title,
-    subtitle: legacy.subtitle,
-    note: legacy.note,
-    sourceIds: legacy.sourceIds,
-    unit: legacy.unit,
-    tabularData: { columns: tabularColumns, rows: tabularRows },
-    option: {
-      tooltip: {
-        trigger: "axis",
-        axisPointer: { type: isLine ? "line" : "shadow" }
-      },
-      legend: legacy.series.length > 1 ? { top: 0, left: 0 } : void 0,
-      grid: {
-        left: 16,
-        right: 18,
-        top: legacy.series.length > 1 ? 38 : 18,
-        bottom: 18,
-        containLabel: true
-      },
-      xAxis: {
-        type: "category",
-        data: categories,
-        axisLabel: { hideOverlap: true }
-      },
-      yAxis: {
-        type: "value",
-        name: legacy.yLabel || (unitSuffix ? unitSuffix.trim() : void 0),
-        axisLabel: { hideOverlap: true }
-      },
-      series
-    }
-  };
-}
-function adaptLegacyDiagramToReactFlow(legacy) {
-  return {
-    kind: "reactflow",
-    title: legacy.title,
-    subtitle: legacy.subtitle,
-    note: legacy.note,
-    sourceIds: legacy.sourceIds,
-    direction: legacy.direction ?? "LR",
-    nodes: legacy.nodes.map((n) => ({
-      id: n.id,
-      label: n.label,
-      sublabel: n.sublabel,
-      metric: n.metric,
-      detail: n.detail,
-      lane: n.lane,
-      tone: n.tone ?? "neutral",
-      sourceIds: n.sourceIds ?? [],
-      position: { x: 0, y: 0 }
-    })),
-    edges: legacy.edges.map((e, idx) => ({
-      id: `edge-${idx}-${e.from}-${e.to}`,
-      source: e.from,
-      target: e.to,
-      label: e.label,
-      dashed: Boolean(e.dashed),
-      animated: false
-    }))
-  };
-}
-var LEGACY_CHART_TYPES = /* @__PURE__ */ new Set([
-  "bar",
-  "grouped_bar",
-  "stacked_bar",
-  "line",
-  "area",
-  "composed",
-  "scatter",
-  "radar",
-  "donut"
-]);
-var LEGACY_DIAGRAM_TONES = /* @__PURE__ */ new Set([
-  "primary",
-  "accent",
-  "neutral",
-  "constraint",
-  "outcome"
-]);
-function upgradeLegacyVisualBlock(blockType, rawJson) {
-  let parsed;
-  try {
-    parsed = JSON.parse(rawJson);
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  const obj = parsed;
-  if (blockType === "council-chart") {
-    const title2 = String(obj.title ?? "").trim();
-    if (!title2 || title2.length < 4 || isSlopPlaceholder(title2)) return null;
-    const rawType = String(obj.type ?? "bar").trim().toLowerCase();
-    const type = LEGACY_CHART_TYPES.has(rawType) ? rawType : "bar";
-    const xKey = String(obj.xKey ?? "label").trim() || "label";
-    const series = (Array.isArray(obj.series) ? obj.series : []).slice(0, 6).map((s, idx) => {
-      if (!s || typeof s !== "object") return null;
-      const sObj3 = s;
-      const key = String(sObj3.key ?? "").trim();
-      const label = String(sObj3.label ?? key).trim();
-      if (!key || !label || isSlopPlaceholder(label)) return null;
-      const renderAs = sObj3.renderAs === "bar" || sObj3.renderAs === "line" || sObj3.renderAs === "area" ? sObj3.renderAs : void 0;
-      return {
-        key,
-        label,
-        unit: typeof sObj3.unit === "string" && sObj3.unit.trim() ? sObj3.unit.trim() : void 0,
-        renderAs,
-        color: EDITORIAL_CHART_PALETTE[idx % EDITORIAL_CHART_PALETTE.length]
-      };
-    }).filter((s) => Boolean(s));
-    if (series.length === 0) return null;
-    const data = [];
-    for (const row of (Array.isArray(obj.data) ? obj.data : []).slice(0, 24)) {
-      if (!row || typeof row !== "object" || Array.isArray(row)) continue;
-      const r = row;
-      const xValRaw = r[xKey] ?? r.label ?? r.name ?? r.x;
-      if (xValRaw === void 0 || xValRaw === null) continue;
-      const xValStr = String(xValRaw).trim();
-      if (!xValStr || isSlopPlaceholder(xValStr)) continue;
-      const cleanRow = {
-        [xKey]: type === "scatter" && Number.isFinite(Number(xValRaw)) ? Number(xValRaw) : xValStr
-      };
-      let hasNum = false;
-      for (const s of series) {
-        const num = typeof r[s.key] === "number" ? r[s.key] : Number(r[s.key]);
-        if (Number.isFinite(num)) {
-          cleanRow[s.key] = num;
-          hasNum = true;
-        }
-      }
-      if (hasNum) data.push(cleanRow);
-    }
-    if (data.length < 2) return null;
-    const adapted2 = adaptLegacyChartToECharts({
-      type,
-      title: title2,
-      subtitle: typeof obj.subtitle === "string" ? obj.subtitle.trim() || void 0 : void 0,
-      xKey,
-      xLabel: typeof obj.xLabel === "string" ? obj.xLabel.trim() || void 0 : void 0,
-      yLabel: typeof obj.yLabel === "string" ? obj.yLabel.trim() || void 0 : void 0,
-      unit: typeof obj.unit === "string" ? obj.unit.trim() || void 0 : void 0,
-      series,
-      data,
-      sourceIds: normalizeSourceIds(obj.sourceIds ?? obj.sources),
-      note: typeof obj.note === "string" ? obj.note.trim() || void 0 : void 0
-    });
-    return parseVisualArtifactSpec(adapted2).spec;
-  }
-  const title = String(obj.title ?? "").trim();
-  if (!title || title.length < 4 || isSlopPlaceholder(title)) return null;
-  const rawNodes = Array.isArray(obj.nodes) ? obj.nodes : [];
-  const seen = /* @__PURE__ */ new Set();
-  const nodes = [];
-  for (const rawNode of rawNodes.slice(0, 16)) {
-    if (!rawNode || typeof rawNode !== "object") continue;
-    const n = rawNode;
-    const id = String(n.id ?? "").trim();
-    const label = String(n.label ?? "").trim();
-    if (!id || !label || seen.has(id) || isSlopPlaceholder(label)) continue;
-    seen.add(id);
-    const rawTone = String(n.tone ?? "neutral").trim().toLowerCase();
-    nodes.push({
-      id,
-      label,
-      sublabel: typeof n.sublabel === "string" ? n.sublabel.trim() || void 0 : void 0,
-      metric: typeof n.metric === "string" ? n.metric.trim() || void 0 : void 0,
-      detail: typeof n.detail === "string" ? n.detail.trim() || void 0 : void 0,
-      lane: typeof n.lane === "string" ? n.lane.trim() || void 0 : void 0,
-      tone: LEGACY_DIAGRAM_TONES.has(rawTone) ? rawTone : "neutral",
-      sourceIds: normalizeSourceIds(n.sourceIds ?? n.sources)
-    });
-  }
-  if (nodes.length < 2) return null;
-  const rawEdges = Array.isArray(obj.edges) ? obj.edges : [];
-  const edges = [];
-  for (const rawEdge of rawEdges.slice(0, 32)) {
-    if (!rawEdge || typeof rawEdge !== "object") continue;
-    const e = rawEdge;
-    const from = String(e.from ?? e.source ?? "").trim();
-    const to = String(e.to ?? e.target ?? "").trim();
-    if (!from || !to || from === to || !seen.has(from) || !seen.has(to)) continue;
-    const rawLabel = typeof e.label === "string" ? e.label.trim() : "";
-    edges.push({
-      from,
-      to,
-      label: rawLabel && !isSlopPlaceholder(rawLabel) ? rawLabel : void 0,
-      dashed: Boolean(e.dashed)
-    });
-  }
-  if (edges.length < 1) return null;
-  const topSources = normalizeSourceIds(obj.sourceIds ?? obj.sources);
-  const nodeSources = nodes.flatMap((n) => n.sourceIds ?? []);
-  const adapted = adaptLegacyDiagramToReactFlow({
-    kind: "architecture",
-    title,
-    subtitle: typeof obj.subtitle === "string" ? obj.subtitle.trim() || void 0 : void 0,
-    direction: obj.direction === "TB" ? "TB" : "LR",
-    nodes,
-    edges,
-    sourceIds: Array.from(/* @__PURE__ */ new Set([...topSources, ...nodeSources])),
-    note: typeof obj.note === "string" ? obj.note.trim() || void 0 : void 0
-  });
-  return parseVisualArtifactSpec(adapted).spec;
-}
-
-// src/council/visualIntelligence.ts
-var QUANT_METRIC_REGEX = /\b\d+(?:[.,]\d+)?\s*(?:%|TWh|GWh|MWh|GW|MW|kW|kWh|years?|yrs?|months?|billion|million|trillion|B\b|M\b|ms\b|s\b|USD|\$|€|£|kg|tons?|mt|nm|TOPS|FLOPS|GB|TB|rpm)/gi;
-var YEAR_SERIES_REGEX = /\b20(?:1\d|2\d|3\d)\b/g;
-var PROCESS_CAUSAL_REGEX = /\b(pipeline|architecture|bottleneck|queue|licensing|workflow|transition|pathway|mechanism|supply chain|grid|protocol|lifecycle|deployment|interconnection|stage|phase|bridge|causal)\b/i;
-var TAXONOMY_REGEX = /\b(taxonomy|framework|comparison|across|landscape|categories|pillars|approaches|vendors|regions|strategies|mechanisms|regimes|ecosystem)\b/i;
-function scoreEvidenceQuantDensity(ev) {
-  const corpus = [ev.title, ev.rawSnippet, ev.fullTextExcerpt ?? "", ...ev.extractedFacts].join(" ");
-  const quantMatches = corpus.match(QUANT_METRIC_REGEX) ?? [];
-  const years = new Set(corpus.match(YEAR_SERIES_REGEX) ?? []);
-  return {
-    quantHits: quantMatches.length,
-    distinctYears: years.size,
-    hasProcessSignal: PROCESS_CAUSAL_REGEX.test(corpus)
-  };
-}
-function recommendVisualBlueprints(params) {
-  const { prompt, branches, evidence, mode } = params;
-  const maxBlueprints = mode === "fast" ? 2 : 3;
-  if (evidence.length === 0) return [];
-  const scored = evidence.map((ev) => ({
-    ev,
-    ...scoreEvidenceQuantDensity(ev)
-  }));
-  const quantRich = scored.filter((s) => s.quantHits >= 2).sort((a, b) => b.quantHits - a.quantHits);
-  const yearRich = scored.filter((s) => s.distinctYears >= 2 && s.quantHits >= 1).sort((a, b) => b.distinctYears + b.quantHits - (a.distinctYears + a.quantHits));
-  const processRich = scored.filter((s) => s.hasProcessSignal);
-  const blueprints = [];
-  if (quantRich.length >= 2) {
-    const isTimeSeries = yearRich.length >= 2;
-    const chosen = (isTimeSeries ? yearRich : quantRich).slice(0, 5);
-    blueprints.push({
-      engine: "echarts",
-      chartSubtype: isTimeSeries ? "multi-series grouped bar or line trajectory" : "horizontal comparative bar chart",
-      purpose: isTimeSeries ? "Plot verified multi-year trajectory or scenario comparison using exact figures from the ledger" : "Compare observed quantitative benchmarks across regions, vendors, or technologies",
-      suggestedTitle: isTimeSeries ? "Observed & Projected Quantitative Trajectory" : "Cross-Entity Quantitative Benchmark Comparison",
-      recommendedSourceIds: chosen.map((c) => c.ev.id),
-      rationale: `${quantRich.length} indexed sources contain verified quantitative figures (${isTimeSeries ? "multi-year series detected" : "cross-sectional metrics detected"}).`
-    });
-  }
-  if (blueprints.length < maxBlueprints && (processRich.length >= 2 || PROCESS_CAUSAL_REGEX.test(prompt))) {
-    const chosen = (processRich.length > 0 ? processRich : scored).slice(0, 5);
-    blueprints.push({
-      engine: "reactflow",
-      chartSubtype: "LR layered architecture / causal dependency graph (5\u20138 nodes)",
-      purpose: "Map the causal constraints, interim mitigations, decision gates, and target outcomes with per-node metrics and evidence IDs",
-      suggestedTitle: "System Architecture, Bottlenecks & Delivery Pathway",
-      recommendedSourceIds: chosen.map((c) => c.ev.id),
-      rationale: "Causal mechanisms, bottlenecks, or multi-stage pathways are central to the retrieved evidence."
-    });
-  }
-  if (blueprints.length < maxBlueprints) {
-    if (branches.length >= 2 || TAXONOMY_REGEX.test(prompt)) {
-      const topIds = evidence.slice(0, 6).map((e) => e.id);
-      blueprints.push({
-        engine: "markmap",
-        chartSubtype: "collapsible multi-branch concept taxonomy with inline metrics",
-        purpose: "Synthesize all research tracks into an expandable hierarchical taxonomy with concise quantitative leaf nodes",
-        suggestedTitle: "Structured Research Taxonomy & Decision Landscape",
-        recommendedSourceIds: topIds,
-        rationale: `${branches.length} distinct research tracks benefit from a collapsible structural overview.`
-      });
-    }
-  }
-  return blueprints.slice(0, maxBlueprints);
-}
-function formatVisualBlueprintsForPrompt(blueprints) {
-  if (blueprints.length === 0) return "";
-  const lines = blueprints.map(
-    (bp, idx) => `${idx + 1}. Engine \`"${bp.engine}"\` (${bp.chartSubtype ?? bp.engine}) \u2014 ${bp.purpose}. Ground primarily in [${bp.recommendedSourceIds.join(", ")}].`
-  );
-  return `RECOMMENDED DATA-DRIVEN VISUAL BLUEPRINTS (derived from your retrieved Evidence Ledger \u2014 follow these engine choices so every figure fits the exact data shape):
-${lines.join("\n")}`;
-}
-function extractEChartsTabularData(option) {
-  const getCategoryAxis = (axis) => {
-    const raw = Array.isArray(axis) ? axis[0] : axis;
-    if (!raw || typeof raw !== "object") return null;
-    const obj = raw;
-    if (!Array.isArray(obj.data) || obj.data.length === 0) return null;
-    return {
-      data: obj.data.map(
-        (v) => typeof v === "object" && v !== null && "value" in v ? String(v.value ?? "") : String(v)
-      ),
-      name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : void 0
-    };
-  };
-  const catAxis = getCategoryAxis(option.xAxis) ?? getCategoryAxis(option.yAxis);
-  const seriesList = Array.isArray(option.series) ? option.series : option.series && typeof option.series === "object" ? [option.series] : [];
-  if (!catAxis || seriesList.length === 0) return null;
-  const usableSeries = seriesList.filter((s) => Array.isArray(s.data));
-  if (usableSeries.length === 0) return null;
-  const columns = [
-    catAxis.name || "Category",
-    ...usableSeries.map((s, idx) => String(s.name ?? `Series ${idx + 1}`))
-  ].slice(0, 10);
-  const limitedSeries = usableSeries.slice(0, columns.length - 1);
-  const rows = catAxis.data.slice(0, 40).map((cat, rowIdx) => [
-    cat,
-    ...limitedSeries.map((s) => {
-      const val = s.data[rowIdx];
-      if (typeof val === "number" || typeof val === "string") return val;
-      if (val && typeof val === "object" && "value" in val) {
-        const inner = val.value;
-        if (typeof inner === "number" || typeof inner === "string") return inner;
-      }
-      return "\u2014";
-    })
-  ]);
-  if (rows.length === 0) return null;
-  return { columns, rows };
-}
-function extractNumbersFromText(text) {
-  const matches = text.match(/-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?/g) ?? [];
-  const nums = [];
-  for (const m of matches) {
-    const parsed = Number(m.replace(/,/g, ""));
-    if (Number.isFinite(parsed)) nums.push(parsed);
-  }
-  return nums;
-}
-function extractPlottedNumbersFromSpec(spec) {
-  const numbers = [];
-  const pushVal = (v) => {
-    if (typeof v === "number" && Number.isFinite(v)) {
-      numbers.push(v);
-    } else if (Array.isArray(v)) {
-      for (const item of v) pushVal(item);
-    } else if (v && typeof v === "object" && "value" in v) {
-      pushVal(v.value);
-    }
-  };
-  if (spec.kind === "echarts") {
-    const series = Array.isArray(spec.option.series) ? spec.option.series : spec.option.series && typeof spec.option.series === "object" ? [spec.option.series] : [];
-    for (const s of series) {
-      if (Array.isArray(s.data)) {
-        pushVal(s.data);
-      }
-    }
-    if (numbers.length === 0 && spec.tabularData) {
-      for (const row of spec.tabularData.rows) {
-        for (let c = 1; c < row.length; c += 1) {
-          if (typeof row[c] === "number") numbers.push(row[c]);
-        }
-      }
-    }
-  } else if (spec.kind === "reactflow") {
-    for (const node of spec.nodes) {
-      if (node.metric) {
-        numbers.push(...extractNumbersFromText(node.metric));
-      }
-    }
-  }
-  return numbers;
-}
-function matchesGroundedNumber(target, corpusNumbers) {
-  const absTarget = Math.abs(target);
-  const tol = absTarget >= 100 ? absTarget * 0.01 : 0.05;
-  return corpusNumbers.some((n) => Math.abs(n - target) <= tol);
-}
-function verifyVisualNumericProvenance(spec, context) {
-  const plottedNumbers = extractPlottedNumbersFromSpec(spec);
-  const totalNumericPoints = plottedNumbers.length;
-  if (spec.dataRef && spec.dataRef.trim()) {
-    const sourceLabel2 = spec.provenance?.sourceLabel || (spec.sourceIds.length > 0 ? `${spec.dataRef.trim()} (${spec.sourceIds.slice(0, 3).join(", ")})` : spec.dataRef.trim());
-    return {
-      status: "data_bound",
-      dataRef: spec.dataRef.trim(),
-      sourceLabel: sourceLabel2,
-      verifiedNumericMatches: totalNumericPoints,
-      totalNumericPoints
-    };
-  }
-  if (totalNumericPoints === 0) {
-    if (spec.sourceIds.length > 0 && (spec.kind === "reactflow" || spec.kind === "markmap")) {
-      const evById = new Map((context?.evidence ?? []).map((e) => [e.id, e]));
-      const firstEv = evById.get(spec.sourceIds[0]);
-      return {
-        status: "data_bound",
-        sourceLabel: firstEv ? `${firstEv.title.slice(0, 48)} [${firstEv.id}]` : spec.sourceIds.slice(0, 3).join(", "),
-        verifiedNumericMatches: 0,
-        totalNumericPoints: 0
-      };
-    }
-    return {
-      status: "illustrative_unverified",
-      verifiedNumericMatches: 0,
-      totalNumericPoints: 0
-    };
-  }
-  const evidenceList = context?.evidence ?? [];
-  const matrix = context?.matrix;
-  if (evidenceList.length === 0 && !matrix) {
-    return {
-      status: "illustrative_unverified",
-      verifiedNumericMatches: 0,
-      totalNumericPoints
-    };
-  }
-  const citedSet = new Set(spec.sourceIds);
-  const relevantEvidence = citedSet.size > 0 ? evidenceList.filter((ev) => citedSet.has(ev.id)) : evidenceList;
-  const corpusParts = [];
-  for (const ev of relevantEvidence) {
-    corpusParts.push(ev.title, ev.rawSnippet, ev.fullTextExcerpt ?? "", ...ev.extractedFacts ?? []);
-  }
-  if (matrix) {
-    for (const row of matrix.rows) {
-      if (citedSet.size === 0 || citedSet.has(row.evidenceId)) {
-        for (const cell of Object.values(row.cells)) {
-          corpusParts.push(cell.value, cell.quote ?? "");
-        }
-      }
-    }
-  }
-  const corpusNumbers = extractNumbersFromText(corpusParts.join(" "));
-  let verifiedNumericMatches = 0;
-  for (const num of plottedNumbers) {
-    if (matchesGroundedNumber(num, corpusNumbers)) {
-      verifiedNumericMatches += 1;
-    }
-  }
-  const requiredMatches = totalNumericPoints <= 2 ? 1 : Math.ceil(totalNumericPoints * 0.5);
-  const isBound = verifiedNumericMatches >= requiredMatches;
-  const firstSource = relevantEvidence[0];
-  const sourceLabel = isBound ? firstSource ? `${firstSource.title.slice(0, 44)} [${spec.sourceIds.slice(0, 3).join(", ")}]` : matrix ? "Extraction Matrix" : spec.sourceIds.slice(0, 3).join(", ") : void 0;
-  return {
-    status: isBound ? "data_bound" : "illustrative_unverified",
-    sourceLabel,
-    verifiedNumericMatches,
-    totalNumericPoints
-  };
-}
-function repairAndNormalizeVisualSpec(rawBody, validEvidenceIds, provenanceContext) {
-  const direct = parseVisualArtifactSpec(rawBody);
-  if (direct.spec) {
-    return enrichVisualSpec(direct.spec, validEvidenceIds, false, provenanceContext);
-  }
-  const stripped = cleanRawVisualJsonText(rawBody);
-  let parsedObj;
-  try {
-    parsedObj = JSON.parse(stripped);
-  } catch (err) {
-    return {
-      spec: null,
-      repaired: false,
-      error: `Invalid JSON: ${err instanceof Error ? err.message : "parse error"}`
-    };
-  }
-  if (!parsedObj || typeof parsedObj !== "object" || Array.isArray(parsedObj)) {
-    return { spec: null, repaired: false, error: "Visual spec must be a JSON object" };
-  }
-  let obj = { ...parsedObj };
-  if (!obj.kind) {
-    const alias = String(obj.engine ?? obj.type ?? "").toLowerCase().trim();
-    if (VISUAL_KINDS.includes(alias)) {
-      obj.kind = alias;
-    } else if (alias === "chart" || alias === "bar" || alias === "line" || alias === "sankey") {
-      obj.kind = "echarts";
-    } else if (alias === "flow" || alias === "flowchart" || alias === "diagram" || alias === "architecture") {
-      obj.kind = "reactflow";
-    } else if (alias === "mindmap" || alias === "taxonomy" || alias === "tree") {
-      obj.kind = "markmap";
-    }
-  }
-  if (!obj.sourceIds && obj.sources) {
-    obj.sourceIds = obj.sources;
-  }
-  obj = normalizeVisualSpecObject(obj);
-  if (obj.kind === "reactflow") {
-    if (Array.isArray(obj.nodes)) {
-      const seen = /* @__PURE__ */ new Set();
-      const cleanedNodes = [];
-      for (const n of obj.nodes) {
-        if (!n || typeof n !== "object") continue;
-        const node = { ...n };
-        const id = String(node.id ?? "").trim();
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-        if (!node.position || typeof node.position !== "object") {
-          node.position = { x: 0, y: 0 };
-        }
-        if (!node.sourceIds && node.sources) {
-          node.sourceIds = node.sources;
-        }
-        cleanedNodes.push(node);
-      }
-      obj.nodes = cleanedNodes;
-      if (Array.isArray(obj.edges)) {
-        obj.edges = obj.edges.map((e) => {
-          if (!e || typeof e !== "object") return null;
-          const edge = { ...e };
-          if (!edge.source && edge.from) edge.source = edge.from;
-          if (!edge.target && edge.to) edge.target = edge.to;
-          const s = String(edge.source ?? "").trim();
-          const t = String(edge.target ?? "").trim();
-          if (!s || !t || s === t || !seen.has(s) || !seen.has(t)) return null;
-          return { ...edge, source: s, target: t };
-        }).filter(Boolean);
-      }
-    }
-  }
-  if (obj.kind === "echarts" && obj.option && typeof obj.option === "object") {
-    obj.option = stripUnsafeFunctionsFromObject(obj.option);
-  }
-  const verified = parseVisualArtifactSpec(obj);
-  if (!verified.spec) {
-    return { spec: null, repaired: false, error: verified.error };
-  }
-  return enrichVisualSpec(verified.spec, validEvidenceIds, true, provenanceContext);
-}
-function stripUnsafeFunctionsFromObject(val) {
-  if (Array.isArray(val)) return val.map(stripUnsafeFunctionsFromObject);
-  if (!val || typeof val !== "object") return val;
-  const out = {};
-  for (const [k, v] of Object.entries(val)) {
-    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
-    if (typeof v === "string" && /(^\s*function\s*\(|=>\s*\{|<\s*script|javascript:)/i.test(v)) {
-      continue;
-    }
-    out[k] = stripUnsafeFunctionsFromObject(v);
-  }
-  return out;
-}
-function enrichVisualSpec(spec, validEvidenceIds, repaired, provenanceContext) {
-  let candidateSources = [...spec.sourceIds];
-  if (spec.kind === "reactflow") {
-    for (const n of spec.nodes) {
-      candidateSources.push(...n.sourceIds);
-    }
-  }
-  candidateSources = normalizeSourceIds(candidateSources);
-  const groundedTop = validEvidenceIds.size > 0 ? candidateSources.filter((id) => validEvidenceIds.has(id)) : candidateSources;
-  if (validEvidenceIds.size > 0 && groundedTop.length === 0) {
-    return {
-      spec: null,
-      repaired,
-      error: "Visual block has no grounded evidence IDs from the Evidence Ledger"
-    };
-  }
-  if (spec.kind === "reactflow") {
-    const nextSpec = {
-      ...spec,
-      sourceIds: groundedTop,
-      nodes: spec.nodes.map((n) => ({
-        ...n,
-        sourceIds: validEvidenceIds.size > 0 ? n.sourceIds.filter((id) => validEvidenceIds.has(id)) : n.sourceIds
-      }))
-    };
-    const provenance2 = verifyVisualNumericProvenance(nextSpec, provenanceContext);
-    return {
-      spec: { ...nextSpec, provenance: provenance2 },
-      repaired
-    };
-  }
-  if (spec.kind === "echarts") {
-    const autoTable = spec.tabularData ?? extractEChartsTabularData(spec.option) ?? void 0;
-    const baseEnriched = {
-      ...spec,
-      sourceIds: groundedTop,
-      ...autoTable ? { tabularData: autoTable } : {}
-    };
-    const provenance2 = verifyVisualNumericProvenance(baseEnriched, provenanceContext);
-    const enriched = {
-      ...baseEnriched,
-      provenance: provenance2
-    };
-    return { spec: enriched, repaired };
-  }
-  const baseSpec = {
-    ...spec,
-    sourceIds: groundedTop
-  };
-  const provenance = verifyVisualNumericProvenance(baseSpec, provenanceContext);
-  return {
-    spec: {
-      ...baseSpec,
-      provenance
-    },
-    repaired
-  };
-}
-function sanitizeVisualBlocksInMarkdown(markdown, validEvidenceIds, allowedImageUrls, provenanceContext) {
-  const normalizedMarkdown = normalizeLeakedVisualBlocks(markdown);
-  const blockRegex = /```(council-visual|council-chart|council-diagram|council-figure|mermaid)\s*\n([\s\S]*?)```/g;
-  let keptVisuals = 0;
-  let keptCharts = 0;
-  let keptDiagrams = 0;
-  let keptFigures = 0;
-  let droppedBlocks = 0;
-  const cleaned = normalizedMarkdown.replace(blockRegex, (_match, blockType, rawBody) => {
-    const trimmedBody = rawBody.trim();
-    if (blockType === "council-visual") {
-      const repairedResult = repairAndNormalizeVisualSpec(
-        trimmedBody,
-        validEvidenceIds,
-        provenanceContext
-      );
-      if (!repairedResult.spec) {
-        droppedBlocks += 1;
-        return "";
-      }
-      keptVisuals += 1;
-      return `\`\`\`council-visual
-${JSON.stringify(repairedResult.spec, null, 2)}
-\`\`\``;
-    }
-    if (blockType === "council-chart" || blockType === "council-diagram") {
-      const upgraded = upgradeLegacyVisualBlock(blockType, trimmedBody);
-      if (!upgraded) {
-        droppedBlocks += 1;
-        return "";
-      }
-      const enriched = enrichVisualSpec(upgraded, validEvidenceIds, true, provenanceContext);
-      if (!enriched.spec) {
-        droppedBlocks += 1;
-        return "";
-      }
-      if (blockType === "council-chart") keptCharts += 1;
-      else keptDiagrams += 1;
-      return `\`\`\`council-visual
-${JSON.stringify(enriched.spec, null, 2)}
-\`\`\``;
-    }
-    if (blockType === "mermaid") {
-      droppedBlocks += 1;
-      return "";
-    }
-    if (blockType === "council-figure") {
-      const parsed = parseCouncilFigureSpec(trimmedBody);
-      if (!parsed.spec) {
-        droppedBlocks += 1;
-        return "";
-      }
-      if (allowedImageUrls && allowedImageUrls.size > 0 && !allowedImageUrls.has(parsed.spec.imageUrl)) {
-        droppedBlocks += 1;
-        return "";
-      }
-      const validSourceId = parsed.spec.sourceId && validEvidenceIds.has(parsed.spec.sourceId) ? parsed.spec.sourceId : void 0;
-      keptFigures += 1;
-      return `\`\`\`council-figure
-${JSON.stringify({ ...parsed.spec, sourceId: validSourceId }, null, 2)}
-\`\`\``;
-    }
-    return _match;
-  });
-  return {
-    markdown: cleaned.replace(/\n{3,}/g, "\n\n").trim(),
-    keptVisuals,
-    keptCharts,
-    keptDiagrams,
-    keptFigures,
-    droppedBlocks
-  };
-}
 
 // src/features/visuals/plannerPrompt.ts
 function buildVisualPlannerPrompt() {
@@ -58939,7 +59084,7 @@ ${rawScoutBriefsCombined.slice(0, MAX_SCOUT_BRIEFS_CHARS)}` : "";
     let chapterBudgetErr = null;
     const chapterWaveController = new AbortController();
     const onChapterOuterAbort = () => chapterWaveController.abort(signal.reason);
-    if (signal.aborted) {
+    if (signal.aborted || !ctx.isRunOwner()) {
       chapterWaveController.abort(signal.reason);
     } else {
       signal.addEventListener("abort", onChapterOuterAbort, { once: true });
@@ -58968,6 +59113,7 @@ ${rawScoutBriefsCombined.slice(0, MAX_SCOUT_BRIEFS_CHARS)}` : "";
         completedIds: completedChapterIds,
         previousResults: previousChapterResults,
         onWaveComplete: (waveCp) => {
+          if (signal.aborted || !ctx.isRunOwner()) return;
           for (const outcome of waveCp.waveOutcomes) {
             if (outcome.status === "completed" && outcome.value) {
               persistedChapterMap.set(outcome.id, outcome.value);
@@ -58985,7 +59131,7 @@ ${rawScoutBriefsCombined.slice(0, MAX_SCOUT_BRIEFS_CHARS)}` : "";
         execute: async ({ item: { branch, idx }, signal: waveSignal }) => {
           const tb = topicBranches[idx];
           const spec = chapterAuthorSpecList[idx];
-          if (!spec || signal.aborted || waveSignal.aborted) return null;
+          if (!spec || signal.aborted || waveSignal.aborted || !ctx.isRunOwner()) return null;
           const chAlloc = assignmentByAgent.get(spec.name);
           const chapterPiece = deps.addPieceToCouncil(session, {
             name: spec.name,
@@ -59208,7 +59354,9 @@ ${rawScoutBriefsCombined.slice(0, MAX_SCOUT_BRIEFS_CHARS)}` : "";
 Excerpt: ${ch.markdown.slice(0, 520).replace(/\n+/g, " ")}`
       );
     }
-    saveCouncilSession(session);
+    if (!signal.aborted && ctx.isRunOwner()) {
+      saveCouncilSession(session);
+    }
   }
   if (signal.aborted || !ctx.isRunOwner()) {
     handleStopped();
@@ -59296,8 +59444,8 @@ ${evidenceBlock}${reviewerFeedbackSection}`
       },
       { maxContinuations: depthProfile.maxContinuations }
     );
-    if (signal.aborted) {
-      handleStopped();
+    if (signal.aborted || !ctx.isRunOwner()) {
+      if (ctx.isRunOwner()) handleStopped();
       return null;
     }
     const cleanedFraming = sanitizeReportMarkdown(
@@ -59352,8 +59500,8 @@ ${evidenceBlock || "(No external evidence returned)"}${reviewerFeedbackSection}`
       },
       { maxContinuations: 3 }
     );
-    if (signal.aborted) {
-      handleStopped();
+    if (signal.aborted || !ctx.isRunOwner()) {
+      if (ctx.isRunOwner()) handleStopped();
       return null;
     }
     const newSectionMarkdown = sanitizeReportMarkdown(
@@ -59427,8 +59575,8 @@ ${visualSchemaGuide}`,
       },
       { maxContinuations: depthProfile.maxContinuations }
     );
-    if (signal.aborted) {
-      handleStopped();
+    if (signal.aborted || !ctx.isRunOwner()) {
+      if (ctx.isRunOwner()) handleStopped();
       return null;
     }
     rawReport = reportRes.text.replace(/^```(?:markdown|md)?\s*\n/i, "").replace(/\n```\s*$/i, "").trim();
@@ -60790,7 +60938,7 @@ async function runAuditAndFinalizeStage(ctx, planned, synthesized) {
     const flaggedChecks = auditedCitations.filter(
       (c) => c.verdict === "unsupported" || c.verdict === "contradicted"
     );
-    if (modeProfile.runAdversarialRemediation && flaggedChecks.length > 0 && flaggedChecks.length <= 5 && !signal.aborted) {
+    if (modeProfile.runAdversarialRemediation && flaggedChecks.length > 0 && flaggedChecks.length <= 5 && !signal.aborted && ctx.isRunOwner()) {
       leadAuthor.state = "working";
       const flaggedBrief = flaggedChecks.map((c) => {
         const ev = session.evidence.find((e) => e.id === c.evidenceId);
@@ -60822,180 +60970,186 @@ async function runAuditAndFinalizeStage(ctx, planned, synthesized) {
         const remProvider = getProviderFromModelId(remediationModel);
         const maxRemBodyTokens = Math.max(2048, remBudget.usableInputBudget - 1500);
         const bodyTokens = estimateTextTokens(rawBodyForRemediation, remProvider);
-        const bodyForRemediation = bodyTokens > maxRemBodyTokens ? rawBodyForRemediation.slice(0, Math.floor(maxRemBodyTokens * 3.4)) : rawBodyForRemediation;
-        const reviewerFeedbackBlock = loadReviewerFeedbackPromptBlock(session.id);
-        const remediationRes = await callWithBoundedContinuation(
-          {
-            model: leadAuthor.model || planRes.usedModel,
-            thinkingLevel: "LOW",
-            maxOutputTokens: remediationMaxTokens,
-            signal,
-            isSubAgent: true,
-            systemInstruction: "You are the Chief Research Analyst executing a surgical citation remediation pass. Revise ONLY the specific sentences containing the flagged claims so they strictly match the verbatim evidence snippets (narrow scope, qualify ranges, or drop unsupported assertions). CRITICAL: Preserve ALL headings, ALL chapters at full length (do NOT summarize or shorten), ALL Markdown tables, ALL ```council-visual JSON blocks, ALL ```council-figure blocks, and ALL other verified prose unchanged. Do NOT append a References section. Return the complete clean Markdown report without wrapping in a ```markdown fence.",
-            contents: `Flagged Claims to Remediate:
+        if (bodyTokens > maxRemBodyTokens) {
+          logMonitor(
+            `Skipping post-audit remediation rewrite: report body (${bodyTokens} tok) exceeds model input budget (${maxRemBodyTokens} tok); preserving full manuscript.`
+          );
+        } else {
+          const bodyForRemediation = rawBodyForRemediation;
+          const reviewerFeedbackBlock = loadReviewerFeedbackPromptBlock(session.id);
+          const remediationRes = await callWithBoundedContinuation(
+            {
+              model: leadAuthor.model || planRes.usedModel,
+              thinkingLevel: "LOW",
+              maxOutputTokens: remediationMaxTokens,
+              signal,
+              isSubAgent: true,
+              systemInstruction: "You are the Chief Research Analyst executing a surgical citation remediation pass. Revise ONLY the specific sentences containing the flagged claims so they strictly match the verbatim evidence snippets (narrow scope, qualify ranges, or drop unsupported assertions). CRITICAL: Preserve ALL headings, ALL chapters at full length (do NOT summarize or shorten), ALL Markdown tables, ALL ```council-visual JSON blocks, ALL ```council-figure blocks, and ALL other verified prose unchanged. Do NOT append a References section. Return the complete clean Markdown report without wrapping in a ```markdown fence.",
+              contents: `Flagged Claims to Remediate:
 ${flaggedBrief}${reviewerFeedbackBlock ? `
 
 ${reviewerFeedbackBlock}` : ""}
 
 Current Report Markdown:
 ${bodyForRemediation}`
-          },
-          { maxContinuations: researchMode === "deep" ? 5 : 3 }
-        );
-        const rawRemediated = sanitizeReportMarkdown(
-          remediationRes.text.replace(/^```(?:markdown|md)?\s*\n/i, "").replace(/\n```\s*$/i, "").trim()
-        );
-        if (!signal.aborted && ctx.isRunOwner() && rawRemediated.length >= Math.floor(bodyForRemediation.length * 0.85)) {
-          const reSanitized = sanitizeVisualBlocksInMarkdown(
-            rawRemediated,
-            validEvidenceIds,
-            allowedImageUrls
+            },
+            { maxContinuations: researchMode === "deep" ? 5 : 3 }
           );
-          const polishedBody = polishAndVerifyReportMarkdown(
-            reSanitized.markdown,
-            session.evidence.length,
-            validEvidenceIds
+          const rawRemediated = sanitizeReportMarkdown(
+            remediationRes.text.replace(/^```(?:markdown|md)?\s*\n/i, "").replace(/\n```\s*$/i, "").trim()
           );
-          const polishedRemediated = sanitizeReportMarkdown(
-            applyCitedOnlyReferenceLedger(polishedBody, session.evidence)
-          );
-          const remediatedWords = countMarkdownWords(polishedRemediated);
-          const remediatedTruncated = reportTruncated || Boolean(remediationRes.truncated);
-          reAuditSucceeded = false;
-          const remDiff = buildUnifiedDiff(
-            bodyForRemediation,
-            polishedRemediated,
-            "report.md"
-          );
-          emitSubagentWorkSafe(auditorTid, {
-            type: "file_edit",
-            title: `Remediated ${flaggedChecks.length} flagged claim${flaggedChecks.length === 1 ? "" : "s"}`,
-            targetPath: "report.md",
-            diff: remDiff.diff,
-            additions: remDiff.additions,
-            deletions: remDiff.deletions,
-            wordCount: remediatedWords,
-            changeKind: "update"
-          });
-          appendConversation(leadAuthor, {
-            role: "assistant",
-            kind: "handoff",
-            title: `Remediated ${flaggedChecks.length} flagged claim${flaggedChecks.length === 1 ? "" : "s"}`,
-            model: remediationRes.usedModel,
-            durationMs: remediationRes.durationMs,
-            handoffTarget: auditorPiece.name,
-            handoffArtifactTitle: `Remediated Manuscript (${remediatedWords.toLocaleString()} words)`,
-            handoffReportMarkdown: flaggedChecks.map((c) => `- Tightened **[${c.evidenceId}]**: ${c.claimText.slice(0, 140)}`).join("\n"),
-            text: `Applied surgical scope/citation remediation to ${flaggedChecks.length} claim(s) in ${(remediationRes.durationMs / 1e3).toFixed(1)}s and submitted to ${auditorPiece.name} for genuine re-verification.`
-          });
-          postBoardInternal(
-            session,
-            leadAuthor.name,
-            `@${auditorPiece.name} [done] Applied surgical remediation to ${flaggedChecks.length} flagged citation(s) (${remediatedWords} words). Ready for re-audit.`,
-            "drafting",
-            { skipWake: true }
-          );
-          const liveAuditRoute2 = resolveTaskModel({
-            task: "audit",
-            requestedModel: auditorPiece.model,
-            session,
-            catalog: getCachedModelCatalog().models,
-            isExplicitOverride: Boolean(ctx.explicitPinnedModel),
-            preferDistinctFromModel: leadAuthor.model
-          });
-          if (liveAuditRoute2.source === "override" || Boolean(session.routingPreset) && liveAuditRoute2.source === "preset") {
-            auditorPiece.model = liveAuditRoute2.model;
-            auditorPiece.modelRationale = liveAuditRoute2.reason;
-          }
-          auditorPiece.state = "working";
-          setStage(
-            "auditing",
-            `${auditorPiece.name} re-auditing remediated manuscript to verify corrected claims...`
-          );
-          try {
-            const reAuditOutcome = await runAdversarialCitationAudit({
-              session,
-              reportMarkdown: polishedRemediated,
-              auditorName: auditorPiece.name,
-              auditorModel: auditorPiece.model,
-              producingModel: remediationRes.usedModel || leadAuthor.model,
-              signal
-            });
-            if (signal.aborted || !ctx.isRunOwner()) {
-              if (signal.aborted) handleStopped();
-              return;
-            }
-            reportTruncated = remediatedTruncated;
-            session.report = {
-              ...session.report,
-              markdown: polishedRemediated,
-              updatedAt: nowIso(),
-              revision: session.report.revision + 1,
+          if (!signal.aborted && ctx.isRunOwner() && rawRemediated.length >= Math.floor(bodyForRemediation.length * 0.85)) {
+            const reSanitized = sanitizeVisualBlocksInMarkdown(
+              rawRemediated,
+              validEvidenceIds,
+              allowedImageUrls
+            );
+            const polishedBody = polishAndVerifyReportMarkdown(
+              reSanitized.markdown,
+              session.evidence.length,
+              validEvidenceIds
+            );
+            const polishedRemediated = sanitizeReportMarkdown(
+              applyCitedOnlyReferenceLedger(polishedBody, session.evidence)
+            );
+            const remediatedWords = countMarkdownWords(polishedRemediated);
+            const remediatedTruncated = reportTruncated || Boolean(remediationRes.truncated);
+            reAuditSucceeded = false;
+            const remDiff = buildUnifiedDiff(
+              bodyForRemediation,
+              polishedRemediated,
+              "report.md"
+            );
+            emitSubagentWorkSafe(auditorTid, {
+              type: "file_edit",
+              title: `Remediated ${flaggedChecks.length} flagged claim${flaggedChecks.length === 1 ? "" : "s"}`,
+              targetPath: "report.md",
+              diff: remDiff.diff,
+              additions: remDiff.additions,
+              deletions: remDiff.deletions,
               wordCount: remediatedWords,
-              ...reportTruncated ? { truncated: true, truncationWarning: buildTruncationWarning() } : { truncated: false, truncationWarning: void 0 }
-            };
-            try {
-              saveReportRevisionSnapshot({
-                councilId: session.id,
-                revision: session.report.revision,
-                markdown: polishedRemediated,
-                label: `Post-Remediation (rev ${session.report.revision})`,
-                author: leadAuthor.name,
-                summary: `Remediated ${flaggedChecks.length} flagged claim(s)`
-              });
-            } catch {
-            }
-            const reSections = splitMarkdownIntoSections(polishedRemediated, leadAuthor.name, {
-              producingModel: remediationRes.usedModel || leadAuthor.model || planRes.usedModel,
-              auditorModel: reAuditOutcome.usedModel || auditorPiece.model
+              changeKind: "update"
             });
-            if (reSections.length > 0) {
-              session.sections = reSections;
-            }
-            metrics.remediationApplied = true;
-            auditedCitations = reAuditOutcome.checks;
-            session.citations = auditedCitations;
-            session.report = {
-              ...session.report,
-              auditorModel: reAuditOutcome.usedModel || auditorPiece.model
-            };
-            reAuditSucceeded = true;
-            ctx.saveCheckpoint("remediation", {
-              markCompletedStage: "remediation",
-              data: { remediationApplied: true }
-            });
-            for (const sec of session.sections) {
-              sec.status = computeSectionStatusFromChecks(sec, auditedCitations);
-              sec.auditorModel = reAuditOutcome.usedModel || auditorPiece.model;
-            }
-            const reVerified = auditedCitations.filter((c) => c.verdict === "verified").length;
-            const reUnaudited = auditedCitations.filter((c) => c.verdict === "unaudited").length;
-            const reFlagged = auditedCitations.filter(
-              (c) => c.verdict === "unsupported" || c.verdict === "contradicted"
-            ).length;
-            appendConversation(auditorPiece, {
+            appendConversation(leadAuthor, {
               role: "assistant",
-              kind: "audit_check",
-              title: `Post-remediation re-audit: ${reVerified}/${auditedCitations.length} verified${reFlagged > 0 ? `, ${reFlagged} flagged` : ""}${reUnaudited > 0 ? `, ${reUnaudited} unaudited` : ""}`,
-              model: reAuditOutcome.usedModel,
-              durationMs: reAuditOutcome.durationMs,
-              auditItems: auditedCitations.map((c) => ({
-                claimText: c.claimText,
-                evidenceId: c.evidenceId,
-                verdict: c.verdict,
-                note: c.auditorNote
-              })),
-              text: `Completed post-remediation adversarial re-audit: ${reVerified} verified, ${reFlagged} flagged, ${reUnaudited} unaudited.`
+              kind: "handoff",
+              title: `Remediated ${flaggedChecks.length} flagged claim${flaggedChecks.length === 1 ? "" : "s"}`,
+              model: remediationRes.usedModel,
+              durationMs: remediationRes.durationMs,
+              handoffTarget: auditorPiece.name,
+              handoffArtifactTitle: `Remediated Manuscript (${remediatedWords.toLocaleString()} words)`,
+              handoffReportMarkdown: flaggedChecks.map((c) => `- Tightened **[${c.evidenceId}]**: ${c.claimText.slice(0, 140)}`).join("\n"),
+              text: `Applied surgical scope/citation remediation to ${flaggedChecks.length} claim(s) in ${(remediationRes.durationMs / 1e3).toFixed(1)}s and submitted to ${auditorPiece.name} for genuine re-verification.`
             });
             postBoardInternal(
               session,
-              auditorPiece.name,
-              `@coordinator [done] Completed post-remediation re-audit: ${reVerified}/${auditedCitations.length} verified${reFlagged > 0 ? `, ${reFlagged} still flagged` : ""}${reUnaudited > 0 ? `, ${reUnaudited} unaudited` : ""}.`,
-              "verification",
+              leadAuthor.name,
+              `@${auditorPiece.name} [done] Applied surgical remediation to ${flaggedChecks.length} flagged citation(s) (${remediatedWords} words). Ready for re-audit.`,
+              "drafting",
               { skipWake: true }
             );
-          } finally {
-            auditorPiece.state = "waiting";
+            const liveAuditRoute2 = resolveTaskModel({
+              task: "audit",
+              requestedModel: auditorPiece.model,
+              session,
+              catalog: getCachedModelCatalog().models,
+              isExplicitOverride: Boolean(ctx.explicitPinnedModel),
+              preferDistinctFromModel: leadAuthor.model
+            });
+            if (liveAuditRoute2.source === "override" || Boolean(session.routingPreset) && liveAuditRoute2.source === "preset") {
+              auditorPiece.model = liveAuditRoute2.model;
+              auditorPiece.modelRationale = liveAuditRoute2.reason;
+            }
+            auditorPiece.state = "working";
+            setStage(
+              "auditing",
+              `${auditorPiece.name} re-auditing remediated manuscript to verify corrected claims...`
+            );
+            try {
+              const reAuditOutcome = await runAdversarialCitationAudit({
+                session,
+                reportMarkdown: polishedRemediated,
+                auditorName: auditorPiece.name,
+                auditorModel: auditorPiece.model,
+                producingModel: remediationRes.usedModel || leadAuthor.model,
+                signal
+              });
+              if (signal.aborted || !ctx.isRunOwner()) {
+                if (signal.aborted) handleStopped();
+                return;
+              }
+              reportTruncated = remediatedTruncated;
+              session.report = {
+                ...session.report,
+                markdown: polishedRemediated,
+                updatedAt: nowIso(),
+                revision: session.report.revision + 1,
+                wordCount: remediatedWords,
+                ...reportTruncated ? { truncated: true, truncationWarning: buildTruncationWarning() } : { truncated: false, truncationWarning: void 0 }
+              };
+              try {
+                saveReportRevisionSnapshot({
+                  councilId: session.id,
+                  revision: session.report.revision,
+                  markdown: polishedRemediated,
+                  label: `Post-Remediation (rev ${session.report.revision})`,
+                  author: leadAuthor.name,
+                  summary: `Remediated ${flaggedChecks.length} flagged claim(s)`
+                });
+              } catch {
+              }
+              const reSections = splitMarkdownIntoSections(polishedRemediated, leadAuthor.name, {
+                producingModel: remediationRes.usedModel || leadAuthor.model || planRes.usedModel,
+                auditorModel: reAuditOutcome.usedModel || auditorPiece.model
+              });
+              if (reSections.length > 0) {
+                session.sections = reSections;
+              }
+              metrics.remediationApplied = true;
+              auditedCitations = reAuditOutcome.checks;
+              session.citations = auditedCitations;
+              session.report = {
+                ...session.report,
+                auditorModel: reAuditOutcome.usedModel || auditorPiece.model
+              };
+              reAuditSucceeded = true;
+              ctx.saveCheckpoint("remediation", {
+                markCompletedStage: "remediation",
+                data: { remediationApplied: true }
+              });
+              for (const sec of session.sections) {
+                sec.status = computeSectionStatusFromChecks(sec, auditedCitations);
+                sec.auditorModel = reAuditOutcome.usedModel || auditorPiece.model;
+              }
+              const reVerified = auditedCitations.filter((c) => c.verdict === "verified").length;
+              const reUnaudited = auditedCitations.filter((c) => c.verdict === "unaudited").length;
+              const reFlagged = auditedCitations.filter(
+                (c) => c.verdict === "unsupported" || c.verdict === "contradicted"
+              ).length;
+              appendConversation(auditorPiece, {
+                role: "assistant",
+                kind: "audit_check",
+                title: `Post-remediation re-audit: ${reVerified}/${auditedCitations.length} verified${reFlagged > 0 ? `, ${reFlagged} flagged` : ""}${reUnaudited > 0 ? `, ${reUnaudited} unaudited` : ""}`,
+                model: reAuditOutcome.usedModel,
+                durationMs: reAuditOutcome.durationMs,
+                auditItems: auditedCitations.map((c) => ({
+                  claimText: c.claimText,
+                  evidenceId: c.evidenceId,
+                  verdict: c.verdict,
+                  note: c.auditorNote
+                })),
+                text: `Completed post-remediation adversarial re-audit: ${reVerified} verified, ${reFlagged} flagged, ${reUnaudited} unaudited.`
+              });
+              postBoardInternal(
+                session,
+                auditorPiece.name,
+                `@coordinator [done] Completed post-remediation re-audit: ${reVerified}/${auditedCitations.length} verified${reFlagged > 0 ? `, ${reFlagged} still flagged` : ""}${reUnaudited > 0 ? `, ${reUnaudited} unaudited` : ""}.`,
+                "verification",
+                { skipWake: true }
+              );
+            } finally {
+              auditorPiece.state = "waiting";
+            }
           }
         }
       } catch (err) {
@@ -61474,6 +61628,11 @@ async function executeChatResearchPipeline(session, userPrompt, assistantMsgId, 
       const allowedImageUrls = new Set(
         session.evidence.map((e) => e.imageUrl).filter((u) => Boolean(u))
       );
+      const resumedSanitized = sanitizeVisualBlocksInMarkdown(
+        cleanedReport,
+        validEvidenceIds,
+        allowedImageUrls
+      );
       synthesized = {
         leadAuthor,
         auditorPiece,
@@ -61487,15 +61646,8 @@ async function executeChatResearchPipeline(session, userPrompt, assistantMsgId, 
           continuationsUsed: 0,
           truncated: Boolean(session.report.truncated)
         },
-        sanitized: {
-          markdown: cleanedReport,
-          keptVisuals: 0,
-          keptCharts: 0,
-          keptDiagrams: 0,
-          keptFigures: 0,
-          droppedBlocks: 0
-        },
-        totalInteractiveVisuals: 0,
+        sanitized: resumedSanitized,
+        totalInteractiveVisuals: resumedSanitized.keptVisuals + resumedSanitized.keptCharts + resumedSanitized.keptDiagrams,
         reportTruncated: Boolean(session.report.truncated),
         validEvidenceIds,
         allowedImageUrls,
@@ -61734,6 +61886,11 @@ function isTargetedResearchAppendPrompt(prompt) {
   )) {
     return "append_topic";
   }
+  if (/\b(?:update|refresh|enrich|augment|expand|supplement)\b/i.test(prompt) && /\b(?:new\s+sources?|fresh\s+sources?|primary\s+sources?|latest\s+(?:sources?|studies|papers|data|evidence))\b/i.test(
+    prompt
+  )) {
+    return "append_topic";
+  }
   return void 0;
 }
 function classifyChatIntent(params) {
@@ -61817,10 +61974,10 @@ function classifyChatIntent(params) {
         isMultiTopicPrompt
       };
     }
-    const explicitExternalRecheck = /\b(?:recheck|re-check|reverify|re-verify|fact[\s-]?check|double[\s-]?check|cross[\s-]?check|new\s+sources?|fresh\s+sources?|primary\s+sources?)\b/i.test(
+    const explicitExternalRecheck = /\b(?:recheck|re-check|reverify|re-verify|fact[\s-]?check|double[\s-]?check|cross[\s-]?check|audit|validate|new\s+sources?|fresh\s+sources?|primary\s+sources?)\b/i.test(
       prompt
     );
-    if (isPureVisualOrEditRequest(prompt) && !BY_THE_WAY_CONVERSATIONAL_RE.test(prompt) && (!targetedKind || targetedKind === "recheck_verify" && !explicitExternalRecheck)) {
+    if (isPureVisualOrEditRequest(prompt) && !BY_THE_WAY_CONVERSATIONAL_RE.test(prompt) && !explicitExternalRecheck && (!targetedKind || targetedKind === "recheck_verify")) {
       return {
         intent: "report_edit",
         confidence: "high",
@@ -62720,6 +62877,10 @@ ${reviewerFeedbackBlock}` : ""
       callModelForCompaction: deps.callModel,
       signal
     });
+    if (signal.aborted || !isRunOwner()) {
+      flusher.dispose();
+      return { intent: "report_edit", updatedReport: false, subAgentsUsed: 0, partsCompleted: 0 };
+    }
     const finalContents = targetSection && evidenceDigest ? `${assembled.contents}
 
 INDEXED EVIDENCE:
@@ -63098,7 +63259,10 @@ async function handleTargetedResearchAppend(params) {
     }
     const existingMarkdown = session.report.markdown;
     const parsed = parseMarkdownH2Sections(existingMarkdown);
-    const matchedIdx = findMatchingSectionIndex(parsed.sections, classification.targetSectionHint);
+    let matchedIdx = findMatchingSectionIndex(parsed.sections, classification.targetSectionHint);
+    if (matchedIdx < 0) {
+      matchedIdx = findSectionIndexFromPrompt(parsed.sections, prompt);
+    }
     const targetSection = matchedIdx >= 0 ? parsed.sections[matchedIdx] : void 0;
     const isRecheck = classification.targetedKind === "recheck_verify" && Boolean(targetSection);
     const newEvidenceText = newlyAddedEvidence.map((e) => `[${e.id}] ${e.title} (${e.url}) \u2014 ${e.rawSnippet.slice(0, 320)}`).join("\n");
@@ -63178,6 +63342,15 @@ ${reviewerFeedbackBlock}` : "You are the Council Lead Researcher drafting a focu
       callModelForCompaction: deps.callModel,
       signal
     });
+    if (signal.aborted || !isRunOwner()) {
+      flusher.dispose();
+      return {
+        intent: "targeted_research_append",
+        updatedReport: false,
+        subAgentsUsed: activeSquad.length,
+        partsCompleted: 0
+      };
+    }
     const synthResult = await callModel({
       model: effectiveModel,
       thinkingLevel,
@@ -63229,9 +63402,10 @@ ${reviewerFeedbackBlock}` : "You are the Council Lead Researcher drafting a focu
       };
     }
     const draftedSection = sanitizeReportMarkdown(synthResult.text.trim());
+    const resolvedSectionHint = targetSection?.headingText ?? classification.targetSectionHint;
     const surgical = applySurgicalSectionUpdate(
       existingMarkdown,
-      classification.targetSectionHint,
+      resolvedSectionHint,
       draftedSection,
       isRecheck ? "replace_section" : "append_block"
     );
@@ -63715,153 +63889,173 @@ async function addSessionMatrixCustomColumn(session, broadcastSession2, column, 
   broadcastSession2(session);
   return { matrix, session };
 }
+var activeStormSessions = /* @__PURE__ */ new Set();
 async function runSessionStormRoundtable(session, broadcastSession2, focusPrompt, customPersonas, signal, options) {
-  const liveCatalog = await refreshLiveModelCatalog();
-  const exhaustedIds = liveCatalog.models.filter((m) => isGeminiModelExhausted(m.id)).map((m) => m.id);
-  const alloc = allocateSubAgentModels({
-    catalog: liveCatalog.models,
-    ...buildSessionRoutingAllocationParams(liveCatalog, session),
-    preferredCoordinatorModel: session.defaultModel,
-    exhaustedModelIds: exhaustedIds,
-    modelPolicy: session.modelPolicy,
-    subAgents: [
-      { name: "knight-decomp", role: "scout", title: "Knight Atomic Claim Decomposer" },
-      { name: "critic-1", role: "author", title: "Rook Critic 1" },
-      { name: "critic-2", role: "author", title: "Rook Critic 2" },
-      { name: "critic-3", role: "author", title: "Rook Critic 3" },
-      { name: "bishop-chair", role: "auditor", title: "Bishop Panel Chair" }
-    ]
-  });
-  const personaModels = Array.from(
-    new Set(
-      [
-        ...alloc.availablePool.map((m) => m.id),
-        session.defaultModel || DEFAULT_MODEL
-      ].filter(Boolean)
-    )
-  );
-  const smallModel = liveCatalog.models.find((m) => m.id === FAST_MODEL && m.available)?.id || alloc.assignments["knight-decomp"]?.model || liveCatalog.models.find((m) => m.tier === "fast" && m.available)?.id || session.defaultModel || DEFAULT_MODEL;
-  const frontierModel = alloc.assignments["bishop-chair"]?.model || liveCatalog.models.find((m) => m.tier === "deep" && m.available)?.id || session.defaultModel || DEFAULT_MODEL;
-  const lastTopicPlan = [...session.chat].reverse().find((m) => m.topicPlan?.branches?.length)?.topicPlan;
-  const previousRoundtable = session.stormRoundtable;
-  const liveTransitions = [];
-  const liveNodeMap = /* @__PURE__ */ new Map();
-  const resumeCheckpoint = options?.resumeRunId && hasCouncilSessionInDb(session.id) ? getRunCheckpoint(options.resumeRunId) : null;
-  const resumeSnap = resumeCheckpoint && resumeCheckpoint.councilId === session.id && resumeCheckpoint.kind === "storm" && resumeCheckpoint.checkpoint?.stormSnapshot ? resumeCheckpoint.checkpoint.stormSnapshot : null;
-  const runId = options?.runId?.trim() || (resumeCheckpoint && resumeCheckpoint.councilId === session.id ? resumeCheckpoint.runId : "") || `storm-${crypto27.randomBytes(6).toString("hex")}`;
-  const stormStartedAt = resumeCheckpoint?.startedAt ?? nowIso();
-  const stormAttempts = resumeCheckpoint ? resumeCheckpoint.attempts + 1 : 1;
-  let latestStormSnapshot = resumeSnap;
-  const persistStormCheckpoint = (status, currentStage, extra) => {
-    if (!hasCouncilSessionInDb(session.id)) return;
-    try {
-      const completedStages = Array.from(
-        /* @__PURE__ */ new Set([
-          ...latestStormSnapshot?.completedNodeIds ?? [],
-          ...status === "completed" ? ["storm"] : []
-        ])
-      );
-      upsertRunCheckpoint({
-        runId,
-        councilId: session.id,
-        branchId: session.activeBranchId ?? "main",
-        kind: "storm",
-        status,
-        currentStage,
-        completedStages,
-        checkpoint: {
-          focusPrompt: focusPrompt ?? previousRoundtable?.focusPrompt ?? "",
-          userPrompt: focusPrompt || `STORM Peer Review: ${session.title}`,
-          model: frontierModel,
-          smallModel,
-          personaModels,
-          customPersonas: customPersonas ?? session.customStormPersonas ?? [],
-          ...latestStormSnapshot ? { stormSnapshot: latestStormSnapshot } : {}
-        },
-        model: frontierModel,
-        errorMessage: extra?.errorMessage ?? null,
-        attempts: stormAttempts,
-        startedAt: stormStartedAt,
-        heartbeatAt: nowIso(),
-        completedAt: extra?.completedAt ?? null
-      });
-    } catch (err) {
-      structuredLogger.warn(
-        "storm",
-        `Failed to persist STORM checkpoint: ${err instanceof Error ? err.message : String(err)}`,
-        { runId, councilId: session.id, stage: currentStage }
-      );
-    }
-  };
-  persistStormCheckpoint("running", "storm_init");
-  structuredLogger.info("storm", `Starting STORM roundtable (${personaModels.length} persona model(s))`, {
-    runId,
-    councilId: session.id,
-    stage: "storm",
-    meta: { resumed: Boolean(resumeSnap), resumedNodes: resumeSnap?.completedNodeIds.length ?? 0 }
-  });
-  const publishLiveStormProgress = () => {
-    if (signal?.aborted) return;
-    const latestState = liveTransitions[liveTransitions.length - 1]?.to ?? "INIT";
-    session.stormRoundtable = {
-      ...previousRoundtable ?? {
-        generatedAt: nowIso(),
-        personas: [],
-        consensusPoints: [],
-        unresolvedTensions: [],
-        blindSpots: [],
-        targetedFollowUpQueries: []
-      },
-      focusPrompt: focusPrompt ?? previousRoundtable?.focusPrompt,
-      runId,
-      stateMachineState: latestState,
-      transitions: [...liveTransitions],
-      dagNodes: Array.from(liveNodeMap.values())
-    };
-    session.updatedAt = nowIso();
-    broadcastSession2(session);
-  };
-  const reviewerFeedbackBlock = loadReviewerFeedbackPromptBlock(session.id);
-  const effectiveFocusPrompt = reviewerFeedbackBlock ? [focusPrompt?.trim(), reviewerFeedbackBlock].filter(Boolean).join("\n\n") : focusPrompt;
-  let roundtable;
+  if (activeStormSessions.has(session.id)) {
+    throw new Error("A STORM peer-review roundtable is already running for this session.");
+  }
+  activeStormSessions.add(session.id);
   try {
-    roundtable = await runWithTelemetryContext(
-      { session, runId, agentName: "storm-panel", stage: "storm" },
-      () => runStormPeerReviewWithLLM({
-        runId,
-        topic: session.title,
-        mainThesis: lastTopicPlan?.mainThesis || session.view?.goal?.line || session.researchBrief,
-        branches: lastTopicPlan?.branches ?? [],
-        reportExcerpt: session.report.markdown,
-        evidence: session.evidence,
-        focusPrompt: effectiveFocusPrompt,
-        personaModels,
-        synthesisModel: frontierModel,
-        smallModel,
-        frontierModel,
-        catalog: liveCatalog.models,
-        customPersonas: customPersonas && customPersonas.length > 0 ? customPersonas : session.customStormPersonas,
-        councilId: session.id,
-        parentThreadId: rootThreadIdForCouncil(session.id),
-        wavePhase: "STORM",
-        resumeFromCheckpoint: resumeSnap,
-        onCheckpoint: (snapshot) => {
-          latestStormSnapshot = snapshot;
-          persistStormCheckpoint("running", `storm_${snapshot.state.toLowerCase()}`);
-        },
-        signal,
-        callModel: (p) => callGeminiWithThinkingFallback({ ...p, stage: "storm", agentName: "storm-panel" }),
-        onStateTransition: (transition) => {
-          liveTransitions.push(transition);
-          publishLiveStormProgress();
-        },
-        onNodeTransition: (trace) => {
-          liveNodeMap.set(trace.id, trace);
-          publishLiveStormProgress();
-        }
-      })
+    const liveCatalog = await refreshLiveModelCatalog();
+    const exhaustedIds = liveCatalog.models.filter((m) => isGeminiModelExhausted(m.id)).map((m) => m.id);
+    const alloc = allocateSubAgentModels({
+      catalog: liveCatalog.models,
+      ...buildSessionRoutingAllocationParams(liveCatalog, session),
+      preferredCoordinatorModel: session.defaultModel,
+      exhaustedModelIds: exhaustedIds,
+      modelPolicy: session.modelPolicy,
+      subAgents: [
+        { name: "knight-decomp", role: "scout", title: "Knight Atomic Claim Decomposer" },
+        { name: "critic-1", role: "author", title: "Rook Critic 1" },
+        { name: "critic-2", role: "author", title: "Rook Critic 2" },
+        { name: "critic-3", role: "author", title: "Rook Critic 3" },
+        { name: "bishop-chair", role: "auditor", title: "Bishop Panel Chair" }
+      ]
+    });
+    const personaModels = Array.from(
+      new Set(
+        [
+          ...alloc.availablePool.map((m) => m.id),
+          session.defaultModel || DEFAULT_MODEL
+        ].filter(Boolean)
+      )
     );
-  } catch (err) {
+    const smallModel = liveCatalog.models.find((m) => m.id === FAST_MODEL && m.available)?.id || alloc.assignments["knight-decomp"]?.model || liveCatalog.models.find((m) => m.tier === "fast" && m.available)?.id || session.defaultModel || DEFAULT_MODEL;
+    const frontierModel = alloc.assignments["bishop-chair"]?.model || liveCatalog.models.find((m) => m.tier === "deep" && m.available)?.id || session.defaultModel || DEFAULT_MODEL;
+    const lastTopicPlan = [...session.chat].reverse().find((m) => m.topicPlan?.branches?.length)?.topicPlan;
+    const previousRoundtable = session.stormRoundtable;
+    const liveTransitions = [];
+    const liveNodeMap = /* @__PURE__ */ new Map();
+    const resumeCheckpoint = options?.resumeRunId && hasCouncilSessionInDb(session.id) ? getRunCheckpoint(options.resumeRunId) : null;
+    const resumeSnap = resumeCheckpoint && resumeCheckpoint.councilId === session.id && resumeCheckpoint.kind === "storm" && resumeCheckpoint.checkpoint?.stormSnapshot ? resumeCheckpoint.checkpoint.stormSnapshot : null;
+    const runId = options?.runId?.trim() || (resumeCheckpoint && resumeCheckpoint.councilId === session.id ? resumeCheckpoint.runId : "") || `storm-${crypto27.randomBytes(6).toString("hex")}`;
+    const stormStartedAt = resumeCheckpoint?.startedAt ?? nowIso();
+    const stormAttempts = resumeCheckpoint ? resumeCheckpoint.attempts + 1 : 1;
+    let latestStormSnapshot = resumeSnap;
+    const persistStormCheckpoint = (status, currentStage, extra) => {
+      if (!hasCouncilSessionInDb(session.id)) return;
+      try {
+        const completedStages = Array.from(
+          /* @__PURE__ */ new Set([
+            ...latestStormSnapshot?.completedNodeIds ?? [],
+            ...status === "completed" ? ["storm"] : []
+          ])
+        );
+        upsertRunCheckpoint({
+          runId,
+          councilId: session.id,
+          branchId: session.activeBranchId ?? "main",
+          kind: "storm",
+          status,
+          currentStage,
+          completedStages,
+          checkpoint: {
+            focusPrompt: focusPrompt ?? previousRoundtable?.focusPrompt ?? "",
+            userPrompt: focusPrompt || `STORM Peer Review: ${session.title}`,
+            model: frontierModel,
+            smallModel,
+            personaModels,
+            customPersonas: customPersonas ?? session.customStormPersonas ?? [],
+            ...latestStormSnapshot ? { stormSnapshot: latestStormSnapshot } : {}
+          },
+          model: frontierModel,
+          errorMessage: extra?.errorMessage ?? null,
+          attempts: stormAttempts,
+          startedAt: stormStartedAt,
+          heartbeatAt: nowIso(),
+          completedAt: extra?.completedAt ?? null
+        });
+      } catch (err) {
+        structuredLogger.warn(
+          "storm",
+          `Failed to persist STORM checkpoint: ${err instanceof Error ? err.message : String(err)}`,
+          { runId, councilId: session.id, stage: currentStage }
+        );
+      }
+    };
+    persistStormCheckpoint("running", "storm_init");
+    structuredLogger.info("storm", `Starting STORM roundtable (${personaModels.length} persona model(s))`, {
+      runId,
+      councilId: session.id,
+      stage: "storm",
+      meta: { resumed: Boolean(resumeSnap), resumedNodes: resumeSnap?.completedNodeIds.length ?? 0 }
+    });
+    const publishLiveStormProgress = () => {
+      if (signal?.aborted) return;
+      const latestState = liveTransitions[liveTransitions.length - 1]?.to ?? "INIT";
+      session.stormRoundtable = {
+        ...previousRoundtable ?? {
+          generatedAt: nowIso(),
+          personas: [],
+          consensusPoints: [],
+          unresolvedTensions: [],
+          blindSpots: [],
+          targetedFollowUpQueries: []
+        },
+        focusPrompt: focusPrompt ?? previousRoundtable?.focusPrompt,
+        runId,
+        stateMachineState: latestState,
+        transitions: [...liveTransitions],
+        dagNodes: Array.from(liveNodeMap.values())
+      };
+      session.updatedAt = nowIso();
+      broadcastSession2(session);
+    };
+    const reviewerFeedbackBlock = loadReviewerFeedbackPromptBlock(session.id);
+    const effectiveFocusPrompt = reviewerFeedbackBlock ? [focusPrompt?.trim(), reviewerFeedbackBlock].filter(Boolean).join("\n\n") : focusPrompt;
+    let roundtable;
+    try {
+      roundtable = await runWithTelemetryContext(
+        { session, runId, agentName: "storm-panel", stage: "storm" },
+        () => runStormPeerReviewWithLLM({
+          runId,
+          topic: session.title,
+          mainThesis: lastTopicPlan?.mainThesis || session.view?.goal?.line || session.researchBrief,
+          branches: lastTopicPlan?.branches ?? [],
+          reportExcerpt: session.report.markdown,
+          evidence: session.evidence,
+          focusPrompt: effectiveFocusPrompt,
+          personaModels,
+          synthesisModel: frontierModel,
+          smallModel,
+          frontierModel,
+          catalog: liveCatalog.models,
+          customPersonas: customPersonas && customPersonas.length > 0 ? customPersonas : session.customStormPersonas,
+          councilId: session.id,
+          parentThreadId: rootThreadIdForCouncil(session.id),
+          wavePhase: "STORM",
+          resumeFromCheckpoint: resumeSnap,
+          onCheckpoint: (snapshot) => {
+            latestStormSnapshot = snapshot;
+            persistStormCheckpoint("running", `storm_${snapshot.state.toLowerCase()}`);
+          },
+          signal,
+          callModel: (p) => callGeminiWithThinkingFallback({ ...p, stage: "storm", agentName: "storm-panel" }),
+          onStateTransition: (transition) => {
+            liveTransitions.push(transition);
+            publishLiveStormProgress();
+          },
+          onNodeTransition: (trace) => {
+            liveNodeMap.set(trace.id, trace);
+            publishLiveStormProgress();
+          }
+        })
+      );
+    } catch (err) {
+      if (signal?.aborted) {
+        persistStormCheckpoint("interrupted", "storm_aborted", {
+          errorMessage: "STORM roundtable aborted."
+        });
+        session.stormRoundtable = previousRoundtable;
+        broadcastSession2(session);
+      } else {
+        persistStormCheckpoint("failed", "storm_error", {
+          errorMessage: err instanceof Error ? err.message : String(err),
+          completedAt: nowIso()
+        });
+      }
+      throw err;
+    }
     if (signal?.aborted) {
       persistStormCheckpoint("interrupted", "storm_aborted", {
         errorMessage: "STORM roundtable aborted."
@@ -63869,44 +64063,33 @@ async function runSessionStormRoundtable(session, broadcastSession2, focusPrompt
       session.stormRoundtable = previousRoundtable;
       broadcastSession2(session);
     } else {
-      persistStormCheckpoint("failed", "storm_error", {
-        errorMessage: err instanceof Error ? err.message : String(err),
+      session.stormRoundtable = roundtable;
+      session.updatedAt = nowIso();
+      const rtMeta = roundtable;
+      const terminalStatus = rtMeta.status === "failed" ? "failed" : roundtable.stateMachineState === "ABORTED" ? "cancelled" : "completed";
+      persistStormCheckpoint(terminalStatus, terminalStatus === "completed" ? "done" : "storm_failed", {
+        errorMessage: rtMeta.error ?? null,
         completedAt: nowIso()
       });
+      structuredLogger.info(
+        "storm",
+        `STORM roundtable finished with status=${terminalStatus} (${roundtable.personas.length} personas, ${roundtable.blindSpots.length} blind spots)`,
+        { runId, councilId: session.id, stage: "storm" }
+      );
+      postBoardInternal(
+        session,
+        "coordinator",
+        `Completed on-demand STORM peer-review roundtable (${roundtable.personas.length} expert critics \u2192 ${roundtable.blindSpots.length} blind spots, ${roundtable.unresolvedTensions.length} tensions).`,
+        "verification",
+        { skipWake: true }
+      );
+      saveCouncilSession(session);
+      broadcastSession2(session);
     }
-    throw err;
+    return { roundtable, session, runId };
+  } finally {
+    activeStormSessions.delete(session.id);
   }
-  if (signal?.aborted) {
-    persistStormCheckpoint("interrupted", "storm_aborted", {
-      errorMessage: "STORM roundtable aborted."
-    });
-    session.stormRoundtable = previousRoundtable;
-    broadcastSession2(session);
-  } else {
-    session.stormRoundtable = roundtable;
-    session.updatedAt = nowIso();
-    const rtMeta = roundtable;
-    const terminalStatus = rtMeta.status === "failed" ? "failed" : roundtable.stateMachineState === "ABORTED" ? "cancelled" : "completed";
-    persistStormCheckpoint(terminalStatus, terminalStatus === "completed" ? "done" : "storm_failed", {
-      errorMessage: rtMeta.error ?? null,
-      completedAt: nowIso()
-    });
-    structuredLogger.info(
-      "storm",
-      `STORM roundtable finished with status=${terminalStatus} (${roundtable.personas.length} personas, ${roundtable.blindSpots.length} blind spots)`,
-      { runId, councilId: session.id, stage: "storm" }
-    );
-    postBoardInternal(
-      session,
-      "coordinator",
-      `Completed on-demand STORM peer-review roundtable (${roundtable.personas.length} expert critics \u2192 ${roundtable.blindSpots.length} blind spots, ${roundtable.unresolvedTensions.length} tensions).`,
-      "verification",
-      { skipWake: true }
-    );
-    saveCouncilSession(session);
-    broadcastSession2(session);
-  }
-  return { roundtable, session, runId };
 }
 async function callCouncilStructuredModel(session, params, agentName = "phase2-agent", stage = "phase2") {
   return runWithModelPolicy(
@@ -66448,19 +66631,43 @@ var queryAllSafe = (zdb, sql) => {
   }
 };
 async function importFromLocalZoteroSqlite(params) {
-  const sourcePath = path20.resolve(params.sqlitePath?.trim() || getDefaultZoteroSqlitePath());
+  const rawSourcePath = params.sqlitePath?.trim() || getDefaultZoteroSqlitePath();
+  const sourcePath = path20.resolve(rawSourcePath);
+  if (!/\.(?:sqlite|db)$/i.test(sourcePath)) {
+    throw new Error("Zotero SQLite path must point to a .sqlite or .db file.");
+  }
   if (!fs21.existsSync(sourcePath)) throw new Error(`Zotero SQLite database not found at "${sourcePath}".`);
-  const zoteroDataDir = path20.dirname(sourcePath);
+  const sourceLstat = fs21.lstatSync(sourcePath);
+  if (sourceLstat.isSymbolicLink() || !sourceLstat.isFile()) {
+    throw new Error("Zotero SQLite path must be a regular non-symlink file.");
+  }
+  const realSourcePath = fs21.realpathSync(sourcePath);
+  const allowedRoots = [
+    os2.homedir(),
+    path20.dirname(getDefaultZoteroSqlitePath())
+  ].filter((r) => Boolean(r)).map((r) => {
+    try {
+      return fs21.realpathSync(path20.resolve(r));
+    } catch {
+      return path20.resolve(r);
+    }
+  });
+  if (params.sqlitePath?.trim() && !allowedRoots.some((root) => realSourcePath === root || realSourcePath.startsWith(`${root}${path20.sep}`))) {
+    throw new Error("Zotero SQLite path must reside within the user home or default Zotero directory.");
+  }
+  const zoteroDataDir = path20.dirname(realSourcePath);
+  const storageDirPath = path20.join(zoteroDataDir, "storage");
+  const realStorageRoot = fs21.existsSync(storageDirPath) ? fs21.realpathSync(storageDirPath) : null;
   const tmpDir = fs21.mkdtempSync(path20.join(os2.tmpdir(), "council-zotero-sync-"));
   const tmpDbPath = path20.join(tmpDir, "zotero.sqlite");
   let zdb = null;
   const prepared = [];
   try {
-    fs21.copyFileSync(sourcePath, tmpDbPath);
+    fs21.copyFileSync(realSourcePath, tmpDbPath);
     for (const suffix of ["-wal", "-shm"]) {
-      if (fs21.existsSync(`${sourcePath}${suffix}`)) {
+      if (fs21.existsSync(`${realSourcePath}${suffix}`)) {
         try {
-          fs21.copyFileSync(`${sourcePath}${suffix}`, `${tmpDbPath}${suffix}`);
+          fs21.copyFileSync(`${realSourcePath}${suffix}`, `${tmpDbPath}${suffix}`);
         } catch {
         }
       }
@@ -66502,9 +66709,22 @@ async function importFromLocalZoteroSqlite(params) {
       zdb,
       "SELECT ia.parentItemID, ia.path, ia.contentType, i.key AS attKey FROM itemAttachments ia JOIN items i ON i.itemID = ia.itemID WHERE ia.parentItemID IS NOT NULL"
     )) {
-      if (!r.path || !(r.contentType ?? "").toLowerCase().includes("pdf") && !r.path.toLowerCase().endsWith(".pdf")) continue;
-      const candidate = r.path.startsWith("storage:") ? path20.join(zoteroDataDir, "storage", r.attKey, r.path.slice("storage:".length)) : path20.isAbsolute(r.path) ? r.path : null;
-      if (candidate && fs21.existsSync(candidate) && !itemPdfPaths.has(r.parentItemID)) itemPdfPaths.set(r.parentItemID, candidate);
+      if (!r.path || !r.path.startsWith("storage:") || !realStorageRoot) continue;
+      const relAttachment = r.path.slice("storage:".length);
+      if (!r.attKey || /[\/\\]|\.\.|\0/.test(r.attKey) || !relAttachment || /\0/.test(relAttachment) || !relAttachment.toLowerCase().endsWith(".pdf")) {
+        continue;
+      }
+      const candidate = path20.resolve(realStorageRoot, r.attKey, relAttachment);
+      if (!candidate.startsWith(`${realStorageRoot}${path20.sep}`)) continue;
+      try {
+        const st = fs21.lstatSync(candidate);
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        const realCandidate = fs21.realpathSync(candidate);
+        if (!realCandidate.startsWith(`${realStorageRoot}${path20.sep}`)) continue;
+        if (!itemPdfPaths.has(r.parentItemID)) itemPdfPaths.set(r.parentItemID, realCandidate);
+      } catch {
+        continue;
+      }
     }
     const maxItems = Math.max(1, Math.min(200, params.maxItems ?? 60));
     const itemRows = zdb.prepare(
@@ -66571,12 +66791,19 @@ async function importFromZoteroWebApi(params) {
       for (const c of await collRes.json()) {
         if (c.data?.name?.trim()) zoteroKeyToLibColl.set(c.key, findOrCreateLibraryCollectionByName(c.data.name.trim()).id);
       }
+    } else {
+      void collRes.body?.cancel().catch(() => {
+      });
     }
   } catch {
   }
   const limit = Math.max(1, Math.min(100, params.maxItems ?? 40));
   const itemsRes = await fetch(`${base}/items/top?limit=${limit}&format=json`, { headers, signal: params.signal });
-  if (!itemsRes.ok) throw new Error(`Zotero Web API returned HTTP ${itemsRes.status}. Verify your userId and API key.`);
+  if (!itemsRes.ok) {
+    void itemsRes.body?.cancel().catch(() => {
+    });
+    throw new Error(`Zotero Web API returned HTTP ${itemsRes.status}. Verify your userId and API key.`);
+  }
   const items = (await itemsRes.json()).map((item) => item.data).filter((d) => Boolean(d && d.title && d.itemType !== "attachment" && d.itemType !== "note"));
   return runBatchImport(
     items,
@@ -66748,8 +66975,25 @@ function createLibraryRouter() {
         return;
       }
       const safeHeaderName = fileInfo.filename.replace(/["\\\r\n]/g, "_");
+      const normalizedMime = (fileInfo.mimeType || "application/octet-stream").split(";")[0].trim().toLowerCase();
+      const SAFE_INLINE_MIMES = /* @__PURE__ */ new Set([
+        "application/pdf",
+        "text/plain",
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "image/avif"
+      ]);
+      const allowInline = SAFE_INLINE_MIMES.has(normalizedMime) || normalizedMime.startsWith("audio/") || normalizedMime.startsWith("video/");
       res.setHeader("Content-Type", fileInfo.mimeType);
-      res.setHeader("Content-Disposition", `inline; filename="${safeHeaderName}"`);
+      res.setHeader(
+        "Content-Disposition",
+        `${allowInline ? "inline" : "attachment"}; filename="${safeHeaderName}"`
+      );
+      if (!allowInline) {
+        res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'none'; script-src 'none'");
+      }
       res.setHeader("Cache-Control", "private, max-age=3600");
       res.setHeader("X-Content-Type-Options", "nosniff");
       if (fileInfo.sizeBytes > 0) {
@@ -66778,6 +67022,7 @@ function createLibraryRouter() {
   router.post("/api/library/upload", (req, res) => {
     libraryUpload.array("files", 12)(req, res, async (uploadErr) => {
       if (uploadErr) {
+        await cleanupUploadedFiles(req.files);
         const status = uploadErr?.code === "LIMIT_FILE_SIZE" ? 413 : 400;
         res.status(status).json({
           error: uploadErr?.code === "LIMIT_FILE_SIZE" ? "File exceeds the 25 MB upload limit." : uploadErr instanceof Error ? uploadErr.message : "File upload rejected."
@@ -68443,10 +68688,10 @@ function getOrBuildDenseEmbeddings(corpus, embeddings) {
   corpus.denseByRef.set(embeddings, entry);
   return entry;
 }
-function sigmoid(z37) {
-  if (z37 >= 35) return 1 - 1e-15;
-  if (z37 <= -35) return 1e-15;
-  return 1 / (1 + Math.exp(-z37));
+function sigmoid(z38) {
+  if (z38 >= 35) return 1 - 1e-15;
+  if (z38 <= -35) return 1e-15;
+  return 1 / (1 + Math.exp(-z38));
 }
 function dotDenseRow(matrix, base, weights, offset, dim) {
   let sum = 0;
@@ -71828,11 +72073,11 @@ var LANCZOS_COEFFS = [
 var MAX_ITERATIONS = 200;
 var EPS = 3e-15;
 var FPMIN = 1e-300;
-function logGamma(z37) {
-  if (z37 < 0.5) {
-    return Math.log(Math.PI / Math.sin(Math.PI * z37)) - logGamma(1 - z37);
+function logGamma(z38) {
+  if (z38 < 0.5) {
+    return Math.log(Math.PI / Math.sin(Math.PI * z38)) - logGamma(1 - z38);
   }
-  const shifted = z37 - 1;
+  const shifted = z38 - 1;
   let x = LANCZOS_COEFFS[0];
   for (let i = 1; i < LANCZOS_COEFFS.length; i += 1) {
     x += LANCZOS_COEFFS[i] / (shifted + i);
@@ -72001,11 +72246,11 @@ function computeCorrelationPValue(r, df) {
   }
   return Math.min(1, Math.max(0, betai(df / 2, 0.5, 1 - absR * absR)));
 }
-function computeZTestPValue(z37) {
-  if (!Number.isFinite(z37)) {
+function computeZTestPValue(z38) {
+  if (!Number.isFinite(z38)) {
     return Number.NaN;
   }
-  return Math.min(1, Math.max(0, erfc(Math.abs(z37) / Math.SQRT2)));
+  return Math.min(1, Math.max(0, erfc(Math.abs(z38) / Math.SQRT2)));
 }
 function checkGrim(reportedMeanStr, sampleSize, items = 1, tolerance = 0) {
   const normalized = reportedMeanStr.replace(/\u2212/g, "-").trim();
@@ -91563,8 +91808,8 @@ var SessionWritingGoalBodySchema = z18.object({
 function formatZodError(err) {
   const first = err.issues[0];
   if (!first) return "Invalid request payload.";
-  const path39 = first.path.length > 0 ? `${first.path.join(".")}: ` : "";
-  return `${path39}${first.message}`;
+  const path41 = first.path.length > 0 ? `${first.path.join(".")}: ` : "";
+  return `${path41}${first.message}`;
 }
 function sendValidationError(res, err) {
   res.status(400).json({
@@ -98796,8 +99041,9 @@ function createDraftAuditRouter(options = {}) {
           error: err instanceof Error ? err.message : "Failed to start draft audit from uploaded file."
         });
       } finally {
-        if (uploadedFile) {
-          cleanupUploadedFiles([uploadedFile]);
+        const fileToClean = uploadedFile ?? req.file;
+        if (fileToClean) {
+          await cleanupUploadedFiles([fileToClean]);
         }
       }
       return;
@@ -99302,8 +99548,9 @@ function createDraftAuditRouter(options = {}) {
         error: err instanceof Error ? err.message : "Failed to process dropped PDF files."
       });
     } finally {
-      if (uploadedFiles.length > 0) {
-        cleanupUploadedFiles(uploadedFiles);
+      const filesToClean = uploadedFiles.length > 0 ? uploadedFiles : Array.isArray(req.files) ? req.files : [];
+      if (filesToClean.length > 0) {
+        await cleanupUploadedFiles(filesToClean);
       }
     }
   };
@@ -99547,8 +99794,8 @@ init_quoteGuardIndex();
 function firstValidationError(issues) {
   const first = issues[0];
   if (!first) return "Invalid request payload.";
-  const path39 = first.path.length > 0 ? `${first.path.map(String).join(".")}: ` : "";
-  return `${path39}${first.message}`;
+  const path41 = first.path.length > 0 ? `${first.path.map(String).join(".")}: ` : "";
+  return `${path41}${first.message}`;
 }
 function createNotesRouter() {
   const router = Router6();
@@ -103918,8 +104165,11 @@ function createRoundTripRouter() {
   router.post(
     "/import",
     (req, res, next) => {
-      docxUpload.single("file")(req, res, (err) => {
+      docxUpload.single("file")(req, res, async (err) => {
         if (err) {
+          if (req.file) {
+            await cleanupUploadedFiles([req.file]);
+          }
           const message = err instanceof Error ? err.message : "File upload failed.";
           res.status(400).json({ error: message });
           return;
@@ -105480,6 +105730,11 @@ function createWritingRecordRouter() {
           truncated ? totalWindows : void 0
         );
         res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader(
+          "Content-Security-Policy",
+          "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'"
+        );
         if (wantsDownload) {
           res.setHeader(
             "Content-Disposition",
@@ -106018,11 +106273,11 @@ function erfc2(x) {
   const res = poly * Math.exp(-absX * absX);
   return x >= 0 ? res : 2 - res;
 }
-function normalTwoTailedPValue(z37) {
-  if (!Number.isFinite(z37)) return 0;
-  return Math.max(0, Math.min(1, erfc2(Math.abs(z37) / Math.SQRT2)));
+function normalTwoTailedPValue(z38) {
+  if (!Number.isFinite(z38)) return 0;
+  return Math.max(0, Math.min(1, erfc2(Math.abs(z38) / Math.SQRT2)));
 }
-function logGamma2(z37) {
+function logGamma2(z38) {
   const coeffs = [
     0.9999999999998099,
     676.5203681218851,
@@ -106034,10 +106289,10 @@ function logGamma2(z37) {
     9984369578019572e-21,
     15056327351493116e-23
   ];
-  if (z37 < 0.5) {
-    return Math.log(Math.PI / Math.sin(Math.PI * z37)) - logGamma2(1 - z37);
+  if (z38 < 0.5) {
+    return Math.log(Math.PI / Math.sin(Math.PI * z38)) - logGamma2(1 - z38);
   }
-  const shifted = z37 - 1;
+  const shifted = z38 - 1;
   let x = coeffs[0];
   for (let i = 1; i < coeffs.length; i += 1) {
     x += coeffs[i] / (shifted + i);
@@ -107058,6 +107313,11 @@ function createMetaAnalysisRouter(deps) {
       if (parsed.data.format === "svg") {
         const svg = buildPublicationForestSvg(analysisName, parsed.data.model, computation);
         res.setHeader("Content-Type", "image/svg+xml; charset=utf-8");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader(
+          "Content-Security-Policy",
+          "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'"
+        );
         if (wantsDownload) {
           res.setHeader("Content-Disposition", `attachment; filename="forest-plot-${slug}.svg"`);
         }
@@ -107183,9 +107443,10 @@ function createProtocolRouter(options) {
         }
         res.setHeader("Content-Type", "application/yaml; charset=utf-8");
         res.setHeader("Cache-Control", "no-store");
+        const safeCouncilId = councilId.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "protocol";
         res.setHeader(
           "Content-Disposition",
-          `attachment; filename="${councilId}-v${latest.version}.council.yaml"`
+          `attachment; filename="${safeCouncilId}-v${latest.version}.council.yaml"`
         );
         res.send(serializeProtocolToYaml(latest));
         return;
@@ -107569,7 +107830,7 @@ function createCollabRouter(options) {
       res.status(statusCode).json({ error: msg });
     }
   });
-  router.patch("/api/councils/:id/comments/:commentId", (req, res) => {
+  router.patch("/api/councils/:id/comments/:commentId", async (req, res) => {
     const councilId = String(req.params.id ?? "").trim();
     const commentId = String(req.params.commentId ?? "").trim();
     const session = getSession(councilId);
@@ -107604,87 +107865,105 @@ function createCollabRouter(options) {
     else if (action === "dismiss") targetStatus = "dismissed";
     const shouldAccept = targetStatus === "accepted" && existing.status !== "accepted";
     try {
-      let updatedSession = null;
-      let snapshot = null;
-      let applied = false;
-      if (shouldAccept) {
-        if (existing.kind !== "suggestion") {
-          res.status(400).json({
-            error: 'Only suggestions can be accepted. Use status "resolved" for comments.'
-          });
-          return;
+      const outcome = await withSessionLock(councilId, () => {
+        const latestExisting = getReportCommentById(councilId, commentId);
+        if (!latestExisting) {
+          return { errorStatus: 404, errorBody: { error: "Comment not found." } };
         }
-        const anchorToUse = parsed.data.anchorText ?? existing.anchorText;
-        const replacementToUse = parsed.data.suggestedText !== void 0 ? parsed.data.suggestedText : existing.suggestedText;
-        if (replacementToUse === null || replacementToUse === void 0) {
-          res.status(400).json({
-            error: "Suggestion has no suggestedText to apply."
-          });
-          return;
-        }
-        const currentMarkdown = session.report?.markdown ?? "";
-        const replaced = applySuggestionReplacement(
-          currentMarkdown,
-          anchorToUse,
-          replacementToUse
-        );
-        if (!replaced.ok) {
-          res.status(409).json({
-            error: replaced.reason,
-            code: "ANCHOR_NOT_FOUND"
-          });
-          return;
-        }
-        const labelText = `Accepted suggestion (${existing.authorName}): ${existing.body.slice(0, 60)}`.slice(
-          0,
-          120
-        );
-        const memSession = getCouncilSession(councilId);
-        if (memSession) {
-          updatedSession = updateReportMarkdown(memSession, replaced.nextMarkdown);
-          saveCouncilSessionToDb(updatedSession);
-          snapshot = labelRevisionSnapshot(councilId, updatedSession.report.revision, labelText) ?? saveReportRevisionSnapshot({
-            councilId,
-            revision: updatedSession.report.revision,
-            markdown: replaced.nextMarkdown,
-            label: labelText,
-            author: parsed.data.authorName || existing.authorName,
-            summary: `Applied suggestion ${existing.id}`
-          });
-        } else {
-          const nextRevision = (session.report?.revision ?? 0) + 1;
-          const now = (/* @__PURE__ */ new Date()).toISOString();
-          updatedSession = {
-            ...session,
-            updatedAt: now,
-            report: {
-              ...session.report,
+        const shouldAcceptLocked = targetStatus === "accepted" && latestExisting.status !== "accepted";
+        let updatedSession2 = null;
+        let snapshot2 = null;
+        let applied2 = false;
+        if (shouldAcceptLocked) {
+          if (latestExisting.kind !== "suggestion") {
+            return {
+              errorStatus: 400,
+              errorBody: {
+                error: 'Only suggestions can be accepted. Use status "resolved" for comments.'
+              }
+            };
+          }
+          const anchorToUse = parsed.data.anchorText ?? latestExisting.anchorText;
+          const replacementToUse = parsed.data.suggestedText !== void 0 ? parsed.data.suggestedText : latestExisting.suggestedText;
+          if (replacementToUse === null || replacementToUse === void 0) {
+            return {
+              errorStatus: 400,
+              errorBody: { error: "Suggestion has no suggestedText to apply." }
+            };
+          }
+          const latestSession = getSession(councilId);
+          if (!latestSession) {
+            return { errorStatus: 404, errorBody: { error: "Council session not found." } };
+          }
+          const currentMarkdown = latestSession.report?.markdown ?? "";
+          const replaced = applySuggestionReplacement(
+            currentMarkdown,
+            anchorToUse,
+            replacementToUse
+          );
+          if (!replaced.ok) {
+            return {
+              errorStatus: 409,
+              errorBody: { error: replaced.reason, code: "ANCHOR_NOT_FOUND" }
+            };
+          }
+          const labelText = `Accepted suggestion (${latestExisting.authorName}): ${latestExisting.body.slice(0, 60)}`.slice(
+            0,
+            120
+          );
+          const memSession = getCouncilSession(councilId);
+          if (memSession) {
+            updatedSession2 = updateReportMarkdown(memSession, replaced.nextMarkdown);
+            saveCouncilSessionToDb(updatedSession2);
+            snapshot2 = labelRevisionSnapshot(councilId, updatedSession2.report.revision, labelText) ?? saveReportRevisionSnapshot({
+              councilId,
+              revision: updatedSession2.report.revision,
               markdown: replaced.nextMarkdown,
-              revision: nextRevision,
-              wordCount: countMarkdownWords(replaced.nextMarkdown),
+              label: labelText,
+              author: parsed.data.authorName || latestExisting.authorName,
+              summary: `Applied suggestion ${latestExisting.id}`
+            });
+          } else {
+            const nextRevision = (latestSession.report?.revision ?? 0) + 1;
+            const now = (/* @__PURE__ */ new Date()).toISOString();
+            updatedSession2 = {
+              ...latestSession,
               updatedAt: now,
-              editedByUser: true
-            }
-          };
-          saveCouncilSessionToDb(updatedSession);
-          snapshot = saveReportRevisionSnapshot({
-            councilId,
-            revision: nextRevision,
-            markdown: replaced.nextMarkdown,
-            label: labelText,
-            author: parsed.data.authorName || existing.authorName,
-            summary: `Applied suggestion ${existing.id}`
-          });
+              report: {
+                ...latestSession.report,
+                markdown: replaced.nextMarkdown,
+                revision: nextRevision,
+                wordCount: countMarkdownWords(replaced.nextMarkdown),
+                updatedAt: now,
+                editedByUser: true
+              }
+            };
+            saveCouncilSessionToDb(updatedSession2);
+            snapshot2 = saveReportRevisionSnapshot({
+              councilId,
+              revision: nextRevision,
+              markdown: replaced.nextMarkdown,
+              label: labelText,
+              author: parsed.data.authorName || latestExisting.authorName,
+              summary: `Applied suggestion ${latestExisting.id}`
+            });
+          }
+          applied2 = true;
         }
-        applied = true;
-      }
-      const comment = updateReportComment(councilId, commentId, {
-        body: parsed.data.body,
-        suggestedText: parsed.data.suggestedText,
-        anchorText: parsed.data.anchorText,
-        sectionId: parsed.data.sectionId,
-        status: targetStatus
+        const comment2 = updateReportComment(councilId, commentId, {
+          body: parsed.data.body,
+          suggestedText: parsed.data.suggestedText,
+          anchorText: parsed.data.anchorText,
+          sectionId: parsed.data.sectionId,
+          status: targetStatus
+        });
+        return { comment: comment2, updatedSession: updatedSession2, snapshot: snapshot2, applied: applied2 };
       });
+      if ("errorStatus" in outcome && outcome.errorStatus !== void 0) {
+        res.status(outcome.errorStatus).json(outcome.errorBody);
+        return;
+      }
+      const { comment, updatedSession, snapshot, applied } = outcome;
       const counts = computeCounts(councilId);
       res.json({
         comment,
@@ -120472,23 +120751,35 @@ function createOrchestrationRouter(orchestrator) {
 }
 
 // server/speech/types.ts
-var SPEECH_PROVIDER_IDS = ["openai", "xai", "openrouter", "elevenlabs"];
+var LOCAL_SPEECH_PROVIDER_IDS = ["local-tinyasr", "local-cohere-nano"];
+var CLOUD_SPEECH_PROVIDER_IDS = ["openai", "xai", "openrouter", "elevenlabs"];
+var SPEECH_PROVIDER_IDS = [
+  ...LOCAL_SPEECH_PROVIDER_IDS,
+  ...CLOUD_SPEECH_PROVIDER_IDS
+];
 var DEFAULT_SPEECH_MODELS = {
+  "local-tinyasr": "tinyasr-int4",
+  "local-cohere-nano": "cohere-transcribe-2.0-nano",
   openai: "gpt-transcribe",
   xai: "grok-voice-transcribe-2.0",
   openrouter: "google/gemini-2.5-flash",
   elevenlabs: "scribe_v3"
 };
+var OPENAI_SPEECH_MODELS = ["gpt-transcribe", "whisper-1"];
 var SPEECH_PROVIDER_LABELS = {
-  openai: "OpenAI (gpt-transcribe)",
+  "local-tinyasr": "TinyASR (Local \xB7 34 MB)",
+  "local-cohere-nano": "Cohere Transcribe 2.0 Nano (Local \xB7 450M)",
+  openai: "OpenAI (Whisper / gpt-transcribe)",
   xai: "xAI (grok-voice-transcribe-2.0)",
   openrouter: "OpenRouter (ZDR)",
   elevenlabs: "ElevenLabs (scribe_v3)"
 };
 var SPEECH_SAMPLE_RATE = 16e3;
 var MAX_SPEECH_AUDIO_BYTES = 25 * 1024 * 1024;
+var MAX_SPEECH_UPLOAD_BYTES = 50 * 1024 * 1024;
 var MAX_SPEECH_SESSION_MS = 10 * 60 * 1e3;
 var SPEECH_REQUEST_TIMEOUT_MS = 12e4;
+var CLOUD_FALLBACK_MODES = ["ask", "allow", "never"];
 var CloudSpeechError = class extends Error {
   constructor(input) {
     super(input.message);
@@ -120497,6 +120788,7 @@ var CloudSpeechError = class extends Error {
     this.code = input.code;
     this.retryable = input.retryable ?? (input.code === "rate_limit" || input.code === "unavailable");
     this.status = input.status;
+    this.fallbackSuggestion = input.fallbackSuggestion;
     if (input.cause !== void 0) {
       this.cause = input.cause;
     }
@@ -120504,6 +120796,12 @@ var CloudSpeechError = class extends Error {
 };
 function isSpeechProviderId(value) {
   return typeof value === "string" && SPEECH_PROVIDER_IDS.includes(value);
+}
+function isLocalSpeechProviderId(value) {
+  return typeof value === "string" && LOCAL_SPEECH_PROVIDER_IDS.includes(value);
+}
+function isCloudSpeechProviderId(value) {
+  return typeof value === "string" && CLOUD_SPEECH_PROVIDER_IDS.includes(value);
 }
 function normalizeCustomWordEntries(raw) {
   if (!Array.isArray(raw) || raw.length === 0) return [];
@@ -120924,6 +121222,168 @@ function toWavBytes(audio, encoding = "pcm_s16le", sampleRate = SPEECH_SAMPLE_RA
   return encodeSpeechWav({ s16le: audio }, sampleRate);
 }
 
+// server/speech/audioDecode.ts
+import { execFile as execFile2 } from "node:child_process";
+function pcm16BytesToFloat32(bytes) {
+  const usableBytes = bytes.byteLength - bytes.byteLength % 2;
+  const sampleCount = usableBytes / 2;
+  const out = new Float32Array(sampleCount);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, usableBytes);
+  for (let i = 0; i < sampleCount; i += 1) {
+    out[i] = view.getInt16(i * 2, true) / 32768;
+  }
+  return out;
+}
+function resampleMonoFloat32(samples, fromRate, toRate = SPEECH_SAMPLE_RATE) {
+  if (fromRate === toRate || samples.length === 0) return samples;
+  const ratio = fromRate / toRate;
+  const outLength = Math.max(1, Math.round(samples.length / ratio));
+  const out = new Float32Array(outLength);
+  for (let i = 0; i < outLength; i += 1) {
+    const srcIdx = i * ratio;
+    const i0 = Math.floor(srcIdx);
+    const i1 = Math.min(samples.length - 1, i0 + 1);
+    const frac = srcIdx - i0;
+    out[i] = samples[i0] * (1 - frac) + samples[i1] * frac;
+  }
+  return out;
+}
+function parseUncompressedWavToFloat32(bytes) {
+  if (bytes.byteLength < 44) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(0, false) !== 1380533830 || view.getUint32(8, false) !== 1463899717) {
+    return null;
+  }
+  let audioFormat = 0;
+  let numChannels = 1;
+  let sampleRate = SPEECH_SAMPLE_RATE;
+  let bitsPerSample = 16;
+  let dataOffset = -1;
+  let dataSize = 0;
+  let offset = 12;
+  while (offset + 8 <= bytes.byteLength) {
+    const chunkId = view.getUint32(offset, false);
+    const chunkSize = view.getUint32(offset + 4, true);
+    const bodyStart = offset + 8;
+    if (bodyStart + chunkSize > bytes.byteLength) {
+      if (chunkId === 1684108385) {
+        dataOffset = bodyStart;
+        dataSize = bytes.byteLength - bodyStart;
+        break;
+      }
+      return null;
+    }
+    if (chunkId === 1718449184 && chunkSize >= 16) {
+      audioFormat = view.getUint16(bodyStart, true);
+      numChannels = view.getUint16(bodyStart + 2, true);
+      sampleRate = view.getUint32(bodyStart + 4, true);
+      bitsPerSample = view.getUint16(bodyStart + 14, true);
+    } else if (chunkId === 1684108385) {
+      dataOffset = bodyStart;
+      dataSize = chunkSize;
+      break;
+    }
+    offset = bodyStart + chunkSize + chunkSize % 2;
+  }
+  if (dataOffset < 0 || dataSize <= 0 || numChannels < 1 || sampleRate <= 0) {
+    return null;
+  }
+  if (audioFormat === 1 && bitsPerSample === 16) {
+    const frameBytes = numChannels * 2;
+    const frameCount = Math.floor(dataSize / frameBytes);
+    const mono = new Float32Array(frameCount);
+    for (let f = 0; f < frameCount; f += 1) {
+      let sum = 0;
+      const base = dataOffset + f * frameBytes;
+      for (let ch = 0; ch < numChannels; ch += 1) {
+        sum += view.getInt16(base + ch * 2, true) / 32768;
+      }
+      mono[f] = sum / numChannels;
+    }
+    return resampleMonoFloat32(mono, sampleRate, SPEECH_SAMPLE_RATE);
+  }
+  if (audioFormat === 3 && bitsPerSample === 32) {
+    const frameBytes = numChannels * 4;
+    const frameCount = Math.floor(dataSize / frameBytes);
+    const mono = new Float32Array(frameCount);
+    for (let f = 0; f < frameCount; f += 1) {
+      let sum = 0;
+      const base = dataOffset + f * frameBytes;
+      for (let ch = 0; ch < numChannels; ch += 1) {
+        sum += view.getFloat32(base + ch * 4, true);
+      }
+      mono[f] = Math.max(-1, Math.min(1, sum / numChannels));
+    }
+    return resampleMonoFloat32(mono, sampleRate, SPEECH_SAMPLE_RATE);
+  }
+  return null;
+}
+function decodeAudioFileToPcm16WithFfmpeg(filePath, options) {
+  const maxBuffer = options?.maxOutputBytes ?? 64 * 1024 * 1024;
+  return new Promise((resolve, reject) => {
+    const child = execFile2(
+      "ffmpeg",
+      [
+        "-v",
+        "error",
+        "-nostdin",
+        "-i",
+        filePath,
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        String(SPEECH_SAMPLE_RATE),
+        "-f",
+        "s16le",
+        "-acodec",
+        "pcm_s16le",
+        "pipe:1"
+      ],
+      {
+        encoding: "buffer",
+        maxBuffer,
+        shell: false,
+        windowsHide: true,
+        signal: options?.signal
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          const detail = stderr ? stderr.toString("utf8").trim() : err.message;
+          reject(new Error(`Unable to decode audio file: ${detail || "ffmpeg failed"}`));
+          return;
+        }
+        const buf = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout);
+        const copy = new ArrayBuffer(buf.byteLength);
+        new Uint8Array(copy).set(buf);
+        resolve(new Uint8Array(copy));
+      }
+    );
+    child.stdin?.end();
+  });
+}
+function toFloat32Pcm16k(audio, encoding = "pcm_s16le", sampleRate = SPEECH_SAMPLE_RATE) {
+  if (encoding === "wav") {
+    const parsed = parseUncompressedWavToFloat32(audio);
+    if (!parsed) {
+      throw new Error("Unsupported or malformed WAV audio payload.");
+    }
+    return parsed;
+  }
+  if (encoding === "float32") {
+    if (audio.byteLength === 0 || audio.byteLength % 4 !== 0) {
+      throw new Error("Invalid float32 PCM payload.");
+    }
+    const copy = new ArrayBuffer(audio.byteLength);
+    new Uint8Array(copy).set(audio);
+    return resampleMonoFloat32(new Float32Array(copy), sampleRate, SPEECH_SAMPLE_RATE);
+  }
+  if (audio.byteLength === 0 || audio.byteLength % 2 !== 0) {
+    throw new Error("Invalid PCM16 payload.");
+  }
+  return resampleMonoFloat32(pcm16BytesToFloat32(audio), sampleRate, SPEECH_SAMPLE_RATE);
+}
+
 // server/speech/urlGuard.ts
 init_airGapGuard();
 init_ssrfGuard();
@@ -120990,6 +121450,1579 @@ async function assertSafeSpeechOutboundUrl(rawUrl, options) {
   }
   return parsed;
 }
+
+// server/speech/localModelCatalog.ts
+import path37 from "node:path";
+var TINYASR_REPO_ID = "TelegramMessenger/TinyASR";
+var TINYASR_WASM_URL = "https://raw.githubusercontent.com/dkaraush/tinyasr/main/web/tinyasr.wasm";
+var TINYASR_HF_BASE = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models";
+var TINYASR_VAD_FILENAME = "silero_vad.onnx.gz";
+var TINYASR_PARA_FILENAME = "tinypar.tpar.gz";
+var TINYASR_DEFAULT_PACK_ID = "en-ru-uk";
+var COHERE_NANO_REPO_ID = "onnx-community/cohere-transcribe-2.0-nano-ONNX";
+var COHERE_NANO_LANGUAGES = [
+  { code: "en", name: "English" },
+  { code: "ar", name: "Arabic" },
+  { code: "zh", name: "Chinese" },
+  { code: "nl", name: "Dutch" },
+  { code: "fr", name: "French" },
+  { code: "de", name: "German" },
+  { code: "el", name: "Greek" },
+  { code: "it", name: "Italian" },
+  { code: "ja", name: "Japanese" },
+  { code: "ko", name: "Korean" },
+  { code: "pl", name: "Polish" },
+  { code: "pt", name: "Portuguese" },
+  { code: "es", name: "Spanish" },
+  { code: "vi", name: "Vietnamese" }
+];
+var TINYASR_LANGUAGE_PACKS = [
+  {
+    id: "en-ru-uk",
+    label: "English \xB7 Russian \xB7 Ukrainian",
+    languages: ["en", "ru", "uk"],
+    languageNames: ["English", "Russian", "Ukrainian"],
+    filename: "en-ru-uk.tzf.gz",
+    sizeMb: 31.9,
+    featured: true
+  },
+  {
+    id: "en-es-it-pt",
+    label: "English \xB7 Spanish \xB7 Italian \xB7 Portuguese",
+    languages: ["en", "es", "it", "pt"],
+    languageNames: ["English", "Spanish", "Italian", "Portuguese"],
+    filename: "en-es-it-pt.tzf.gz",
+    sizeMb: 30.7,
+    featured: true
+  },
+  {
+    id: "hi-mr-ur",
+    label: "Hindi \xB7 Marathi \xB7 Urdu",
+    languages: ["hi", "mr", "ur"],
+    languageNames: ["Hindi", "Marathi", "Urdu"],
+    filename: "hi-mr-ur.tzf.gz",
+    sizeMb: 30.4,
+    featured: true
+  },
+  {
+    id: "fr-de",
+    label: "French \xB7 German",
+    languages: ["fr", "de"],
+    languageNames: ["French", "German"],
+    filename: "fr-de.tzf.gz",
+    sizeMb: 30.8,
+    featured: true
+  },
+  {
+    id: "ar",
+    label: "Arabic",
+    languages: ["ar"],
+    languageNames: ["Arabic"],
+    filename: "ar.tzf.gz",
+    sizeMb: 29.8,
+    featured: true
+  },
+  {
+    id: "zh",
+    label: "Chinese (Mandarin)",
+    languages: ["zh"],
+    languageNames: ["Chinese"],
+    filename: "zh.tzf.gz",
+    sizeMb: 35.5,
+    featured: true
+  },
+  {
+    id: "ja",
+    label: "Japanese",
+    languages: ["ja"],
+    languageNames: ["Japanese"],
+    filename: "ja.tzf.gz",
+    sizeMb: 37,
+    featured: true
+  },
+  {
+    id: "ko",
+    label: "Korean",
+    languages: ["ko"],
+    languageNames: ["Korean"],
+    filename: "ko.tzf.gz",
+    sizeMb: 36,
+    featured: true
+  },
+  {
+    id: "ta-te-kn-ml",
+    label: "Tamil \xB7 Telugu \xB7 Kannada \xB7 Malayalam",
+    languages: ["ta", "te", "kn", "ml"],
+    languageNames: ["Tamil", "Telugu", "Kannada", "Malayalam"],
+    filename: "ta-te-kn-ml.tzf.gz",
+    sizeMb: 37
+  },
+  {
+    id: "gu-bn-pa-si-or-as",
+    label: "Gujarati \xB7 Bengali \xB7 Punjabi \xB7 Sinhala \xB7 Odia \xB7 Assamese",
+    languages: ["gu", "bn", "pa", "si", "or", "as"],
+    languageNames: ["Gujarati", "Bengali", "Punjabi", "Sinhala", "Odia", "Assamese"],
+    filename: "gu-bn-pa-si-or-as.tzf.gz",
+    sizeMb: 36.5
+  },
+  {
+    id: "bn",
+    label: "Bengali (Dedicated)",
+    languages: ["bn"],
+    languageNames: ["Bengali"],
+    filename: "bn.tzf.gz",
+    sizeMb: 34.2
+  },
+  {
+    id: "nl-sv-no-da-is-af",
+    label: "Dutch \xB7 Swedish \xB7 Norwegian \xB7 Danish \xB7 Icelandic \xB7 Afrikaans",
+    languages: ["nl", "sv", "nb", "nn", "da", "is", "af"],
+    languageNames: ["Dutch", "Swedish", "Norwegian", "Danish", "Icelandic", "Afrikaans"],
+    filename: "nl-sv-no-da-is-af.tzf.gz",
+    sizeMb: 36.5
+  },
+  {
+    id: "pl-cs-sk",
+    label: "Polish \xB7 Czech \xB7 Slovak",
+    languages: ["pl", "cs", "sk"],
+    languageNames: ["Polish", "Czech", "Slovak"],
+    filename: "pl-cs-sk.tzf.gz",
+    sizeMb: 30.3
+  },
+  {
+    id: "bg-sr-hr-bs-sl-mk",
+    label: "Bulgarian \xB7 Serbian \xB7 Croatian \xB7 Bosnian \xB7 Slovenian \xB7 Macedonian",
+    languages: ["bg", "sr", "hr", "bs", "sl", "mk"],
+    languageNames: ["Bulgarian", "Serbian", "Croatian", "Bosnian", "Slovenian", "Macedonian"],
+    filename: "bg-sr-hr-bs-sl-mk.tzf.gz",
+    sizeMb: 35.1
+  },
+  {
+    id: "tr-az",
+    label: "Turkish \xB7 Azerbaijani",
+    languages: ["tr", "az"],
+    languageNames: ["Turkish", "Azerbaijani"],
+    filename: "tr-az.tzf.gz",
+    sizeMb: 29.9
+  },
+  {
+    id: "id-ms",
+    label: "Indonesian \xB7 Malay",
+    languages: ["id", "ms"],
+    languageNames: ["Indonesian", "Malay"],
+    filename: "id-ms.tzf.gz",
+    sizeMb: 29.9
+  },
+  {
+    id: "vi",
+    label: "Vietnamese",
+    languages: ["vi"],
+    languageNames: ["Vietnamese"],
+    filename: "vi.tzf.gz",
+    sizeMb: 35.1
+  },
+  {
+    id: "th-lo",
+    label: "Thai \xB7 Lao",
+    languages: ["th", "lo"],
+    languageNames: ["Thai", "Lao"],
+    filename: "th-lo.tzf.gz",
+    sizeMb: 35.1
+  },
+  {
+    id: "yue",
+    label: "Cantonese",
+    languages: ["yue"],
+    languageNames: ["Cantonese"],
+    filename: "yue.tzf.gz",
+    sizeMb: 37.9
+  },
+  {
+    id: "he",
+    label: "Hebrew",
+    languages: ["he"],
+    languageNames: ["Hebrew"],
+    filename: "he.tzf.gz",
+    sizeMb: 36
+  },
+  {
+    id: "fa",
+    label: "Persian (Farsi)",
+    languages: ["fa"],
+    languageNames: ["Persian"],
+    filename: "fa.tzf.gz",
+    sizeMb: 34.2
+  },
+  {
+    id: "en-fa",
+    label: "English \xB7 Persian",
+    languages: ["en", "fa"],
+    languageNames: ["English", "Persian"],
+    filename: "en-fa.tzf.gz",
+    sizeMb: 28.7
+  },
+  {
+    id: "el",
+    label: "Greek",
+    languages: ["el"],
+    languageNames: ["Greek"],
+    filename: "el.tzf.gz",
+    sizeMb: 34.2
+  },
+  {
+    id: "hu-fi-et",
+    label: "Hungarian \xB7 Finnish \xB7 Estonian",
+    languages: ["hu", "fi", "et"],
+    languageNames: ["Hungarian", "Finnish", "Estonian"],
+    filename: "hu-fi-et.tzf.gz",
+    sizeMb: 36
+  },
+  {
+    id: "ro-sq",
+    label: "Romanian \xB7 Albanian",
+    languages: ["ro", "sq"],
+    languageNames: ["Romanian", "Albanian"],
+    filename: "ro-sq.tzf.gz",
+    sizeMb: 35.1
+  },
+  {
+    id: "lt-lv",
+    label: "Lithuanian \xB7 Latvian",
+    languages: ["lt", "lv"],
+    languageNames: ["Lithuanian", "Latvian"],
+    filename: "lt-lv.tzf.gz",
+    sizeMb: 35.1
+  },
+  {
+    id: "ka-hy",
+    label: "Georgian \xB7 Armenian",
+    languages: ["ka", "hy"],
+    languageNames: ["Georgian", "Armenian"],
+    filename: "ka-hy.tzf.gz",
+    sizeMb: 35.1
+  },
+  {
+    id: "kk-ky",
+    label: "Kazakh \xB7 Kyrgyz",
+    languages: ["kk", "ky"],
+    languageNames: ["Kazakh", "Kyrgyz"],
+    filename: "kk-ky.tzf.gz",
+    sizeMb: 36
+  },
+  {
+    id: "uz",
+    label: "Uzbek",
+    languages: ["uz"],
+    languageNames: ["Uzbek"],
+    filename: "uz.tzf.gz",
+    sizeMb: 32.6
+  },
+  {
+    id: "be",
+    label: "Belarusian",
+    languages: ["be"],
+    languageNames: ["Belarusian"],
+    filename: "be.tzf.gz",
+    sizeMb: 35.1
+  },
+  {
+    id: "tt-ba",
+    label: "Tatar \xB7 Bashkir",
+    languages: ["tt", "ba"],
+    languageNames: ["Tatar", "Bashkir"],
+    filename: "tt-ba.tzf.gz",
+    sizeMb: 36
+  },
+  {
+    id: "tk",
+    label: "Turkmen",
+    languages: ["tk"],
+    languageNames: ["Turkmen"],
+    filename: "tk.tzf.gz",
+    sizeMb: 35.1
+  },
+  {
+    id: "tg",
+    label: "Tajik",
+    languages: ["tg"],
+    languageNames: ["Tajik"],
+    filename: "tg.tzf.gz",
+    sizeMb: 35
+  },
+  {
+    id: "mn",
+    label: "Mongolian",
+    languages: ["mn"],
+    languageNames: ["Mongolian"],
+    filename: "mn.tzf.gz",
+    sizeMb: 35
+  },
+  {
+    id: "my",
+    label: "Burmese",
+    languages: ["my"],
+    languageNames: ["Burmese"],
+    filename: "my.tzf.gz",
+    sizeMb: 34.2
+  },
+  {
+    id: "en-km",
+    label: "English \xB7 Khmer",
+    languages: ["en", "km"],
+    languageNames: ["English", "Khmer"],
+    filename: "en-km.tzf.gz",
+    sizeMb: 28.7
+  },
+  {
+    id: "am",
+    label: "Amharic",
+    languages: ["am"],
+    languageNames: ["Amharic"],
+    filename: "am.tzf.gz",
+    sizeMb: 35
+  },
+  {
+    id: "ku",
+    label: "Kurdish",
+    languages: ["ku"],
+    languageNames: ["Kurdish"],
+    filename: "ku.tzf.gz",
+    sizeMb: 35.1
+  }
+];
+var LOCAL_SPEECH_MODEL_CATALOG = {
+  "local-tinyasr": {
+    id: "local-tinyasr",
+    name: "Telegram TinyASR",
+    vendor: "Telegram",
+    tagline: "Ultra-lightweight INT4 Zipformer running on any CPU with live word streaming & audio file transcription.",
+    recommendedFor: "Recommended \xB7 Runs on every CPU",
+    sizeLabel: "~34 MB",
+    paramsLabel: "INT4 Zipformer",
+    languagesCount: 74,
+    supportsWordStreaming: true,
+    supportsFileUpload: true,
+    license: "Apache 2.0",
+    repoId: TINYASR_REPO_ID
+  },
+  "local-cohere-nano": {
+    id: "local-cohere-nano",
+    name: "Cohere Transcribe 2.0 Nano",
+    vendor: "Cohere Labs",
+    tagline: "Higher-accuracy 450M-parameter multilingual ONNX model with automatic language detection & clean transcripts.",
+    recommendedFor: "Higher Accuracy \xB7 Modern Laptop",
+    sizeLabel: "~370 MB (q4f16)",
+    paramsLabel: "450M params",
+    languagesCount: 14,
+    supportsWordStreaming: false,
+    supportsFileUpload: true,
+    license: "Apache 2.0",
+    repoId: COHERE_NANO_REPO_ID
+  }
+};
+var PACK_BY_ID = new Map(
+  TINYASR_LANGUAGE_PACKS.map((p) => [p.id, p])
+);
+function getTinyAsrPackById(packId) {
+  if (!packId) return void 0;
+  return PACK_BY_ID.get(packId.trim().toLowerCase());
+}
+function resolveTinyAsrPackForLanguage(language, installedPacks, preferredPackId = TINYASR_DEFAULT_PACK_ID) {
+  const cleanLang = (language ?? "").trim().toLowerCase().split(/[-_]/, 1)[0] ?? "";
+  if (cleanLang && cleanLang !== "auto") {
+    for (const pid of installedPacks) {
+      const pack = PACK_BY_ID.get(pid);
+      if (pack && pack.languages.includes(cleanLang)) {
+        return { packId: pack.id, langCode: cleanLang };
+      }
+    }
+  }
+  const pref = PACK_BY_ID.get(preferredPackId);
+  if (pref && installedPacks.includes(pref.id)) {
+    const langCode = cleanLang && cleanLang !== "auto" && pref.languages.includes(cleanLang) ? cleanLang : pref.languages[0] ?? "en";
+    return { packId: pref.id, langCode };
+  }
+  for (const pid of installedPacks) {
+    const pack = PACK_BY_ID.get(pid);
+    if (pack) {
+      return { packId: pack.id, langCode: pack.languages[0] ?? "en" };
+    }
+  }
+  const fallback = PACK_BY_ID.get(TINYASR_DEFAULT_PACK_ID);
+  return { packId: fallback.id, langCode: fallback.languages[0] ?? "en" };
+}
+function getTinyAsrPackDownloadUrl(pack) {
+  return `${TINYASR_HF_BASE}/${pack.filename}`;
+}
+function getTinyAsrVadDownloadUrl() {
+  return `${TINYASR_HF_BASE}/${TINYASR_VAD_FILENAME}`;
+}
+function getTinyAsrParaDownloadUrl() {
+  return `${TINYASR_HF_BASE}/${TINYASR_PARA_FILENAME}`;
+}
+function assertSafeSpeechModelPath(baseDir, ...segments) {
+  const root = path37.resolve(baseDir);
+  const resolved = path37.resolve(root, ...segments);
+  const rootWithSep = root.endsWith(path37.sep) ? root : root + path37.sep;
+  if (resolved !== root && !resolved.startsWith(rootWithSep)) {
+    throw new Error("Invalid speech model path outside cache directory.");
+  }
+  return resolved;
+}
+
+// server/speech/localModelManager.ts
+init_workspaceStore();
+import fs35 from "node:fs";
+import path38 from "node:path";
+import { Readable } from "node:stream";
+import { pipeline as streamPipeline } from "node:stream/promises";
+import { createGunzip } from "node:zlib";
+var DEFAULT_SPEECH_SETTINGS = {
+  defaultProviderId: null,
+  defaultLanguage: "en",
+  tinyAsrPackId: TINYASR_DEFAULT_PACK_ID,
+  openaiModel: "gpt-transcribe",
+  removeFillers: true,
+  postProcess: false,
+  cohereTranscriptMode: "clean",
+  localFallbackEnabled: true,
+  cloudFallbackMode: "ask"
+};
+var COHERE_MANIFEST_FILE = "installed.json";
+function directorySizeSync(dirPath) {
+  if (!fs35.existsSync(dirPath)) return 0;
+  let total = 0;
+  const entries = fs35.readdirSync(dirPath, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = path38.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      total += directorySizeSync(full);
+    } else if (entry.isFile()) {
+      try {
+        total += fs35.statSync(full).size;
+      } catch {
+      }
+    }
+  }
+  return total;
+}
+function safeUnlink(filePath) {
+  try {
+    fs35.unlinkSync(filePath);
+  } catch {
+  }
+}
+var LocalSpeechModelManager = class {
+  constructor(options) {
+    this.activeControllers = /* @__PURE__ */ new Map();
+    this.downloadStates = /* @__PURE__ */ new Map();
+    this.listeners = /* @__PURE__ */ new Set();
+    this.onDisposeHooks = /* @__PURE__ */ new Map();
+    this.rootDir = path38.resolve(
+      options?.rootDir ?? path38.join(getWorkspacesRoot(), "speech-models")
+    );
+    this.fetchImpl = options?.fetchImpl ?? fetch;
+    fs35.mkdirSync(this.rootDir, { recursive: true });
+  }
+  getRootDir() {
+    return this.rootDir;
+  }
+  getTinyAsrDir() {
+    return assertSafeSpeechModelPath(this.rootDir, "tinyasr");
+  }
+  getTinyAsrWasmPath() {
+    return assertSafeSpeechModelPath(this.rootDir, "tinyasr", "tinyasr.wasm");
+  }
+  getTinyAsrVadPath() {
+    return assertSafeSpeechModelPath(this.rootDir, "tinyasr", "silero_vad.onnx");
+  }
+  getTinyAsrParaPath() {
+    return assertSafeSpeechModelPath(this.rootDir, "tinyasr", "tinypar.tpar");
+  }
+  getTinyAsrPackPath(packId) {
+    const pack = getTinyAsrPackById(packId);
+    if (!pack) {
+      throw new Error(`Unknown TinyASR language pack "${packId}".`);
+    }
+    return assertSafeSpeechModelPath(this.rootDir, "tinyasr", "packs", `${pack.id}.tzf`);
+  }
+  getCohereNanoDir() {
+    return assertSafeSpeechModelPath(this.rootDir, "cohere-nano");
+  }
+  getCohereManifestPath() {
+    return assertSafeSpeechModelPath(this.rootDir, "cohere-nano", COHERE_MANIFEST_FILE);
+  }
+  getConfigPath() {
+    return assertSafeSpeechModelPath(this.rootDir, "speech-config.json");
+  }
+  registerDisposeHook(modelId, fn) {
+    this.onDisposeHooks.set(modelId, fn);
+  }
+  subscribeProgress(listener) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+  emitProgress(state) {
+    this.downloadStates.set(state.modelId, state);
+    for (const listener of this.listeners) {
+      try {
+        listener(state);
+      } catch {
+      }
+    }
+  }
+  getDownloadState(modelId) {
+    return this.downloadStates.get(modelId) ?? null;
+  }
+  getAllDownloadStates() {
+    return Array.from(this.downloadStates.values());
+  }
+  loadSettings() {
+    const cfgPath = this.getConfigPath();
+    try {
+      if (!fs35.existsSync(cfgPath)) return { ...DEFAULT_SPEECH_SETTINGS };
+      const raw = JSON.parse(fs35.readFileSync(cfgPath, "utf8"));
+      const defaultProviderId = raw.defaultProviderId === null ? null : isSpeechProviderId(raw.defaultProviderId) ? raw.defaultProviderId : DEFAULT_SPEECH_SETTINGS.defaultProviderId;
+      const tinyAsrPackId = typeof raw.tinyAsrPackId === "string" && getTinyAsrPackById(raw.tinyAsrPackId) ? raw.tinyAsrPackId : DEFAULT_SPEECH_SETTINGS.tinyAsrPackId;
+      const openaiModel = raw.openaiModel === "whisper-1" || raw.openaiModel === "gpt-transcribe" ? raw.openaiModel : DEFAULT_SPEECH_SETTINGS.openaiModel;
+      const cloudFallbackMode = typeof raw.cloudFallbackMode === "string" && CLOUD_FALLBACK_MODES.includes(raw.cloudFallbackMode) ? raw.cloudFallbackMode : DEFAULT_SPEECH_SETTINGS.cloudFallbackMode;
+      return {
+        defaultProviderId,
+        defaultLanguage: typeof raw.defaultLanguage === "string" && raw.defaultLanguage.trim() ? raw.defaultLanguage.trim().slice(0, 16) : DEFAULT_SPEECH_SETTINGS.defaultLanguage,
+        tinyAsrPackId,
+        openaiModel,
+        removeFillers: typeof raw.removeFillers === "boolean" ? raw.removeFillers : DEFAULT_SPEECH_SETTINGS.removeFillers,
+        postProcess: typeof raw.postProcess === "boolean" ? raw.postProcess : DEFAULT_SPEECH_SETTINGS.postProcess,
+        cohereTranscriptMode: raw.cohereTranscriptMode === "verbatim" ? "verbatim" : "clean",
+        localFallbackEnabled: typeof raw.localFallbackEnabled === "boolean" ? raw.localFallbackEnabled : DEFAULT_SPEECH_SETTINGS.localFallbackEnabled,
+        cloudFallbackMode
+      };
+    } catch {
+      return { ...DEFAULT_SPEECH_SETTINGS };
+    }
+  }
+  saveSettings(patch) {
+    const current = this.loadSettings();
+    const nextCloudFallbackMode = typeof patch.cloudFallbackMode === "string" && CLOUD_FALLBACK_MODES.includes(patch.cloudFallbackMode) ? patch.cloudFallbackMode : current.cloudFallbackMode;
+    const next = {
+      defaultProviderId: patch.defaultProviderId === void 0 ? current.defaultProviderId : patch.defaultProviderId,
+      defaultLanguage: typeof patch.defaultLanguage === "string" && patch.defaultLanguage.trim() ? patch.defaultLanguage.trim().slice(0, 16) : current.defaultLanguage,
+      tinyAsrPackId: typeof patch.tinyAsrPackId === "string" && getTinyAsrPackById(patch.tinyAsrPackId) ? patch.tinyAsrPackId : current.tinyAsrPackId,
+      openaiModel: patch.openaiModel === "whisper-1" || patch.openaiModel === "gpt-transcribe" ? patch.openaiModel : current.openaiModel,
+      removeFillers: typeof patch.removeFillers === "boolean" ? patch.removeFillers : current.removeFillers,
+      postProcess: typeof patch.postProcess === "boolean" ? patch.postProcess : current.postProcess,
+      cohereTranscriptMode: patch.cohereTranscriptMode === "verbatim" || patch.cohereTranscriptMode === "clean" ? patch.cohereTranscriptMode : current.cohereTranscriptMode,
+      localFallbackEnabled: typeof patch.localFallbackEnabled === "boolean" ? patch.localFallbackEnabled : current.localFallbackEnabled,
+      cloudFallbackMode: nextCloudFallbackMode
+    };
+    fs35.mkdirSync(this.rootDir, { recursive: true });
+    const cfgPath = this.getConfigPath();
+    const tmpPath = `${cfgPath}.${process.pid}.tmp`;
+    fs35.writeFileSync(tmpPath, JSON.stringify(next, null, 2), "utf8");
+    fs35.renameSync(tmpPath, cfgPath);
+    return next;
+  }
+  listInstalledTinyAsrPacks() {
+    const packsDir = assertSafeSpeechModelPath(this.rootDir, "tinyasr", "packs");
+    if (!fs35.existsSync(packsDir)) return [];
+    const out = [];
+    for (const file of fs35.readdirSync(packsDir)) {
+      if (!file.endsWith(".tzf")) continue;
+      const id = file.slice(0, -4);
+      if (!getTinyAsrPackById(id)) continue;
+      try {
+        const stat = fs35.statSync(path38.join(packsDir, file));
+        if (stat.isFile() && stat.size > 1e6) {
+          out.push(id);
+        }
+      } catch {
+      }
+    }
+    return out.sort();
+  }
+  isTinyAsrRuntimeReady() {
+    const wasmPath = this.getTinyAsrWasmPath();
+    const vadPath = this.getTinyAsrVadPath();
+    try {
+      return fs35.existsSync(wasmPath) && fs35.statSync(wasmPath).size > 1e5 && fs35.existsSync(vadPath) && fs35.statSync(vadPath).size > 1e5;
+    } catch {
+      return false;
+    }
+  }
+  readCohereManifest() {
+    const manifestPath = this.getCohereManifestPath();
+    try {
+      if (!fs35.existsSync(manifestPath)) return null;
+      const parsed = JSON.parse(fs35.readFileSync(manifestPath, "utf8"));
+      if (parsed.repoId === COHERE_NANO_REPO_ID && (parsed.dtype === "q4f16" || parsed.dtype === "q4")) {
+        return {
+          repoId: parsed.repoId,
+          dtype: parsed.dtype,
+          installedAt: typeof parsed.installedAt === "string" ? parsed.installedAt : (/* @__PURE__ */ new Date()).toISOString(),
+          totalBytes: typeof parsed.totalBytes === "number" ? parsed.totalBytes : 0
+        };
+      }
+    } catch {
+    }
+    return null;
+  }
+  isModelInstalled(modelId, packId) {
+    if (modelId === "local-tinyasr") {
+      if (!this.isTinyAsrRuntimeReady()) return false;
+      const installedPacks = this.listInstalledTinyAsrPacks();
+      if (packId) return installedPacks.includes(packId);
+      return installedPacks.length > 0;
+    }
+    return this.readCohereManifest() !== null;
+  }
+  getInstalledBytes(modelId) {
+    if (modelId === "local-tinyasr") {
+      return directorySizeSync(this.getTinyAsrDir());
+    }
+    return directorySizeSync(this.getCohereNanoDir());
+  }
+  isDownloading(modelId) {
+    const state = this.downloadStates.get(modelId);
+    return Boolean(
+      state && (state.phase === "downloading" || state.phase === "extracting" || state.phase === "verifying")
+    );
+  }
+  cancelDownload(modelId) {
+    const controller = this.activeControllers.get(modelId);
+    if (!controller) return false;
+    controller.abort(new Error("Download cancelled by user."));
+    this.activeControllers.delete(modelId);
+    const prev = this.downloadStates.get(modelId);
+    this.emitProgress({
+      modelId,
+      packId: prev?.packId,
+      phase: "cancelled",
+      bytesDownloaded: prev?.bytesDownloaded ?? 0,
+      totalBytes: prev?.totalBytes ?? 0,
+      percent: 0,
+      currentFile: "",
+      message: "Download cancelled.",
+      updatedAt: Date.now()
+    });
+    return true;
+  }
+  async deleteModel(modelId, packId) {
+    this.cancelDownload(modelId);
+    const hook = this.onDisposeHooks.get(modelId);
+    if (hook) {
+      await hook();
+    }
+    if (modelId === "local-tinyasr") {
+      if (packId) {
+        const packPath = this.getTinyAsrPackPath(packId);
+        safeUnlink(packPath);
+      } else {
+        fs35.rmSync(this.getTinyAsrDir(), { recursive: true, force: true });
+      }
+      const remaining = this.listInstalledTinyAsrPacks();
+      const settings = this.loadSettings();
+      if (remaining.length === 0 && settings.defaultProviderId === "local-tinyasr") {
+        this.saveSettings({ defaultProviderId: null });
+      } else if (remaining.length > 0 && !remaining.includes(settings.tinyAsrPackId)) {
+        this.saveSettings({ tinyAsrPackId: remaining[0] });
+      }
+    } else {
+      fs35.rmSync(this.getCohereNanoDir(), { recursive: true, force: true });
+      const settings = this.loadSettings();
+      if (settings.defaultProviderId === "local-cohere-nano") {
+        this.saveSettings({ defaultProviderId: null });
+      }
+    }
+    this.downloadStates.delete(modelId);
+  }
+  /**
+   * Streams an official file URL directly to disk (optionally gunzipping on the fly) with live progress.
+   */
+  async downloadFileStreaming(params) {
+    fs35.mkdirSync(path38.dirname(params.destPath), { recursive: true });
+    const partPath = `${params.destPath}.${process.pid}.part`;
+    safeUnlink(partPath);
+    try {
+      const response = await this.fetchImpl(params.url, {
+        method: "GET",
+        redirect: "follow",
+        signal: params.signal,
+        headers: {
+          "User-Agent": "Council-Research-Studio/1.0"
+        }
+      });
+      if (!response.ok || !response.body) {
+        throw new Error(`HTTP ${response.status} downloading ${path38.basename(params.destPath)}`);
+      }
+      const rawLength = Number(response.headers.get("content-length") ?? "0");
+      const contentLength = Number.isFinite(rawLength) && rawLength > 0 ? rawLength : null;
+      params.onBytes(0, contentLength);
+      const webBody = response.body;
+      const reader = webBody.getReader();
+      const progressReadable = new Readable({
+        async read() {
+          try {
+            const { done, value } = await reader.read();
+            if (done) {
+              this.push(null);
+              return;
+            }
+            if (value) {
+              params.onBytes(value.byteLength, contentLength);
+              this.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+            }
+          } catch (err) {
+            this.destroy(err instanceof Error ? err : new Error(String(err)));
+          }
+        },
+        destroy(err, cb) {
+          void reader.cancel().catch(() => {
+          });
+          cb(err);
+        }
+      });
+      const writeStream = fs35.createWriteStream(partPath);
+      if (params.gunzip) {
+        await streamPipeline(progressReadable, createGunzip(), writeStream, {
+          signal: params.signal
+        });
+      } else {
+        await streamPipeline(progressReadable, writeStream, {
+          signal: params.signal
+        });
+      }
+      const stat = fs35.statSync(partPath);
+      if (stat.size === 0) {
+        throw new Error(`Downloaded empty file for ${path38.basename(params.destPath)}.`);
+      }
+      fs35.renameSync(partPath, params.destPath);
+    } catch (err) {
+      safeUnlink(partPath);
+      throw err;
+    }
+  }
+  /**
+   * Starts (or awaits existing) installation of Telegram TinyASR runtime + requested language pack.
+   */
+  async downloadTinyAsr(packId = TINYASR_DEFAULT_PACK_ID) {
+    const pack = getTinyAsrPackById(packId);
+    if (!pack) {
+      throw new Error(`Unknown TinyASR language pack "${packId}".`);
+    }
+    if (this.activeControllers.has("local-tinyasr")) {
+      return this.downloadStates.get("local-tinyasr") ?? {
+        modelId: "local-tinyasr",
+        packId: pack.id,
+        phase: "downloading",
+        bytesDownloaded: 0,
+        totalBytes: Math.round(pack.sizeMb * 1024 * 1024),
+        percent: 0,
+        currentFile: pack.filename,
+        message: "Download already in progress\u2026",
+        updatedAt: Date.now()
+      };
+    }
+    const controller = new AbortController();
+    this.activeControllers.set("local-tinyasr", controller);
+    const tasks = [];
+    if (!fs35.existsSync(this.getTinyAsrWasmPath())) {
+      tasks.push({
+        label: "tinyasr.wasm (engine)",
+        url: TINYASR_WASM_URL,
+        destPath: this.getTinyAsrWasmPath(),
+        gunzip: false,
+        estimatedBytes: 886e3
+      });
+    }
+    if (!fs35.existsSync(this.getTinyAsrVadPath())) {
+      tasks.push({
+        label: "silero_vad.onnx (voice detector)",
+        url: getTinyAsrVadDownloadUrl(),
+        destPath: this.getTinyAsrVadPath(),
+        gunzip: true,
+        estimatedBytes: 194e4
+      });
+    }
+    if (!fs35.existsSync(this.getTinyAsrParaPath())) {
+      tasks.push({
+        label: "tinypar.tpar (punctuation/paragraphs)",
+        url: getTinyAsrParaDownloadUrl(),
+        destPath: this.getTinyAsrParaPath(),
+        gunzip: true,
+        estimatedBytes: 72e4,
+        optional: true
+      });
+    }
+    const packDest = this.getTinyAsrPackPath(pack.id);
+    if (!fs35.existsSync(packDest)) {
+      tasks.push({
+        label: `${pack.filename} (${pack.label})`,
+        url: getTinyAsrPackDownloadUrl(pack),
+        destPath: packDest,
+        gunzip: true,
+        estimatedBytes: Math.round(pack.sizeMb * 1024 * 1024)
+      });
+    }
+    const fileTotals = tasks.map((t) => t.estimatedBytes);
+    const fileLoaded = tasks.map(() => 0);
+    const publish = (phase, currentFile, message, error) => {
+      const totalBytes = fileTotals.reduce((a, b) => a + b, 0);
+      const bytesDownloaded = fileLoaded.reduce((a, b) => a + b, 0);
+      const percent = phase === "ready" ? 100 : totalBytes > 0 ? Math.min(99, Math.round(bytesDownloaded / totalBytes * 100)) : 0;
+      const state = {
+        modelId: "local-tinyasr",
+        packId: pack.id,
+        phase,
+        bytesDownloaded,
+        totalBytes,
+        percent,
+        currentFile,
+        message,
+        ...error ? { error } : {},
+        updatedAt: Date.now()
+      };
+      this.emitProgress(state);
+      return state;
+    };
+    try {
+      publish("downloading", tasks[0]?.label ?? pack.filename, `Preparing Telegram TinyASR (${pack.label})\u2026`);
+      let lastEmitAt = 0;
+      for (let idx = 0; idx < tasks.length; idx += 1) {
+        const task = tasks[idx];
+        if (controller.signal.aborted) {
+          throw new Error("Download cancelled by user.");
+        }
+        publish("downloading", task.label, `Downloading ${task.label}\u2026`);
+        try {
+          await this.downloadFileStreaming({
+            url: task.url,
+            destPath: task.destPath,
+            gunzip: task.gunzip,
+            signal: controller.signal,
+            onBytes: (delta, contentLength) => {
+              if (contentLength && contentLength > 0) {
+                fileTotals[idx] = contentLength;
+              }
+              fileLoaded[idx] = (fileLoaded[idx] ?? 0) + delta;
+              const now = Date.now();
+              if (now - lastEmitAt >= 150) {
+                lastEmitAt = now;
+                publish("downloading", task.label, `Downloading ${task.label}\u2026`);
+              }
+            }
+          });
+          fileLoaded[idx] = fileTotals[idx] ?? fileLoaded[idx];
+        } catch (err) {
+          if (task.optional && !controller.signal.aborted) {
+            fileLoaded[idx] = fileTotals[idx] ?? 0;
+            continue;
+          }
+          throw err;
+        }
+      }
+      publish("verifying", pack.filename, "Verifying TinyASR runtime & model pack\u2026");
+      if (!this.isModelInstalled("local-tinyasr", pack.id)) {
+        throw new Error("TinyASR verification failed: model files are incomplete.");
+      }
+      const currentSettings = this.loadSettings();
+      this.saveSettings({
+        defaultProviderId: currentSettings.defaultProviderId ?? "local-tinyasr",
+        tinyAsrPackId: pack.id,
+        defaultLanguage: pack.languages.includes(currentSettings.defaultLanguage) ? currentSettings.defaultLanguage : pack.languages[0] ?? "en"
+      });
+      return publish("ready", pack.filename, `Telegram TinyASR (${pack.label}) is ready.`);
+    } catch (err) {
+      if (controller.signal.aborted) {
+        return publish("cancelled", "", "Download cancelled.");
+      }
+      const message = err instanceof Error ? err.message : "Failed to download Telegram TinyASR.";
+      return publish("error", "", message, message);
+    } finally {
+      this.activeControllers.delete("local-tinyasr");
+    }
+  }
+  /**
+   * Downloads and caches Cohere Transcribe 2.0 Nano (ONNX q4f16 / q4) via `@huggingface/transformers`.
+   */
+  async downloadCohereNano() {
+    if (this.activeControllers.has("local-cohere-nano")) {
+      return this.downloadStates.get("local-cohere-nano") ?? {
+        modelId: "local-cohere-nano",
+        phase: "downloading",
+        bytesDownloaded: 0,
+        totalBytes: 375e6,
+        percent: 0,
+        currentFile: COHERE_NANO_REPO_ID,
+        message: "Download already in progress\u2026",
+        updatedAt: Date.now()
+      };
+    }
+    const controller = new AbortController();
+    this.activeControllers.set("local-cohere-nano", controller);
+    const cacheDir = this.getCohereNanoDir();
+    fs35.mkdirSync(cacheDir, { recursive: true });
+    const fileProgress = /* @__PURE__ */ new Map();
+    let lastEmitAt = 0;
+    const emitSnapshot = (phase, currentFile, message, error) => {
+      let loadedSum = 0;
+      let totalSum = 0;
+      for (const entry of fileProgress.values()) {
+        loadedSum += entry.loaded;
+        totalSum += entry.total;
+      }
+      const effectiveTotal = Math.max(totalSum, 375e6);
+      const percent = phase === "ready" ? 100 : totalSum > 0 ? Math.min(99, Math.round(loadedSum / totalSum * 100)) : 0;
+      const state = {
+        modelId: "local-cohere-nano",
+        phase,
+        bytesDownloaded: loadedSum,
+        totalBytes: totalSum > 0 ? totalSum : effectiveTotal,
+        percent,
+        currentFile,
+        message,
+        ...error ? { error } : {},
+        updatedAt: Date.now()
+      };
+      this.emitProgress(state);
+      return state;
+    };
+    try {
+      emitSnapshot(
+        "downloading",
+        COHERE_NANO_REPO_ID,
+        "Downloading Cohere Transcribe 2.0 Nano (450M ONNX \xB7 q4f16)\u2026"
+      );
+      const transformers = await import("@huggingface/transformers");
+      let selectedDtype = "q4f16";
+      const loadWithDtype = async (dtype) => {
+        const pipe = await transformers.pipeline(
+          "automatic-speech-recognition",
+          COHERE_NANO_REPO_ID,
+          {
+            dtype,
+            cache_dir: cacheDir,
+            progress_callback: (info) => {
+              if (controller.signal.aborted) {
+                throw new Error("Download cancelled by user.");
+              }
+              const file = typeof info.file === "string" ? info.file : COHERE_NANO_REPO_ID;
+              const status = typeof info.status === "string" ? info.status : "";
+              const loaded = typeof info.loaded === "number" && Number.isFinite(info.loaded) ? info.loaded : 0;
+              const total = typeof info.total === "number" && Number.isFinite(info.total) ? info.total : 0;
+              if (total > 0) {
+                fileProgress.set(file, { loaded, total });
+              } else if (status === "done") {
+                const prev = fileProgress.get(file);
+                if (prev) fileProgress.set(file, { loaded: prev.total, total: prev.total });
+              }
+              const now = Date.now();
+              if (now - lastEmitAt >= 200 || status === "done" || status === "ready") {
+                lastEmitAt = now;
+                emitSnapshot(
+                  status === "ready" ? "verifying" : "downloading",
+                  file,
+                  status === "ready" ? "Verifying Cohere Transcribe 2.0 Nano runtime\u2026" : `Downloading ${file}\u2026`
+                );
+              }
+            }
+          }
+        );
+        await pipe.dispose();
+      };
+      try {
+        await loadWithDtype("q4f16");
+      } catch (err) {
+        if (controller.signal.aborted) throw err;
+        selectedDtype = "q4";
+        fileProgress.clear();
+        emitSnapshot(
+          "downloading",
+          COHERE_NANO_REPO_ID,
+          "Retrying Cohere Transcribe 2.0 Nano with standard q4 quantization\u2026"
+        );
+        await loadWithDtype("q4");
+      }
+      if (controller.signal.aborted) {
+        throw new Error("Download cancelled by user.");
+      }
+      const totalBytes = directorySizeSync(cacheDir);
+      const manifest = {
+        repoId: COHERE_NANO_REPO_ID,
+        dtype: selectedDtype,
+        installedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        totalBytes
+      };
+      const manifestPath = this.getCohereManifestPath();
+      const tmpPath = `${manifestPath}.${process.pid}.tmp`;
+      fs35.writeFileSync(tmpPath, JSON.stringify(manifest, null, 2), "utf8");
+      fs35.renameSync(tmpPath, manifestPath);
+      const currentSettings = this.loadSettings();
+      if (!currentSettings.defaultProviderId) {
+        this.saveSettings({ defaultProviderId: "local-cohere-nano" });
+      }
+      return emitSnapshot(
+        "ready",
+        COHERE_NANO_REPO_ID,
+        "Cohere Transcribe 2.0 Nano is installed and ready."
+      );
+    } catch (err) {
+      if (controller.signal.aborted) {
+        return emitSnapshot("cancelled", "", "Download cancelled.");
+      }
+      const message = err instanceof Error ? err.message : "Failed to download Cohere Transcribe 2.0 Nano.";
+      return emitSnapshot("error", "", message, message);
+    } finally {
+      this.activeControllers.delete("local-cohere-nano");
+    }
+  }
+};
+var defaultLocalSpeechModelManager = new LocalSpeechModelManager();
+
+// server/speech/tinyAsrEngine.ts
+import fs36 from "node:fs";
+import { performance as performance7 } from "node:perf_hooks";
+function joinTinyAsrWords(words) {
+  let out = "";
+  for (const w of words) {
+    const token = typeof w?.text === "string" ? w.text : "";
+    if (!token) continue;
+    if (token === "\n" || token === "\n\n") {
+      out = out.trimEnd() + token;
+      continue;
+    }
+    if (out.length === 0 || out.endsWith("\n") || w.join) {
+      out += token;
+      continue;
+    }
+    if (/^[,.;:!?%)\]}]+$/.test(token)) {
+      out += token;
+    } else {
+      out += ` ${token}`;
+    }
+  }
+  return out.replace(/[ \t]+/g, " ").trim();
+}
+var MAX_LOADED_PACKS = 2;
+var FILE_CHUNK_SAMPLES = 8e4;
+var DEFAULT_BEAM = 1;
+var TinyAsrEngine = class {
+  constructor(manager = defaultLocalSpeechModelManager) {
+    this.exports = null;
+    this.loadedModels = /* @__PURE__ */ new Map();
+    this.decoder = new TextDecoder("utf-8");
+    this.encoder = new TextEncoder();
+    this.manager = manager;
+    this.manager.registerDisposeHook("local-tinyasr", () => this.disposeAll());
+  }
+  ensureWasm() {
+    if (this.exports) return this.exports;
+    const wasmPath = this.manager.getTinyAsrWasmPath();
+    if (!fs36.existsSync(wasmPath)) {
+      throw new CloudSpeechError({
+        provider: "local-tinyasr",
+        code: "model_not_installed",
+        message: "Telegram TinyASR is not installed yet. Download it in Settings > Voice & Speech.",
+        retryable: false
+      });
+    }
+    const wasmBytes = fs36.readFileSync(wasmPath);
+    const mod = new WebAssembly.Module(wasmBytes);
+    const inst = new WebAssembly.Instance(mod, {
+      env: {
+        now: () => performance7.now() / 1e3
+      }
+    });
+    this.exports = inst.exports;
+    return this.exports;
+  }
+  memBytes() {
+    return new Uint8Array(this.ensureWasm().memory.buffer);
+  }
+  readCStr(ptr) {
+    if (!ptr) return "";
+    const mem = this.memBytes();
+    let end = ptr;
+    while (end < mem.length && mem[end] !== 0) end += 1;
+    return this.decoder.decode(mem.subarray(ptr, end));
+  }
+  allocBytes(bytes) {
+    const x = this.ensureWasm();
+    const len = bytes.byteLength;
+    const ptr = x.tinyasr_alloc(Math.max(1, len));
+    if (len > 0) {
+      this.memBytes().set(bytes, ptr);
+    }
+    return [ptr, len];
+  }
+  allocCStr(str) {
+    const encoded = this.encoder.encode(`${str}\0`);
+    return this.allocBytes(encoded);
+  }
+  freeAlloc([ptr, len]) {
+    this.ensureWasm().tinyasr_dealloc(ptr, Math.max(1, len));
+  }
+  withFloat32Pcm(pcm, fn) {
+    const x = this.ensureWasm();
+    const byteLen = Math.max(4, pcm.length * 4);
+    const ptr = x.tinyasr_alloc(byteLen);
+    if (pcm.length > 0) {
+      new Float32Array(x.memory.buffer, ptr, pcm.length).set(pcm);
+    }
+    try {
+      return fn(ptr);
+    } finally {
+      x.tinyasr_dealloc(ptr, byteLen);
+    }
+  }
+  ensurePackLoaded(packId) {
+    const existing = this.loadedModels.get(packId);
+    if (existing) {
+      existing.lastUsedAt = Date.now();
+      return existing;
+    }
+    const x = this.ensureWasm();
+    const packPath = this.manager.getTinyAsrPackPath(packId);
+    const vadPath = this.manager.getTinyAsrVadPath();
+    if (!fs36.existsSync(packPath) || !fs36.existsSync(vadPath)) {
+      throw new CloudSpeechError({
+        provider: "local-tinyasr",
+        code: "model_not_installed",
+        message: `Telegram TinyASR pack "${packId}" is not installed yet.`,
+        retryable: false
+      });
+    }
+    while (this.loadedModels.size >= MAX_LOADED_PACKS) {
+      let oldestKey = null;
+      let oldestTime = Infinity;
+      for (const [k, v] of this.loadedModels.entries()) {
+        if (v.lastUsedAt < oldestTime) {
+          oldestTime = v.lastUsedAt;
+          oldestKey = k;
+        }
+      }
+      if (!oldestKey) break;
+      const evicted = this.loadedModels.get(oldestKey);
+      this.loadedModels.delete(oldestKey);
+      try {
+        x.tinyasr_free(evicted.ptr);
+      } catch {
+      }
+    }
+    const asrBuf = fs36.readFileSync(packPath);
+    const vadBuf = fs36.readFileSync(vadPath);
+    const asrAlloc = this.allocBytes(asrBuf);
+    const vadAlloc = this.allocBytes(vadBuf);
+    const errPtr = x.tinyasr_alloc(512);
+    this.memBytes()[errPtr] = 0;
+    let modelPtr = 0;
+    let errText = "";
+    try {
+      modelPtr = x.tinyasr_load(
+        asrAlloc[0],
+        asrAlloc[1],
+        vadAlloc[0],
+        vadAlloc[1],
+        errPtr,
+        512
+      );
+      errText = this.readCStr(errPtr);
+    } finally {
+      this.freeAlloc(asrAlloc);
+      this.freeAlloc(vadAlloc);
+      x.tinyasr_dealloc(errPtr, 512);
+    }
+    if (!modelPtr) {
+      throw new CloudSpeechError({
+        provider: "local-tinyasr",
+        code: "unavailable",
+        message: `Failed to initialize TinyASR model (${packId}): ${errText || "unknown error"}`,
+        retryable: false
+      });
+    }
+    const paraPath = this.manager.getTinyAsrParaPath();
+    if (x.tinyasr_set_para && fs36.existsSync(paraPath)) {
+      const paraBuf = fs36.readFileSync(paraPath);
+      const paraAlloc = this.allocBytes(paraBuf);
+      const pErr = x.tinyasr_alloc(256);
+      try {
+        x.tinyasr_set_para(modelPtr, paraAlloc[0], paraAlloc[1], pErr, 256);
+      } finally {
+        this.freeAlloc(paraAlloc);
+        x.tinyasr_dealloc(pErr, 256);
+      }
+    }
+    const langCount = x.tinyasr_lang_count(modelPtr);
+    const langs = [];
+    for (let i = 0; i < langCount; i += 1) {
+      const code = this.readCStr(x.tinyasr_lang(modelPtr, i));
+      if (code) langs.push(code);
+    }
+    const entry = { ptr: modelPtr, langs, lastUsedAt: Date.now() };
+    this.loadedModels.set(packId, entry);
+    return entry;
+  }
+  pickLanguageForModel(modelLangs, requested) {
+    const clean = (requested ?? "").trim().toLowerCase();
+    if (clean && clean !== "auto") {
+      const exact = modelLangs.find((l) => l.toLowerCase() === clean);
+      if (exact) return exact;
+      const base = clean.split(/[-_]/, 1)[0];
+      const prefix = modelLangs.find((l) => l.toLowerCase() === base || l.toLowerCase().startsWith(`${base}-`));
+      if (prefix) return prefix;
+    }
+    const en = modelLangs.find((l) => l.toLowerCase() === "en");
+    return en ?? modelLangs[0] ?? "en";
+  }
+  /**
+   * Opens a live word-streaming TinyASR session for `/ws/speech`.
+   */
+  createStreamingSession(options) {
+    const installedPacks = this.manager.listInstalledTinyAsrPacks();
+    if (installedPacks.length === 0 || !this.manager.isTinyAsrRuntimeReady()) {
+      throw new CloudSpeechError({
+        provider: "local-tinyasr",
+        code: "model_not_installed",
+        message: "Telegram TinyASR is not installed yet. Download it in Settings > Voice & Speech.",
+        retryable: false
+      });
+    }
+    const settings = this.manager.loadSettings();
+    const resolved = options?.packId && installedPacks.includes(options.packId) ? { packId: options.packId, langCode: options.language ?? settings.defaultLanguage } : resolveTinyAsrPackForLanguage(
+      options?.language ?? settings.defaultLanguage,
+      installedPacks,
+      settings.tinyAsrPackId || TINYASR_DEFAULT_PACK_ID
+    );
+    const loaded = this.ensurePackLoaded(resolved.packId);
+    const activeLang = this.pickLanguageForModel(loaded.langs, resolved.langCode);
+    const x = this.ensureWasm();
+    const langAlloc = this.allocCStr(activeLang);
+    const errPtr = x.tinyasr_alloc(512);
+    this.memBytes()[errPtr] = 0;
+    let sessionPtr = 0;
+    let errText = "";
+    try {
+      sessionPtr = x.tinyasr_session_new(
+        loaded.ptr,
+        langAlloc[0],
+        x.tinyasr_clock(),
+        DEFAULT_BEAM,
+        0,
+        errPtr,
+        512
+      );
+      errText = this.readCStr(errPtr);
+    } finally {
+      this.freeAlloc(langAlloc);
+      x.tinyasr_dealloc(errPtr, 512);
+    }
+    if (!sessionPtr) {
+      throw new CloudSpeechError({
+        provider: "local-tinyasr",
+        code: "unavailable",
+        message: `Could not start TinyASR streaming session: ${errText || "unknown error"}`,
+        retryable: false
+      });
+    }
+    if (x.tinyasr_session_set_context && options?.contextPrompt?.trim()) {
+      const ctxAlloc = this.allocCStr(options.contextPrompt.trim().slice(0, 800));
+      const emptyAlloc = this.allocCStr("");
+      try {
+        x.tinyasr_session_set_context(sessionPtr, ctxAlloc[0], emptyAlloc[0], emptyAlloc[0], 1.5);
+      } finally {
+        this.freeAlloc(ctxAlloc);
+        this.freeAlloc(emptyAlloc);
+      }
+    }
+    let committedWords = [];
+    let partialWords = [];
+    let disposed = false;
+    const applyEventsJson = (jsonText) => {
+      if (jsonText) {
+        try {
+          const events = JSON.parse(jsonText);
+          if (Array.isArray(events)) {
+            for (const ev of events) {
+              if (ev.type === "commit" && Array.isArray(ev.words)) {
+                committedWords.push(...ev.words);
+                partialWords = [];
+              } else if (ev.type === "replace" && Array.isArray(ev.words)) {
+                committedWords = [...ev.words];
+                partialWords = [];
+              } else if (ev.type === "partial") {
+                partialWords = [...ev.open ?? [], ...ev.tail ?? []];
+              }
+            }
+          }
+        } catch {
+        }
+      }
+      const committedText = joinTinyAsrWords(committedWords);
+      const partialText = joinTinyAsrWords(partialWords);
+      const fullText = joinTinyAsrWords([...committedWords, ...partialWords]);
+      return { committedText, partialText, fullText };
+    };
+    return {
+      packId: resolved.packId,
+      language: activeLang,
+      pushFloat32: (pcm) => {
+        if (disposed || pcm.length === 0) {
+          return {
+            committedText: joinTinyAsrWords(committedWords),
+            partialText: joinTinyAsrWords(partialWords),
+            fullText: joinTinyAsrWords([...committedWords, ...partialWords])
+          };
+        }
+        const jsonPtr = this.withFloat32Pcm(
+          pcm,
+          (ptr) => x.tinyasr_session_push(sessionPtr, ptr, pcm.length)
+        );
+        return applyEventsJson(this.readCStr(jsonPtr));
+      },
+      pushPcm16: (pcm16Bytes) => {
+        if (disposed || pcm16Bytes.byteLength < 2) {
+          return {
+            committedText: joinTinyAsrWords(committedWords),
+            partialText: joinTinyAsrWords(partialWords),
+            fullText: joinTinyAsrWords([...committedWords, ...partialWords])
+          };
+        }
+        const f32 = pcm16BytesToFloat32(pcm16Bytes);
+        const jsonPtr = this.withFloat32Pcm(
+          f32,
+          (ptr) => x.tinyasr_session_push(sessionPtr, ptr, f32.length)
+        );
+        return applyEventsJson(this.readCStr(jsonPtr));
+      },
+      finish: () => {
+        if (disposed) return joinTinyAsrWords(committedWords);
+        try {
+          const jsonPtr = x.tinyasr_session_finish(sessionPtr);
+          const updated = applyEventsJson(this.readCStr(jsonPtr));
+          return updated.fullText || updated.committedText;
+        } finally {
+          disposed = true;
+          x.tinyasr_session_free(sessionPtr);
+        }
+      },
+      dispose: () => {
+        if (disposed) return;
+        disposed = true;
+        x.tinyasr_session_free(sessionPtr);
+      }
+    };
+  }
+  /**
+   * Offline/batch audio file transcription using TinyASR's bounded-RAM sliding window file API.
+   */
+  transcribeFloat32(options) {
+    const installedPacks = this.manager.listInstalledTinyAsrPacks();
+    if (installedPacks.length === 0 || !this.manager.isTinyAsrRuntimeReady()) {
+      throw new CloudSpeechError({
+        provider: "local-tinyasr",
+        code: "model_not_installed",
+        message: "Telegram TinyASR is not installed yet. Download it in Settings > Voice & Speech.",
+        retryable: false
+      });
+    }
+    const settings = this.manager.loadSettings();
+    const resolved = options.packId && installedPacks.includes(options.packId) ? { packId: options.packId, langCode: options.language ?? settings.defaultLanguage } : resolveTinyAsrPackForLanguage(
+      options.language ?? settings.defaultLanguage,
+      installedPacks,
+      settings.tinyAsrPackId || TINYASR_DEFAULT_PACK_ID
+    );
+    const loaded = this.ensurePackLoaded(resolved.packId);
+    const activeLang = this.pickLanguageForModel(loaded.langs, resolved.langCode);
+    const x = this.ensureWasm();
+    const langAlloc = this.allocCStr(activeLang);
+    const errPtr = x.tinyasr_alloc(512);
+    this.memBytes()[errPtr] = 0;
+    let filePtr = 0;
+    let errText = "";
+    try {
+      filePtr = x.tinyasr_file_new(loaded.ptr, langAlloc[0], DEFAULT_BEAM, errPtr, 512);
+      errText = this.readCStr(errPtr);
+    } finally {
+      this.freeAlloc(langAlloc);
+      x.tinyasr_dealloc(errPtr, 512);
+    }
+    if (!filePtr) {
+      throw new CloudSpeechError({
+        provider: "local-tinyasr",
+        code: "unavailable",
+        message: `Failed to start TinyASR file transcription: ${errText || "unknown error"}`,
+        retryable: false
+      });
+    }
+    try {
+      if (x.tinyasr_file_set_context && options.contextPrompt?.trim()) {
+        const ctxAlloc = this.allocCStr(options.contextPrompt.trim().slice(0, 800));
+        const emptyAlloc = this.allocCStr("");
+        try {
+          x.tinyasr_file_set_context(filePtr, ctxAlloc[0], emptyAlloc[0], emptyAlloc[0], 1.5);
+        } finally {
+          this.freeAlloc(ctxAlloc);
+          this.freeAlloc(emptyAlloc);
+        }
+      }
+      const allWords = [];
+      const drain = () => {
+        for (; ; ) {
+          const resPtr = x.tinyasr_file_next(filePtr);
+          if (!resPtr) break;
+          const raw = this.readCStr(resPtr);
+          if (!raw) continue;
+          try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) allWords.push(...parsed);
+          } catch {
+          }
+        }
+      };
+      const pcm = options.pcm;
+      for (let off = 0; off < pcm.length; off += FILE_CHUNK_SAMPLES) {
+        const chunk = pcm.subarray(off, Math.min(off + FILE_CHUNK_SAMPLES, pcm.length));
+        this.withFloat32Pcm(chunk, (ptr) => {
+          x.tinyasr_file_push(filePtr, ptr, chunk.length);
+        });
+        drain();
+      }
+      x.tinyasr_file_finish(filePtr);
+      drain();
+      return {
+        text: joinTinyAsrWords(allWords),
+        packId: resolved.packId,
+        language: activeLang
+      };
+    } finally {
+      x.tinyasr_file_free(filePtr);
+    }
+  }
+  disposeAll() {
+    if (this.exports) {
+      for (const entry of this.loadedModels.values()) {
+        try {
+          this.exports.tinyasr_free(entry.ptr);
+        } catch {
+        }
+      }
+    }
+    this.loadedModels.clear();
+  }
+};
+var defaultTinyAsrEngine = new TinyAsrEngine();
+
+// server/speech/cohereNanoEngine.ts
+var IDLE_EVICT_MS = 10 * 60 * 1e3;
+var SUPPORTED_LANG_SET = new Set(COHERE_NANO_LANGUAGES.map((l) => l.code));
+var CohereNanoEngine = class {
+  constructor(manager = defaultLocalSpeechModelManager) {
+    this.pipelinePromise = null;
+    this.activePipeline = null;
+    this.idleTimer = null;
+    this.manager = manager;
+    this.manager.registerDisposeHook("local-cohere-nano", () => this.dispose());
+  }
+  bumpIdleEviction() {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      void this.dispose();
+    }, IDLE_EVICT_MS);
+    this.idleTimer.unref?.();
+  }
+  async ensurePipeline() {
+    const manifest = this.manager.readCohereManifest();
+    if (!manifest) {
+      throw new CloudSpeechError({
+        provider: "local-cohere-nano",
+        code: "model_not_installed",
+        message: "Cohere Transcribe 2.0 Nano is not installed yet. Download it in Settings > Voice & Speech.",
+        retryable: false
+      });
+    }
+    if (this.activePipeline) {
+      this.bumpIdleEviction();
+      return this.activePipeline;
+    }
+    if (!this.pipelinePromise) {
+      this.pipelinePromise = (async () => {
+        const transformers = await import("@huggingface/transformers");
+        const pipe = await transformers.pipeline(
+          "automatic-speech-recognition",
+          COHERE_NANO_REPO_ID,
+          {
+            dtype: manifest.dtype,
+            cache_dir: this.manager.getCohereNanoDir(),
+            local_files_only: true
+          }
+        );
+        this.activePipeline = pipe;
+        this.bumpIdleEviction();
+        return pipe;
+      })().catch((err) => {
+        this.pipelinePromise = null;
+        throw new CloudSpeechError({
+          provider: "local-cohere-nano",
+          code: "unavailable",
+          message: `Failed to load Cohere Transcribe 2.0 Nano: ${err instanceof Error ? err.message : String(err)}`,
+          retryable: false,
+          cause: err
+        });
+      });
+    }
+    return this.pipelinePromise;
+  }
+  async transcribeFloat32(options) {
+    if (options.signal?.aborted) {
+      throw new CloudSpeechError({
+        provider: "local-cohere-nano",
+        code: "aborted",
+        message: "Transcription aborted.",
+        retryable: false
+      });
+    }
+    const pipe = await this.ensurePipeline();
+    if (options.signal?.aborted) {
+      throw new CloudSpeechError({
+        provider: "local-cohere-nano",
+        code: "aborted",
+        message: "Transcription aborted.",
+        retryable: false
+      });
+    }
+    const cleanLang = (options.language ?? "").trim().toLowerCase().split(/[-_]/, 1)[0] ?? "";
+    const langOption = cleanLang && cleanLang !== "auto" && SUPPORTED_LANG_SET.has(cleanLang) ? cleanLang : void 0;
+    const callOptions = {
+      transcript_mode: options.transcriptMode ?? "clean",
+      ...langOption ? { language: langOption } : {}
+    };
+    const output = await pipe(options.pcm, callOptions);
+    this.bumpIdleEviction();
+    const text = Array.isArray(output) ? output.map((o) => typeof o?.text === "string" ? o.text.trim() : "").filter(Boolean).join(" ").trim() : typeof output?.text === "string" ? output.text.trim() : "";
+    return {
+      text,
+      language: langOption
+    };
+  }
+  async dispose() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    const pipe = this.activePipeline;
+    this.activePipeline = null;
+    this.pipelinePromise = null;
+    if (pipe) {
+      try {
+        await pipe.dispose();
+      } catch {
+      }
+    }
+  }
+};
+var defaultCohereNanoEngine = new CohereNanoEngine();
 
 // server/speech/CloudSpeech.ts
 init_providerKeyStore();
@@ -121067,15 +123100,21 @@ function buildElevenLabsForm(audioFile, model, language, customWords, hints) {
 function buildMultipartForm(provider, audioFile, model, language, customWords, hints, options) {
   const form = new FormData();
   form.set("model", model);
+  const isWhisper1 = provider === "openai" && model === "whisper-1";
   if (language !== "auto") {
-    form.set(provider === "openai" ? "languages[]" : "language", language);
+    form.set(provider === "openai" && !isWhisper1 ? "languages[]" : "language", language);
   }
-  for (const term of speechRecognitionWords(
+  const recognizedWords = speechRecognitionWords(
     hints,
     customWords.map((w) => w.term),
     provider === "openai" ? (t) => !/[<>\r\n]/.test(t) : void 0
-  )) {
-    form.append(provider === "openai" ? "keywords[]" : "keyterm", term);
+  );
+  if (isWhisper1 && recognizedWords.length > 0) {
+    form.set("prompt", recognizedWords.join(", "));
+  } else {
+    for (const term of recognizedWords) {
+      form.append(provider === "openai" ? "keywords[]" : "keyterm", term);
+    }
   }
   if (provider === "xai") {
     if (language !== "auto") form.set("format", "true");
@@ -121115,19 +123154,28 @@ var CloudSpeech = class {
     this.allowLoopbackForTests = Boolean(options?.allowLoopbackForTests);
   }
   listProviders() {
-    const providers = SPEECH_PROVIDER_IDS.map((id) => ({
+    const providers = CLOUD_SPEECH_PROVIDER_IDS.map((id) => ({
       id,
+      kind: "cloud",
       model: DEFAULT_SPEECH_MODELS[id],
       label: SPEECH_PROVIDER_LABELS[id],
       configured: isProviderConfiguredInStore(id) && Boolean(getResolvedApiKey(id)),
       ...id === "openrouter" ? { zdr: true } : {},
-      supportsStreaming: true
+      supportsStreaming: true,
+      supportsWordStreaming: false,
+      supportsFileUpload: true
     }));
     const firstConfigured = providers.find((p) => p.configured)?.id ?? null;
-    return { providers, defaultProviderId: firstConfigured };
+    return {
+      providers,
+      defaultProviderId: firstConfigured,
+      anyConfigured: firstConfigured !== null,
+      settings: { ...DEFAULT_SPEECH_SETTINGS, defaultProviderId: firstConfigured }
+    };
   }
   resolveDefaultProvider() {
-    return this.listProviders().defaultProviderId;
+    const def = this.listProviders().defaultProviderId;
+    return isCloudSpeechProviderId(def) ? def : null;
   }
   async fetchOpenRouterZdrModels(signal) {
     const now = Date.now();
@@ -121184,21 +123232,22 @@ var CloudSpeech = class {
   }
   async transcribe(input) {
     const startedAt = Date.now();
-    const provider = input.provider ?? this.resolveDefaultProvider();
-    if (!provider) {
+    const requestedProvider = input.provider ?? this.resolveDefaultProvider();
+    if (!requestedProvider || !isCloudSpeechProviderId(requestedProvider)) {
       throw new CloudSpeechError({
-        provider: "openai",
+        provider: requestedProvider ?? "openai",
         code: "missing_key",
-        message: "No BYOK speech provider API key is configured. Add an OpenAI, xAI, OpenRouter, or ElevenLabs key in Settings > Providers.",
+        message: "No cloud speech provider API key is configured. Install a local speech model or add an OpenAI, xAI, OpenRouter, or ElevenLabs key in Settings > Voice & Speech.",
         retryable: false
       });
     }
+    const provider = requestedProvider;
     const apiKey = getResolvedApiKey(provider);
     if (!apiKey) {
       throw new CloudSpeechError({
         provider,
         code: "missing_key",
-        message: `Missing API key for speech provider "${provider}". Configure it in Settings > Providers.`,
+        message: `Missing API key for speech provider "${provider}". Configure it in Settings > Voice & Speech.`,
         retryable: false
       });
     }
@@ -121345,6 +123394,328 @@ var CloudSpeech = class {
 };
 var defaultCloudSpeech = new CloudSpeech();
 
+// server/speech/SpeechService.ts
+var SpeechService = class {
+  constructor(options) {
+    this.cloudSpeech = options?.cloudSpeech ?? defaultCloudSpeech;
+    this.modelManager = options?.modelManager ?? defaultLocalSpeechModelManager;
+    this.tinyAsrEngine = options?.tinyAsrEngine ?? (options?.modelManager ? new TinyAsrEngine(options.modelManager) : defaultTinyAsrEngine);
+    this.cohereNanoEngine = options?.cohereNanoEngine ?? (options?.modelManager ? new CohereNanoEngine(options.modelManager) : defaultCohereNanoEngine);
+  }
+  listProviders() {
+    const settings = this.modelManager.loadSettings();
+    const installedTinyPacks = this.modelManager.listInstalledTinyAsrPacks();
+    const tinyInstalled = this.modelManager.isModelInstalled("local-tinyasr");
+    const cohereInstalled = this.modelManager.isModelInstalled("local-cohere-nano");
+    const localProviders = [
+      {
+        id: "local-tinyasr",
+        kind: "local",
+        model: DEFAULT_SPEECH_MODELS["local-tinyasr"],
+        label: SPEECH_PROVIDER_LABELS["local-tinyasr"],
+        configured: tinyInstalled,
+        installed: tinyInstalled,
+        installedBytes: tinyInstalled ? this.modelManager.getInstalledBytes("local-tinyasr") : 0,
+        activePackId: settings.tinyAsrPackId,
+        installedPacks: installedTinyPacks,
+        supportsStreaming: true,
+        supportsWordStreaming: true,
+        supportsFileUpload: true,
+        sizeLabel: LOCAL_SPEECH_MODEL_CATALOG["local-tinyasr"].sizeLabel,
+        languagesCount: LOCAL_SPEECH_MODEL_CATALOG["local-tinyasr"].languagesCount,
+        recommendedFor: LOCAL_SPEECH_MODEL_CATALOG["local-tinyasr"].recommendedFor,
+        downloadState: this.modelManager.getDownloadState("local-tinyasr")
+      },
+      {
+        id: "local-cohere-nano",
+        kind: "local",
+        model: DEFAULT_SPEECH_MODELS["local-cohere-nano"],
+        label: SPEECH_PROVIDER_LABELS["local-cohere-nano"],
+        configured: cohereInstalled,
+        installed: cohereInstalled,
+        installedBytes: cohereInstalled ? this.modelManager.getInstalledBytes("local-cohere-nano") : 0,
+        supportsStreaming: true,
+        supportsWordStreaming: false,
+        supportsFileUpload: true,
+        sizeLabel: LOCAL_SPEECH_MODEL_CATALOG["local-cohere-nano"].sizeLabel,
+        languagesCount: LOCAL_SPEECH_MODEL_CATALOG["local-cohere-nano"].languagesCount,
+        recommendedFor: LOCAL_SPEECH_MODEL_CATALOG["local-cohere-nano"].recommendedFor,
+        downloadState: this.modelManager.getDownloadState("local-cohere-nano")
+      }
+    ];
+    const cloudList = this.cloudSpeech.listProviders().providers.map(
+      (p) => p.id === "openai" ? {
+        ...p,
+        model: settings.openaiModel,
+        label: settings.openaiModel === "whisper-1" ? "OpenAI \xB7 whisper-1" : "OpenAI \xB7 gpt-transcribe"
+      } : p
+    );
+    const providers = [...localProviders, ...cloudList];
+    let defaultProviderId = null;
+    if (settings.defaultProviderId) {
+      const saved = providers.find((p) => p.id === settings.defaultProviderId && p.configured);
+      if (saved) defaultProviderId = saved.id;
+    }
+    if (!defaultProviderId) {
+      defaultProviderId = providers.find((p) => p.configured)?.id ?? null;
+    }
+    return {
+      providers,
+      defaultProviderId,
+      anyConfigured: defaultProviderId !== null,
+      settings: {
+        ...settings,
+        defaultProviderId
+      }
+    };
+  }
+  getStatus() {
+    const base = this.listProviders();
+    const installedSet = new Set(this.modelManager.listInstalledTinyAsrPacks());
+    return {
+      ...base,
+      tinyAsrPacks: TINYASR_LANGUAGE_PACKS.map((pack) => ({
+        id: pack.id,
+        label: pack.label,
+        languages: pack.languages,
+        languageNames: pack.languageNames,
+        sizeMb: pack.sizeMb,
+        featured: pack.featured,
+        installed: installedSet.has(pack.id)
+      })),
+      cohereLanguages: COHERE_NANO_LANGUAGES,
+      localCatalog: LOCAL_SPEECH_MODEL_CATALOG
+    };
+  }
+  resolveDefaultProvider() {
+    return this.listProviders().defaultProviderId;
+  }
+  isProviderReady(providerId) {
+    const info = this.listProviders().providers.find((p) => p.id === providerId);
+    return Boolean(info?.configured);
+  }
+  updateSettings(patch) {
+    return this.modelManager.saveSettings(patch);
+  }
+  createTinyAsrStreamingSession(options) {
+    return this.tinyAsrEngine.createStreamingSession(options);
+  }
+  /**
+   * Returns the alternate installed LOCAL speech engine when a local engine fails.
+   * STRICT PRIVACY INVARIANT: Never returns a cloud provider.
+   */
+  getLocalFallbackProvider(failed) {
+    const alternate = failed === "local-tinyasr" ? "local-cohere-nano" : "local-tinyasr";
+    return this.modelManager.isModelInstalled(alternate) ? alternate : null;
+  }
+  /**
+   * Returns the best working fallback provider when a CLOUD provider fails.
+   * Prefers an installed local engine first, then another configured cloud provider.
+   */
+  getCloudFallbackProvider(failed) {
+    const { providers } = this.listProviders();
+    const candidate = providers.find((p) => p.id !== failed && p.configured);
+    return candidate ?? null;
+  }
+  buildCloudFallbackSuggestion(failed) {
+    const target = this.getCloudFallbackProvider(failed);
+    if (!target) return null;
+    return {
+      failedProvider: failed,
+      suggestedProvider: target.id,
+      suggestedLabel: target.label,
+      suggestedKind: target.kind,
+      requiresConsent: true
+    };
+  }
+  isFallbackEligibleError(err, signal) {
+    if (signal?.aborted) return false;
+    if (err instanceof CloudSpeechError) {
+      if (err.code === "aborted" || err.code === "invalid_audio" || err.code === "invalid_request") {
+        return false;
+      }
+    }
+    return true;
+  }
+  async transcribe(input) {
+    const settings = this.modelManager.loadSettings();
+    const provider = input.provider ?? this.resolveDefaultProvider();
+    if (!provider) {
+      throw new CloudSpeechError({
+        provider: "local-tinyasr",
+        code: "model_not_installed",
+        message: "No speech-to-text engine is set up yet. Download Telegram TinyASR (34 MB) or Cohere Transcribe 2.0 Nano, or add a cloud API key in Settings > Voice & Speech.",
+        retryable: false
+      });
+    }
+    if (isLocalSpeechProviderId(provider)) {
+      try {
+        return await this.transcribeLocal(provider, input, settings);
+      } catch (primaryErr) {
+        if (settings.localFallbackEnabled && this.isFallbackEligibleError(primaryErr, input.signal)) {
+          const fallbackLocal = this.getLocalFallbackProvider(provider);
+          if (fallbackLocal) {
+            try {
+              const fallbackRes = await this.transcribeLocal(fallbackLocal, input, settings);
+              return {
+                ...fallbackRes,
+                fallbackUsed: true,
+                fallbackFrom: provider
+              };
+            } catch (secondaryErr) {
+              const primaryMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+              const secondaryMsg = secondaryErr instanceof Error ? secondaryErr.message : String(secondaryErr);
+              throw new CloudSpeechError({
+                provider: fallbackLocal,
+                code: secondaryErr instanceof CloudSpeechError ? secondaryErr.code : "unavailable",
+                message: `Both local speech models failed (${SPEECH_PROVIDER_LABELS[provider]}: ${primaryMsg}; ${SPEECH_PROVIDER_LABELS[fallbackLocal]}: ${secondaryMsg}). Local voice audio was not sent to any cloud provider.`,
+                retryable: true,
+                cause: secondaryErr
+              });
+            }
+          }
+        }
+        throw primaryErr;
+      }
+    }
+    const modelOverride = input.model ?? (provider === "openai" ? settings.openaiModel : void 0);
+    try {
+      return await this.cloudSpeech.transcribe({
+        ...input,
+        provider,
+        model: modelOverride,
+        language: input.language ?? settings.defaultLanguage,
+        removeFillers: input.removeFillers ?? settings.removeFillers
+      });
+    } catch (cloudErr) {
+      if (!this.isFallbackEligibleError(cloudErr, input.signal)) {
+        throw cloudErr;
+      }
+      const fallbackTarget = this.getCloudFallbackProvider(provider);
+      if (!fallbackTarget) {
+        throw cloudErr;
+      }
+      if (settings.cloudFallbackMode === "allow" || input.allowCloudFallback === true) {
+        const res = isLocalSpeechProviderId(fallbackTarget.id) ? await this.transcribeLocal(fallbackTarget.id, input, settings) : await this.cloudSpeech.transcribe({
+          ...input,
+          provider: fallbackTarget.id,
+          model: fallbackTarget.id === "openai" ? settings.openaiModel : DEFAULT_SPEECH_MODELS[fallbackTarget.id],
+          language: input.language ?? settings.defaultLanguage,
+          removeFillers: input.removeFillers ?? settings.removeFillers
+        });
+        return {
+          ...res,
+          fallbackUsed: true,
+          fallbackFrom: provider
+        };
+      }
+      if (settings.cloudFallbackMode === "ask") {
+        const suggestion = {
+          failedProvider: provider,
+          suggestedProvider: fallbackTarget.id,
+          suggestedLabel: fallbackTarget.label,
+          suggestedKind: fallbackTarget.kind,
+          requiresConsent: true
+        };
+        if (cloudErr instanceof CloudSpeechError) {
+          throw new CloudSpeechError({
+            provider: cloudErr.provider,
+            code: cloudErr.code,
+            message: cloudErr.message,
+            retryable: true,
+            status: cloudErr.status,
+            fallbackSuggestion: suggestion,
+            cause: cloudErr
+          });
+        }
+        throw new CloudSpeechError({
+          provider,
+          code: "unavailable",
+          message: cloudErr instanceof Error ? cloudErr.message : "Cloud speech transcription failed.",
+          retryable: true,
+          fallbackSuggestion: suggestion,
+          cause: cloudErr
+        });
+      }
+      throw cloudErr;
+    }
+  }
+  async transcribeLocal(provider, input, settings) {
+    const startedAt = Date.now();
+    if (!input.audio || input.audio.byteLength === 0) {
+      throw new CloudSpeechError({
+        provider,
+        code: "invalid_audio",
+        message: "Audio payload is empty.",
+        retryable: false
+      });
+    }
+    if (input.audio.byteLength > MAX_SPEECH_AUDIO_BYTES * 2) {
+      throw new CloudSpeechError({
+        provider,
+        code: "invalid_audio",
+        message: "Audio payload exceeds maximum allowed size.",
+        retryable: false
+      });
+    }
+    let pcm;
+    try {
+      pcm = toFloat32Pcm16k(
+        input.audio,
+        input.encoding ?? "pcm_s16le",
+        input.sampleRate ?? SPEECH_SAMPLE_RATE
+      );
+    } catch (err) {
+      throw new CloudSpeechError({
+        provider,
+        code: "invalid_audio",
+        message: err instanceof Error ? err.message : "Invalid audio encoding.",
+        retryable: false,
+        cause: err
+      });
+    }
+    const customWords = normalizeCustomWordEntries(input.customWords);
+    const requestedLanguage = input.language ?? settings.defaultLanguage;
+    const removeFillers = input.removeFillers ?? settings.removeFillers;
+    let rawText = "";
+    let detectedLang;
+    let modelLabel = DEFAULT_SPEECH_MODELS[provider];
+    if (provider === "local-tinyasr") {
+      const res = this.tinyAsrEngine.transcribeFloat32({
+        pcm,
+        packId: input.packId ?? settings.tinyAsrPackId,
+        language: requestedLanguage,
+        contextPrompt: input.contextPrompt
+      });
+      rawText = res.text.trim();
+      detectedLang = res.language;
+      modelLabel = `tinyasr:${res.packId}`;
+    } else {
+      const res = await this.cohereNanoEngine.transcribeFloat32({
+        pcm,
+        language: requestedLanguage,
+        transcriptMode: settings.cohereTranscriptMode,
+        signal: input.signal
+      });
+      rawText = res.text.trim();
+      detectedLang = res.language;
+      modelLabel = DEFAULT_SPEECH_MODELS["local-cohere-nano"];
+    }
+    const effectiveLang = effectiveSpeechLanguage(detectedLang ?? requestedLanguage);
+    const aliased = applySpeechAliases(rawText, customWords);
+    const text = (removeFillers === false ? aliased : removeSpeechFillerWords(aliased, effectiveLang, input.correctionCue)).trim();
+    return {
+      text,
+      rawText,
+      provider,
+      model: modelLabel,
+      durationMs: Math.max(0, Date.now() - startedAt),
+      language: detectedLang
+    };
+  }
+};
+var defaultSpeechService = new SpeechService();
+
 // server/speech/postProcessing.ts
 init_modelCapabilities();
 init_costLedger();
@@ -121483,11 +123854,14 @@ var defaultSpeechPostProcessing = new SpeechPostProcessing();
 
 // server/speech/routes.ts
 import express22, { Router as Router9 } from "express";
+import { z as z34 } from "zod";
 function errorStatusForCode(code) {
   switch (code) {
     case "missing_key":
     case "rejected_key":
       return 401;
+    case "model_not_installed":
+      return 412;
     case "budget_exceeded":
       return 402;
     case "air_gap_blocked":
@@ -121506,16 +123880,155 @@ function errorStatusForCode(code) {
       return 502;
   }
 }
+var updateSettingsSchema = z34.object({
+  defaultProviderId: z34.enum(SPEECH_PROVIDER_IDS).nullable().optional(),
+  defaultLanguage: z34.string().trim().min(1).max(16).optional(),
+  tinyAsrPackId: z34.string().trim().min(1).max(40).optional(),
+  openaiModel: z34.enum(OPENAI_SPEECH_MODELS).optional(),
+  removeFillers: z34.boolean().optional(),
+  postProcess: z34.boolean().optional(),
+  cohereTranscriptMode: z34.enum(["clean", "verbatim"]).optional(),
+  localFallbackEnabled: z34.boolean().optional(),
+  cloudFallbackMode: z34.enum(CLOUD_FALLBACK_MODES).optional()
+});
+var downloadModelSchema = z34.object({
+  modelId: z34.enum(LOCAL_SPEECH_PROVIDER_IDS),
+  packId: z34.string().trim().min(1).max(40).optional()
+});
+var cancelDownloadSchema = z34.object({
+  modelId: z34.enum(LOCAL_SPEECH_PROVIDER_IDS)
+});
 function createSpeechRouter(options) {
   const router = Router9();
-  const cloudSpeech = options?.cloudSpeech ?? defaultCloudSpeech;
+  const speechService = options?.speechService ?? (options?.cloudSpeech ? new SpeechService({ cloudSpeech: options.cloudSpeech }) : defaultSpeechService);
   const postProcessing = options?.postProcessing ?? defaultSpeechPostProcessing;
   const rawAudioParser = express22.raw({
     type: ["audio/pcm", "audio/wav", "audio/x-wav", "audio/wave", "application/octet-stream"],
     limit: `${Math.ceil(MAX_SPEECH_AUDIO_BYTES / (1024 * 1024))}mb`
   });
+  const audioFileUpload = createDiskUploadMiddleware({
+    maxFileBytes: MAX_SPEECH_UPLOAD_BYTES,
+    maxFiles: 1
+  });
   router.get("/api/speech/providers", (_req, res) => {
-    res.json(cloudSpeech.listProviders());
+    res.json(speechService.listProviders());
+  });
+  router.get("/api/speech/status", (_req, res) => {
+    res.json(speechService.getStatus());
+  });
+  router.put("/api/speech/settings", (req, res) => {
+    const parsed = updateSettingsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Invalid speech settings payload.",
+        details: parsed.error.issues.map((i) => i.message)
+      });
+      return;
+    }
+    if (parsed.data.tinyAsrPackId && !getTinyAsrPackById(parsed.data.tinyAsrPackId)) {
+      res.status(400).json({ error: `Unknown TinyASR pack "${parsed.data.tinyAsrPackId}".` });
+      return;
+    }
+    const settings = speechService.updateSettings(parsed.data);
+    res.json({
+      settings,
+      status: speechService.getStatus()
+    });
+  });
+  router.post("/api/speech/models/download", (req, res) => {
+    const parsed = downloadModelSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Invalid model download request.",
+        details: parsed.error.issues.map((i) => i.message)
+      });
+      return;
+    }
+    const { modelId, packId } = parsed.data;
+    if (modelId === "local-tinyasr" && packId && !getTinyAsrPackById(packId)) {
+      res.status(400).json({ error: `Unknown TinyASR language pack "${packId}".` });
+      return;
+    }
+    const manager = speechService.modelManager;
+    const promise = modelId === "local-tinyasr" ? manager.downloadTinyAsr(packId) : manager.downloadCohereNano();
+    void promise.catch((err) => {
+      console.warn(`[speech] Background model download (${modelId}) failed:`, err);
+    });
+    const state = manager.getDownloadState(modelId) ?? {
+      modelId,
+      packId,
+      phase: "downloading",
+      bytesDownloaded: 0,
+      totalBytes: 0,
+      percent: 0,
+      currentFile: "",
+      message: "Starting download\u2026",
+      updatedAt: Date.now()
+    };
+    res.status(202).json({ accepted: true, downloadState: state });
+  });
+  router.post("/api/speech/models/cancel", (req, res) => {
+    const parsed = cancelDownloadSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid cancel request." });
+      return;
+    }
+    const cancelled = speechService.modelManager.cancelDownload(parsed.data.modelId);
+    res.json({ cancelled, status: speechService.getStatus() });
+  });
+  router.delete("/api/speech/models/:modelId", async (req, res) => {
+    const modelId = req.params.modelId;
+    if (!isLocalSpeechProviderId(modelId)) {
+      res.status(400).json({ error: `Unknown local speech model "${modelId}".` });
+      return;
+    }
+    const packId = typeof req.query.packId === "string" && req.query.packId.trim() ? req.query.packId.trim() : void 0;
+    if (packId && !getTinyAsrPackById(packId)) {
+      res.status(400).json({ error: `Unknown TinyASR pack "${packId}".` });
+      return;
+    }
+    try {
+      await speechService.modelManager.deleteModel(modelId, packId);
+      res.json({ deleted: true, status: speechService.getStatus() });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to remove local speech model."
+      });
+    }
+  });
+  router.get("/api/speech/models/events", (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+    const writeEvent = (event, data) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${event}
+data: ${JSON.stringify(data)}
+
+`);
+    };
+    writeEvent("snapshot", {
+      downloads: speechService.modelManager.getAllDownloadStates(),
+      status: speechService.getStatus()
+    });
+    const unsubscribe = speechService.modelManager.subscribeProgress((state) => {
+      writeEvent("progress", state);
+      if (state.phase === "ready" || state.phase === "error" || state.phase === "cancelled") {
+        writeEvent("snapshot", {
+          downloads: speechService.modelManager.getAllDownloadStates(),
+          status: speechService.getStatus()
+        });
+      }
+    });
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) res.write(": ping\n\n");
+    }, 2e4);
+    heartbeat.unref?.();
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
   });
   router.post("/api/speech/transcribe", rawAudioParser, async (req, res) => {
     try {
@@ -121526,6 +124039,7 @@ function createSpeechRouter(options) {
       let provider;
       let model;
       let language;
+      let packId;
       let removeFillers;
       let postProcess = false;
       let customWords;
@@ -121533,6 +124047,7 @@ function createSpeechRouter(options) {
       let correctionCue;
       let councilId;
       let budgetCapUsd;
+      let allowCloudFallback;
       if (Buffer.isBuffer(req.body)) {
         audio = new Uint8Array(req.body.buffer, req.body.byteOffset, req.body.byteLength);
         if (contentType.includes("wav")) encoding = "wav";
@@ -121550,11 +124065,16 @@ function createSpeechRouter(options) {
         if (typeof qModel === "string" && qModel.trim()) model = qModel.trim();
         const qLang = req.query.language;
         if (typeof qLang === "string" && qLang.trim()) language = qLang.trim();
+        const qPack = req.query.packId;
+        if (typeof qPack === "string" && qPack.trim()) packId = qPack.trim();
         if (req.query.removeFillers === "false" || req.query.removeFillers === "0") {
           removeFillers = false;
         }
         if (req.query.postProcess === "true" || req.query.postProcess === "1") {
           postProcess = true;
+        }
+        if (req.query.allowCloudFallback === "true" || req.query.allowCloudFallback === "1") {
+          allowCloudFallback = true;
         }
         if (typeof req.query.contextPrompt === "string") contextPrompt = req.query.contextPrompt;
       } else {
@@ -121579,8 +124099,10 @@ function createSpeechRouter(options) {
         }
         if (typeof body.model === "string" && body.model.trim()) model = body.model.trim();
         if (typeof body.language === "string" && body.language.trim()) language = body.language.trim();
+        if (typeof body.packId === "string" && body.packId.trim()) packId = body.packId.trim();
         if (typeof body.removeFillers === "boolean") removeFillers = body.removeFillers;
         if (body.postProcess === true) postProcess = true;
+        if (body.allowCloudFallback === true) allowCloudFallback = true;
         if (Array.isArray(body.customWords)) {
           customWords = body.customWords;
         }
@@ -121597,19 +124119,21 @@ function createSpeechRouter(options) {
       let result;
       let finalText;
       try {
-        result = await cloudSpeech.transcribe({
+        result = await speechService.transcribe({
           audio,
           sampleRate,
           encoding,
           provider,
           model,
           language,
+          packId,
           removeFillers,
           customWords,
           contextPrompt,
           correctionCue,
           councilId,
           budgetCapUsd,
+          allowCloudFallback,
           signal: abortController.signal
         });
         finalText = result.text;
@@ -121634,7 +124158,9 @@ function createSpeechRouter(options) {
         rawText: result.rawText,
         provider: result.provider,
         model: result.model,
-        durationMs: result.durationMs
+        durationMs: result.durationMs,
+        ...result.language ? { language: result.language } : {},
+        ...result.fallbackUsed ? { fallbackUsed: true, fallbackFrom: result.fallbackFrom } : {}
       });
     } catch (err) {
       if (err instanceof CloudSpeechError) {
@@ -121642,7 +124168,8 @@ function createSpeechRouter(options) {
           error: err.message,
           code: err.code,
           provider: err.provider,
-          retryable: err.retryable
+          retryable: err.retryable,
+          ...err.fallbackSuggestion ? { fallbackSuggestion: err.fallbackSuggestion } : {}
         });
         return;
       }
@@ -121652,6 +124179,91 @@ function createSpeechRouter(options) {
       });
     }
   });
+  router.post(
+    "/api/speech/transcribe-file",
+    audioFileUpload.single("file"),
+    async (req, res) => {
+      const file = req.file;
+      try {
+        if (!file || !file.path) {
+          res.status(400).json({ error: 'An audio file upload ("file") is required.' });
+          return;
+        }
+        const body = req.body ?? {};
+        let provider;
+        if (typeof body.provider === "string" && body.provider.trim()) {
+          if (!isSpeechProviderId(body.provider.trim())) {
+            res.status(400).json({ error: `Unsupported speech provider "${body.provider}".` });
+            return;
+          }
+          provider = body.provider.trim();
+        }
+        const language = typeof body.language === "string" && body.language.trim() ? body.language.trim() : void 0;
+        const packId = typeof body.packId === "string" && body.packId.trim() ? body.packId.trim() : void 0;
+        const removeFillers = body.removeFillers === "false" || body.removeFillers === false ? false : void 0;
+        const contextPrompt = typeof body.contextPrompt === "string" ? body.contextPrompt : void 0;
+        const allowCloudFallback = body.allowCloudFallback === "true" || body.allowCloudFallback === true ? true : void 0;
+        const abortController = new AbortController();
+        const onClose = () => {
+          if (!req.complete && !res.writableEnded) abortController.abort();
+        };
+        req.on("close", onClose);
+        try {
+          const pcm16 = await decodeAudioFileToPcm16WithFfmpeg(file.path, {
+            signal: abortController.signal
+          });
+          if (pcm16.byteLength === 0) {
+            res.status(400).json({ error: "Uploaded audio file contains no decodable audio." });
+            return;
+          }
+          const result = await speechService.transcribe({
+            audio: pcm16,
+            sampleRate: SPEECH_SAMPLE_RATE,
+            encoding: "pcm_s16le",
+            provider,
+            language,
+            packId,
+            removeFillers,
+            contextPrompt,
+            allowCloudFallback,
+            signal: abortController.signal
+          });
+          if (abortController.signal.aborted || res.writableEnded) return;
+          res.json({
+            text: result.text,
+            rawText: result.rawText,
+            provider: result.provider,
+            model: result.model,
+            durationMs: result.durationMs,
+            fileName: file.originalname,
+            ...result.language ? { language: result.language } : {},
+            ...result.fallbackUsed ? { fallbackUsed: true, fallbackFrom: result.fallbackFrom } : {}
+          });
+        } finally {
+          req.off("close", onClose);
+        }
+      } catch (err) {
+        if (err instanceof CloudSpeechError) {
+          res.status(errorStatusForCode(err.code)).json({
+            error: err.message,
+            code: err.code,
+            provider: err.provider,
+            retryable: err.retryable,
+            ...err.fallbackSuggestion ? { fallbackSuggestion: err.fallbackSuggestion } : {}
+          });
+          return;
+        }
+        res.status(500).json({
+          error: err instanceof Error ? err.message : "Audio file transcription failed.",
+          code: "unavailable"
+        });
+      } finally {
+        if (file) {
+          await cleanupUploadedFiles([file]);
+        }
+      }
+    }
+  );
   return router;
 }
 
@@ -121675,7 +124287,7 @@ function sendJson2(ws, payload) {
 }
 function attachSpeechWebSocket(httpServer, options) {
   const wsPath = options?.path ?? SPEECH_WS_PATH;
-  const cloudSpeech = options?.cloudSpeech ?? defaultCloudSpeech;
+  const speechService = options?.speechService ?? (options?.cloudSpeech ? new SpeechService({ cloudSpeech: options.cloudSpeech }) : defaultSpeechService);
   const postProcessing = options?.postProcessing ?? defaultSpeechPostProcessing;
   const maxAudioBytes = options?.maxAudioBytes ?? MAX_SPEECH_AUDIO_BYTES;
   const maxSessionMs = options?.maxSessionMs ?? MAX_SPEECH_SESSION_MS;
@@ -121720,6 +124332,13 @@ function attachSpeechWebSocket(httpServer, options) {
       if (abort && !active.abortController.signal.aborted) {
         active.abortController.abort(new Error("Speech session cancelled."));
       }
+      if (active.tinyAsrStream) {
+        try {
+          active.tinyAsrStream.dispose();
+        } catch {
+        }
+        active.tinyAsrStream = void 0;
+      }
       active.chunks.length = 0;
     };
     const finalizeSession = async () => {
@@ -121727,9 +124346,11 @@ function attachSpeechWebSocket(httpServer, options) {
       const active = session;
       active.finalizing = true;
       clearTimeout(active.maxTimer);
-      const combined = Buffer.concat(active.chunks, active.totalBytes);
-      active.chunks.length = 0;
-      if (combined.byteLength === 0) {
+      if (active.totalBytes === 0) {
+        if (active.tinyAsrStream) {
+          active.tinyAsrStream.dispose();
+          active.tinyAsrStream = void 0;
+        }
         session = null;
         sendJson2(ws, {
           type: "error",
@@ -121741,21 +124362,78 @@ function attachSpeechWebSocket(httpServer, options) {
         return;
       }
       try {
-        const result = await cloudSpeech.transcribe({
-          audio: new Uint8Array(combined.buffer, combined.byteOffset, combined.byteLength),
-          sampleRate: active.sampleRate,
-          encoding: "pcm_s16le",
-          provider: active.provider,
-          model: active.model,
-          language: active.language,
-          removeFillers: active.removeFillers,
-          customWords: active.customWords,
-          contextPrompt: active.contextPrompt,
-          correctionCue: active.correctionCue,
-          councilId: active.councilId,
-          budgetCapUsd: active.budgetCapUsd,
-          signal: active.abortController.signal
-        });
+        let result;
+        if (active.provider === "local-tinyasr" && active.tinyAsrStream) {
+          const streamHandle = active.tinyAsrStream;
+          active.tinyAsrStream = void 0;
+          try {
+            const rawText = streamHandle.finish().trim();
+            const customWords = normalizeCustomWordEntries(active.customWords);
+            const aliased = applySpeechAliases(rawText, customWords);
+            const effLang = effectiveSpeechLanguage(streamHandle.language);
+            const text = (active.removeFillers === false ? aliased : removeSpeechFillerWords(aliased, effLang, active.correctionCue)).trim();
+            result = {
+              text,
+              rawText,
+              provider: "local-tinyasr",
+              model: `tinyasr:${streamHandle.packId}`,
+              durationMs: Math.max(0, Date.now() - active.startedAt),
+              ...active.fallbackFrom ? { fallbackUsed: true, fallbackFrom: active.fallbackFrom } : {}
+            };
+            active.chunks.length = 0;
+          } catch (tinyFinishErr) {
+            const fallbackLocal = active.retainChunksForLocalFallback ? speechService.getLocalFallbackProvider("local-tinyasr") : null;
+            if (!fallbackLocal || active.chunks.length === 0) {
+              active.chunks.length = 0;
+              throw tinyFinishErr;
+            }
+            const combined = Buffer.concat(active.chunks, active.totalBytes);
+            active.chunks.length = 0;
+            const fallbackRes = await speechService.transcribe({
+              audio: new Uint8Array(combined.buffer, combined.byteOffset, combined.byteLength),
+              sampleRate: active.sampleRate,
+              encoding: "pcm_s16le",
+              provider: fallbackLocal,
+              language: active.language,
+              removeFillers: active.removeFillers,
+              customWords: active.customWords,
+              contextPrompt: active.contextPrompt,
+              correctionCue: active.correctionCue,
+              councilId: active.councilId,
+              budgetCapUsd: active.budgetCapUsd,
+              signal: active.abortController.signal
+            });
+            result = {
+              ...fallbackRes,
+              fallbackUsed: true,
+              fallbackFrom: "local-tinyasr"
+            };
+          }
+        } else {
+          const combined = Buffer.concat(active.chunks, active.totalBytes);
+          active.chunks.length = 0;
+          const transcribed = await speechService.transcribe({
+            audio: new Uint8Array(combined.buffer, combined.byteOffset, combined.byteLength),
+            sampleRate: active.sampleRate,
+            encoding: "pcm_s16le",
+            provider: active.provider,
+            model: active.model,
+            language: active.language,
+            packId: active.packId,
+            removeFillers: active.removeFillers,
+            customWords: active.customWords,
+            contextPrompt: active.contextPrompt,
+            correctionCue: active.correctionCue,
+            councilId: active.councilId,
+            budgetCapUsd: active.budgetCapUsd,
+            allowCloudFallback: active.allowCloudFallback,
+            signal: active.abortController.signal
+          });
+          result = {
+            ...transcribed,
+            ...active.fallbackFrom && !transcribed.fallbackUsed ? { fallbackUsed: true, fallbackFrom: active.fallbackFrom } : {}
+          };
+        }
         if (active.cancelled || active.abortController.signal.aborted) {
           return;
         }
@@ -121782,7 +124460,8 @@ function attachSpeechWebSocket(httpServer, options) {
           rawText: result.rawText,
           provider: result.provider,
           model: result.model,
-          durationMs: result.durationMs
+          durationMs: result.durationMs,
+          ...result.fallbackUsed ? { fallbackUsed: true, fallbackFrom: result.fallbackFrom } : {}
         });
       } catch (err) {
         if (active.cancelled || active.abortController.signal.aborted) {
@@ -121794,7 +124473,8 @@ function attachSpeechWebSocket(httpServer, options) {
             sessionId: active.sessionId,
             code: err.code,
             message: err.message,
-            retryable: err.retryable
+            retryable: err.retryable,
+            ...err.fallbackSuggestion ? { fallbackSuggestion: err.fallbackSuggestion } : {}
           });
         } else {
           sendJson2(ws, {
@@ -121840,8 +124520,50 @@ function attachSpeechWebSocket(httpServer, options) {
           });
           return;
         }
-        session.chunks.push(buf);
         session.totalBytes += buf.byteLength;
+        if (session.tinyAsrStream) {
+          if (session.retainChunksForLocalFallback) {
+            session.chunks.push(buf);
+          }
+          try {
+            const update = session.tinyAsrStream.pushPcm16(
+              new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+            );
+            const liveText = update.fullText.trim();
+            if (liveText && liveText !== session.lastPartialText) {
+              session.lastPartialText = liveText;
+              sendJson2(ws, {
+                type: "partial",
+                sessionId: session.sessionId,
+                text: liveText
+              });
+            }
+          } catch (err) {
+            const fallbackLocal = session.retainChunksForLocalFallback ? speechService.getLocalFallbackProvider("local-tinyasr") : null;
+            if (fallbackLocal) {
+              try {
+                session.tinyAsrStream.dispose();
+              } catch {
+              }
+              session.tinyAsrStream = void 0;
+              session.fallbackFrom = "local-tinyasr";
+              session.provider = fallbackLocal;
+              session.model = DEFAULT_SPEECH_MODELS[fallbackLocal];
+              return;
+            }
+            const sid = session.sessionId;
+            cleanupSession(true);
+            sendJson2(ws, {
+              type: "error",
+              sessionId: sid,
+              code: "unavailable",
+              message: err instanceof Error ? err.message : "TinyASR streaming failed.",
+              retryable: true
+            });
+          }
+          return;
+        }
+        session.chunks.push(buf);
         return;
       }
       let msg;
@@ -121902,19 +124624,100 @@ function attachSpeechWebSocket(httpServer, options) {
           }
           provider = msg.provider;
         } else {
-          provider = cloudSpeech.resolveDefaultProvider();
+          provider = speechService.resolveDefaultProvider();
         }
-        if (!provider || !getResolvedApiKey(provider)) {
+        if (!provider) {
           sendJson2(ws, {
             type: "error",
             sessionId,
-            code: "missing_key",
-            message: provider ? `Missing API key for speech provider "${provider}".` : "No BYOK speech provider API key is configured.",
+            code: "model_not_installed",
+            message: "No speech engine is configured yet. Download TinyASR or Cohere Transcribe 2.0 Nano, or add a cloud API key.",
             retryable: false
           });
           return;
         }
-        const model = (typeof msg.model === "string" ? msg.model.trim() : "") || DEFAULT_SPEECH_MODELS[provider];
+        const settings = speechService.modelManager.loadSettings();
+        let fallbackFrom;
+        if (isLocalSpeechProviderId(provider)) {
+          if (!speechService.modelManager.isModelInstalled(provider)) {
+            const localFallback = settings.localFallbackEnabled ? speechService.getLocalFallbackProvider(provider) : null;
+            if (localFallback) {
+              fallbackFrom = provider;
+              provider = localFallback;
+            } else {
+              sendJson2(ws, {
+                type: "error",
+                sessionId,
+                code: "model_not_installed",
+                message: provider === "local-tinyasr" ? "Telegram TinyASR is not downloaded yet. Open Voice & Speech settings to download it (~34 MB)." : "Cohere Transcribe 2.0 Nano is not downloaded yet. Open Voice & Speech settings to download it.",
+                retryable: false
+              });
+              return;
+            }
+          }
+        } else if (!getResolvedApiKey(provider)) {
+          const cloudFallback = speechService.getCloudFallbackProvider(provider);
+          if (cloudFallback && (settings.cloudFallbackMode === "allow" || msg.allowCloudFallback === true)) {
+            fallbackFrom = provider;
+            provider = cloudFallback.id;
+          } else if (cloudFallback && settings.cloudFallbackMode === "ask") {
+            sendJson2(ws, {
+              type: "error",
+              sessionId,
+              code: "missing_key",
+              message: `Missing API key for speech provider "${provider}".`,
+              retryable: true,
+              fallbackSuggestion: {
+                failedProvider: provider,
+                suggestedProvider: cloudFallback.id,
+                suggestedLabel: cloudFallback.label,
+                suggestedKind: cloudFallback.kind,
+                requiresConsent: true
+              }
+            });
+            return;
+          } else {
+            sendJson2(ws, {
+              type: "error",
+              sessionId,
+              code: "missing_key",
+              message: `Missing API key for speech provider "${provider}".`,
+              retryable: false
+            });
+            return;
+          }
+        }
+        let tinyAsrStream;
+        let model = (typeof msg.model === "string" && !fallbackFrom ? msg.model.trim() : "") || (provider === "openai" ? settings.openaiModel : DEFAULT_SPEECH_MODELS[provider]);
+        if (provider === "local-tinyasr") {
+          try {
+            tinyAsrStream = speechService.createTinyAsrStreamingSession({
+              packId: typeof msg.packId === "string" ? msg.packId : settings.tinyAsrPackId,
+              language: typeof msg.language === "string" ? msg.language : settings.defaultLanguage,
+              contextPrompt: typeof msg.contextPrompt === "string" ? msg.contextPrompt : void 0
+            });
+            model = `tinyasr:${tinyAsrStream.packId}`;
+          } catch (err) {
+            const localFallback = settings.localFallbackEnabled ? speechService.getLocalFallbackProvider("local-tinyasr") : null;
+            if (localFallback) {
+              fallbackFrom = "local-tinyasr";
+              provider = localFallback;
+              model = DEFAULT_SPEECH_MODELS[localFallback];
+            } else {
+              sendJson2(ws, {
+                type: "error",
+                sessionId,
+                code: err instanceof CloudSpeechError ? err.code : "unavailable",
+                message: err instanceof Error ? err.message : "Unable to start TinyASR stream.",
+                retryable: false
+              });
+              return;
+            }
+          }
+        }
+        const retainChunksForLocalFallback = Boolean(
+          provider === "local-tinyasr" && settings.localFallbackEnabled && speechService.getLocalFallbackProvider("local-tinyasr")
+        );
         const abortController = new AbortController();
         const maxTimer = setTimeout(() => {
           void finalizeSession();
@@ -121924,23 +124727,35 @@ function attachSpeechWebSocket(httpServer, options) {
           sessionId,
           provider,
           model,
-          language: typeof msg.language === "string" ? msg.language : void 0,
+          language: typeof msg.language === "string" ? msg.language : settings.defaultLanguage,
+          packId: typeof msg.packId === "string" ? msg.packId : settings.tinyAsrPackId,
           sampleRate: msg.sampleRate,
-          removeFillers: msg.removeFillers,
-          postProcess: Boolean(msg.postProcess),
+          removeFillers: msg.removeFillers ?? settings.removeFillers,
+          postProcess: msg.postProcess ?? settings.postProcess,
           customWords: Array.isArray(msg.customWords) ? msg.customWords : void 0,
           contextPrompt: typeof msg.contextPrompt === "string" ? msg.contextPrompt : void 0,
           correctionCue: typeof msg.correctionCue === "string" ? msg.correctionCue : void 0,
           councilId: typeof msg.councilId === "string" ? msg.councilId : void 0,
           budgetCapUsd: typeof msg.budgetCapUsd === "number" ? msg.budgetCapUsd : void 0,
+          allowCloudFallback: msg.allowCloudFallback === true ? true : void 0,
+          retainChunksForLocalFallback,
+          fallbackFrom,
           abortController,
+          startedAt: Date.now(),
           chunks: [],
           totalBytes: 0,
           finalizing: false,
           cancelled: false,
-          maxTimer
+          maxTimer,
+          tinyAsrStream
         };
-        sendJson2(ws, { type: "ready", sessionId, provider, model });
+        sendJson2(ws, {
+          type: "ready",
+          sessionId,
+          provider,
+          model,
+          ...fallbackFrom ? { fallbackFrom } : {}
+        });
         return;
       }
       if (msg.type === "stop") {
@@ -121981,14 +124796,14 @@ init_airGapGuard();
 // server/routes/authoringRoutes.ts
 init_protocol();
 import express23 from "express";
-import { z as z34 } from "zod";
+import { z as z35 } from "zod";
 init_libraryDb();
 init_workspaceStore();
 
 // server/engine/manuscriptImporter.ts
 init_libraryDeduplicator();
 import crypto51 from "node:crypto";
-import path37 from "node:path";
+import path39 from "node:path";
 import mammoth from "mammoth";
 var DOI_REGEX = /\b(10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+)\b/g;
 function cleanDoi(raw) {
@@ -122154,7 +124969,7 @@ ${footnoteDefs.join("\n")}`;
 function inferTitleFromMarkdown(markdown, filename) {
   const h1 = markdown.match(/^#\s+(.+)$/m)?.[1]?.trim();
   if (h1) return h1.replace(/[*_`]/g, "").slice(0, 140);
-  const base = path37.basename(filename, path37.extname(filename)).replace(/[_-]+/g, " ").trim();
+  const base = path39.basename(filename, path39.extname(filename)).replace(/[_-]+/g, " ").trim();
   return (base || "Imported Manuscript").slice(0, 140);
 }
 function countWords4(text) {
@@ -122216,7 +125031,7 @@ function matchLibraryDocs(markdown, detectedDois, citationKeys, libraryDocs) {
   return Array.from(matched.values());
 }
 async function parseImportedManuscript(buffer, filename, libraryDocs) {
-  const ext = path37.extname(filename).toLowerCase();
+  const ext = path39.extname(filename).toLowerCase();
   const contentHash = crypto51.createHash("sha256").update(buffer).digest("hex");
   let format = "md";
   let markdown = "";
@@ -122300,17 +125115,17 @@ async function parseImportedManuscript(buffer, filename, libraryDocs) {
 
 // server/routes/authoringRoutes.ts
 var MAX_MANUSCRIPT_BYTES = 25 * 1024 * 1024;
-var LinkLibraryDocSchema = z34.object({
-  docId: z34.string().trim().min(1, "docId is required").max(200),
-  pageNumber: z34.number().int().min(1).max(1e5).optional(),
-  excerpt: z34.string().max(4e3).optional()
+var LinkLibraryDocSchema = z35.object({
+  docId: z35.string().trim().min(1, "docId is required").max(200),
+  pageNumber: z35.number().int().min(1).max(1e5).optional(),
+  excerpt: z35.string().max(4e3).optional()
 });
-var CommitImportedManuscriptSchema = z34.object({
-  title: z34.string().trim().min(1, "Title is required").max(140),
-  markdown: z34.string().max(2e6),
-  mode: z34.enum(["new", "replace"]).default("new"),
-  councilId: z34.string().trim().max(200).optional(),
-  matchedLibraryDocIds: z34.array(z34.string().trim().min(1).max(200)).max(200).optional()
+var CommitImportedManuscriptSchema = z35.object({
+  title: z35.string().trim().min(1, "Title is required").max(140),
+  markdown: z35.string().max(2e6),
+  mode: z35.enum(["new", "replace"]).default("new"),
+  councilId: z35.string().trim().max(200).optional(),
+  matchedLibraryDocIds: z35.array(z35.string().trim().min(1).max(200)).max(200).optional()
 });
 function nextEvidenceId(evidence) {
   let maxNum = 0;
@@ -122482,7 +125297,7 @@ function createAuthoringRouter() {
 
 // server/routes/cslRoutes.ts
 import { Router as Router10 } from "express";
-import { z as z35 } from "zod";
+import { z as z36 } from "zod";
 
 // server/engine/customCslParser.ts
 import crypto52 from "node:crypto";
@@ -122609,9 +125424,9 @@ function parseCustomCslXml(rawXml, filenameHint) {
 }
 
 // server/routes/cslRoutes.ts
-var UploadCslBodySchema = z35.object({
-  xml: z35.string().min(20, "Please provide valid CSL XML content.").max(524288),
-  filename: z35.string().trim().max(240).optional()
+var UploadCslBodySchema = z36.object({
+  xml: z36.string().min(20, "Please provide valid CSL XML content.").max(524288),
+  filename: z36.string().trim().max(240).optional()
 });
 var SAMPLE_PREVIEW_EVIDENCE = {
   id: "ev-1",
@@ -122936,10 +125751,10 @@ async function startServer() {
     });
     res.json(diagnostics);
   });
-  const PruneFeatureCacheSchema = z36.object({
-    maxBytes: z36.number().int().min(0).max(1073741824).optional(),
-    clearL1: z36.boolean().optional(),
-    feature: z36.string().trim().min(1).max(80).optional()
+  const PruneFeatureCacheSchema = z37.object({
+    maxBytes: z37.number().int().min(0).max(1073741824).optional(),
+    clearL1: z37.boolean().optional(),
+    feature: z37.string().trim().min(1).max(80).optional()
   });
   app.post("/api/system/diagnostics/prune-feature-cache", (req, res) => {
     const parsed = PruneFeatureCacheSchema.safeParse(req.body ?? {});
@@ -124387,12 +127202,12 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path38.resolve(process.cwd(), "dist");
+    const distDir = path40.resolve(process.cwd(), "dist");
     app.use(
       express24.static(distDir, {
         etag: true,
         setHeaders: (res, filePath) => {
-          const rel = path38.relative(distDir, filePath).replace(/\\/g, "/");
+          const rel = path40.relative(distDir, filePath).replace(/\\/g, "/");
           if (rel.startsWith("assets/")) {
             res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
           } else if (rel === "index.html") {
@@ -124406,7 +127221,7 @@ async function startServer() {
     });
     app.get("*", (_req, res) => {
       res.setHeader("Cache-Control", "no-cache");
-      res.sendFile(path38.join(distDir, "index.html"));
+      res.sendFile(path40.join(distDir, "index.html"));
     });
   }
   app.use("/api", (err, _req, res, next) => {

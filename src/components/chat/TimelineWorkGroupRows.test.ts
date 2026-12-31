@@ -5,6 +5,7 @@ import {
   filterWorkEntries,
   formatWorkingTimerNow,
   isWorkEntryPendingQuestion,
+  partitionWorkEntries,
   shouldRenderWorkGroupRow,
   summarizeWorkGroup,
   WORK_GROUP_FILTER_MODES,
@@ -103,4 +104,18 @@ test('describeWorkGroupLiveStatus and formatWorkingTimerNow produce calm status 
   assert.equal(formatWorkingTimerNow(start, Date.parse('2026-12-22T10:00:15.000Z')), '15s');
   assert.equal(formatWorkingTimerNow(start, Date.parse('2026-12-22T10:02:05.000Z')), '2m 5s');
   assert.equal(formatWorkingTimerNow('not-a-date', 1000), '0s');
+});
+
+test('partitionWorkEntries separates reasoning traces from actions and summarizes completed research steps clearly', () => {
+  const entries: TimelineWorkEntry[] = [
+    { id: 'r1', itemType: 'reasoning', title: 'Thought', reasoningText: 'Planning queries', status: 'completed' },
+    { id: 's1', itemType: 'search', title: 'Search 1', query: 'scaling', status: 'completed' },
+    { id: 's2', itemType: 'search', title: 'Search 2', query: 'verifier', status: 'completed' },
+    { id: 'rd1', itemType: 'resource_read', title: 'Read paper', resourcePath: 'arxiv.org', status: 'completed' },
+  ];
+
+  const { reasoning, actions } = partitionWorkEntries(entries);
+  assert.equal(reasoning.length, 1);
+  assert.equal(actions.length, 3);
+  assert.equal(describeWorkGroupLiveStatus(actions), '2 searches · 1 read');
 });

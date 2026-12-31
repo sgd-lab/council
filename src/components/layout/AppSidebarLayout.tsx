@@ -11,10 +11,12 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent,
   type ReactNode,
 } from 'react';
 import {
   AlertTriangle,
+  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -22,17 +24,22 @@ import {
   Maximize2,
   Minimize2,
   PanelLeftOpen,
-  Radio,
   ShieldAlert,
-  XCircle,
 } from 'lucide-react';
 import {
   SubagentMascotBadge,
   TopologyStarIcon,
 } from '../icons';
+import {
+  buildAgentTreeVisualRows,
+  formatAgentDisplayName,
+  formatCompactAgentModel,
+  getAgentRoleSubtitle,
+  isAgentLiveStatus,
+  summarizeAgentSwarm,
+} from '../../design/agentSidebarHelpers';
 import { cn } from '../../lib/utils';
 import { workspaceAreaProps } from '../../lib/workspaceFocus';
-import { flattenSubagentTree } from '../../stores/threadStreamReducer';
 import {
   DEFAULT_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
@@ -49,105 +56,106 @@ import {
 const STATUS_META: Readonly<
   Record<
     SubagentDisplayStatus,
-    { readonly label: string; readonly dotClass: string; readonly textClass: string }
+    { readonly label: string; readonly textClass: string }
   >
 > = {
+  idle: {
+    label: 'Standby',
+    textClass: 'text-muted-foreground',
+  },
   running: {
-    label: 'Running',
-    dotClass: 'bg-signal-active',
+    label: 'Working',
     textClass: 'text-signal-active',
   },
   streaming: {
     label: 'Streaming',
-    dotClass: 'bg-accent',
-    textClass: 'text-accent',
+    textClass: 'text-signal-active',
   },
   waiting: {
-    label: 'Waiting',
-    dotClass: 'bg-signal-warn',
+    label: 'Needs input',
     textClass: 'text-signal-warn',
   },
   queued: {
     label: 'Queued',
-    dotClass: 'bg-ink-faint',
-    textClass: 'text-ink-muted',
+    textClass: 'text-muted-foreground',
   },
   completed: {
-    label: 'Completed',
-    dotClass: 'bg-signal-done',
+    label: 'Done',
     textClass: 'text-signal-done',
   },
   failed: {
     label: 'Failed',
-    dotClass: 'bg-signal-error',
     textClass: 'text-signal-error',
   },
   'rate-limited': {
     label: 'Rate-limited',
-    dotClass: 'bg-signal-warn',
     textClass: 'text-signal-warn',
   },
   cancelled: {
     label: 'Cancelled',
-    dotClass: 'bg-hairline-strong',
     textClass: 'text-ink-faint',
   },
   interrupted: {
     label: 'Interrupted',
-    dotClass: 'bg-signal-warn',
     textClass: 'text-signal-warn',
   },
 };
 
-function SubagentStatusIcon({
-  status,
-  role,
-  label,
-}: {
-  status: SubagentDisplayStatus;
-  role?: string | null;
-  label?: string | null;
-}) {
-  const overlay =
-    status === 'running' ? (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
-        <Spinner size="xs" className="size-2 text-signal-active" />
-      </span>
-    ) : status === 'streaming' ? (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
-        <Radio className="size-2 text-accent" aria-hidden="true" />
-      </span>
-    ) : status === 'waiting' ? (
-      <span className="absolute -bottom-0.5 -right-0.5 size-2 rounded-full bg-signal-warn ring-1 ring-surface" aria-hidden="true" />
-    ) : status === 'queued' ? (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
-        <Clock className="size-2 text-ink-faint" aria-hidden="true" />
-      </span>
-    ) : status === 'completed' ? (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface ring-1 ring-done-border/70">
-        <Check className="size-2 text-signal-done stroke-[2.5]" aria-hidden="true" />
-      </span>
-    ) : status === 'failed' ? (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
-        <AlertTriangle className="size-2 text-signal-error" aria-hidden="true" />
-      </span>
-    ) : status === 'rate-limited' ? (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
-        <ShieldAlert className="size-2 text-signal-warn" aria-hidden="true" />
-      </span>
-    ) : (
-      <span className="absolute -bottom-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-surface">
-        <XCircle className="size-2 text-ink-faint" aria-hidden="true" />
+function AgentRowStatusIndicator({ status }: { status: SubagentDisplayStatus }) {
+  if (status === 'running' || status === 'streaming') {
+    return (
+      <span
+        className="inline-flex items-center justify-center shrink-0"
+        aria-label={STATUS_META[status].label}
+      >
+        <Spinner size="xs" className="text-signal-active" />
       </span>
     );
-
+  }
+  if (status === 'waiting') {
+    return (
+      <span className="text-[10.5px] font-medium text-signal-warn shrink-0">
+        Input
+      </span>
+    );
+  }
+  if (status === 'rate-limited') {
+    return (
+      <ShieldAlert
+        className="size-3.5 text-signal-warn shrink-0"
+        aria-label="Rate-limited"
+      />
+    );
+  }
+  if (status === 'completed') {
+    return (
+      <Check
+        className="size-3.5 text-signal-done shrink-0 stroke-[2.25]"
+        aria-label="Completed"
+      />
+    );
+  }
+  if (status === 'failed') {
+    return (
+      <AlertTriangle
+        className="size-3.5 text-signal-error shrink-0"
+        aria-label="Failed"
+      />
+    );
+  }
+  if (status === 'queued') {
+    return (
+      <Clock
+        className="size-3 text-ink-faint shrink-0"
+        aria-label="Queued"
+      />
+    );
+  }
+  // Idle / standby / cancelled: zero status dots — reveal a quiet chevron on hover/focus.
   return (
-    <SubagentMascotBadge
-      role={role}
-      title={label}
-      size="sm"
-      statusIndicator={overlay}
-      tooltipTitle={`${label ?? role ?? 'Subagent'} · ${status}`}
+    <ChevronRight
+      className="size-3.5 text-muted-foreground opacity-0 group-hover/agent:opacity-100 group-focus-within/agent:opacity-100 transition-opacity duration-150 shrink-0"
+      aria-hidden="true"
     />
   );
 }
@@ -156,15 +164,21 @@ export interface SubagentTreeProps {
   nodes: ReadonlyArray<SubagentTreeNode>;
   activeThreadId?: string | null;
   onSelectNode?: (node: SubagentTreeNode) => void;
+  onOpenFullAgentsView?: () => void;
   defaultExpandAll?: boolean;
   className?: string;
 }
 
-/** Virtualized nested subagent tree rendering 100+ deeply nested child subagents cleanly. */
+/**
+ * Virtualized Research Council Agents tree inspired by T3 Code & Linear Agents:
+ * clear focal status header, unobstructed 28px geometric specialist icons,
+ * 1px architectural tree guide rails, honest idle vs. live states, and keyboard navigation.
+ */
 export const NestedSubagentTree = memo(function NestedSubagentTree({
   nodes,
   activeThreadId,
   onSelectNode,
+  onOpenFullAgentsView,
   defaultExpandAll = false,
   className,
 }: SubagentTreeProps) {
@@ -181,29 +195,50 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
     seed(nodes);
     return initial;
   });
+  const [filterMode, setFilterMode] = useState<'all' | 'active'>('all');
+  const [focusedIndex, setFocusedIndex] = useState<number>(-1);
+  const rowRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
-  const flatRows = useMemo(
-    () => flattenSubagentTree(nodes, expandedIds, true),
-    [nodes, expandedIds],
+  const summary = useMemo(() => summarizeAgentSwarm(nodes), [nodes]);
+
+  // Reset active-only filter automatically once a live run returns to standby
+  useEffect(() => {
+    if (!summary.isLive && filterMode === 'active') {
+      setFilterMode('all');
+    }
+  }, [summary.isLive, filterMode]);
+
+  const visualRows = useMemo(
+    () =>
+      buildAgentTreeVisualRows(nodes, expandedIds, {
+        activeOnly: filterMode === 'active' && summary.isLive,
+        autoExpandRoot: true,
+      }),
+    [nodes, expandedIds, filterMode, summary.isLive],
   );
 
   const virtual = useVirtualRows({
-    totalCount: flatRows.length,
-    estimatedRowHeight: 30,
+    totalCount: visualRows.length,
+    estimatedRowHeight: 48,
     overscan: 10,
-    defaultViewportHeight: 240,
+    defaultViewportHeight: 320,
   });
 
   const visibleRows =
-    flatRows.length > 0 && virtual.endIndex >= virtual.startIndex
-      ? flatRows.slice(virtual.startIndex, virtual.endIndex + 1)
+    visualRows.length > 0 && virtual.endIndex >= virtual.startIndex
+      ? visualRows.slice(virtual.startIndex, virtual.endIndex + 1)
       : [];
 
-  const toggleExpanded = useCallback((id: string) => {
+  const toggleExpanded = useCallback((id: string, currentlyExpanded: boolean) => {
     setExpandedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (currentlyExpanded) {
+        next.delete(id);
+        next.add(`__collapsed:${id}`);
+      } else {
+        next.delete(`__collapsed:${id}`);
+        next.add(id);
+      }
       return next;
     });
   }, []);
@@ -223,26 +258,52 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
   }, [nodes]);
 
   const collapseAll = useCallback(() => {
-    setExpandedIds(new Set());
-  }, []);
-
-  const totalCount = useMemo(() => {
-    let count = 0;
-    const walk = (list: ReadonlyArray<SubagentTreeNode>) => {
-      for (const n of list) {
-        count += 1;
-        walk(n.children);
-      }
-    };
-    walk(nodes);
-    return count;
+    const collapsed = new Set<string>();
+    for (const root of nodes) {
+      collapsed.add(`__collapsed:${root.id}`);
+    }
+    setExpandedIds(collapsed);
   }, [nodes]);
+
+  const handleTreeKeyDown = useCallback(
+    (e: KeyboardEvent<HTMLDivElement>) => {
+      if (visualRows.length === 0) return;
+      const current = focusedIndex >= 0 ? focusedIndex : 0;
+      const row = visualRows[current];
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        const nextIdx = Math.min(visualRows.length - 1, current + 1);
+        setFocusedIndex(nextIdx);
+        rowRefs.current.get(nextIdx)?.focus();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        const prevIdx = Math.max(0, current - 1);
+        setFocusedIndex(prevIdx);
+        rowRefs.current.get(prevIdx)?.focus();
+      } else if (e.key === 'ArrowRight' && row && row.hasChildren && !row.expanded) {
+        e.preventDefault();
+        toggleExpanded(row.node.id, false);
+      } else if (e.key === 'ArrowLeft' && row && row.hasChildren && row.expanded) {
+        e.preventDefault();
+        toggleExpanded(row.node.id, true);
+      }
+    },
+    [focusedIndex, toggleExpanded, visualRows],
+  );
 
   if (nodes.length === 0) {
     return (
-      <div className="px-3 py-6 flex flex-col items-center text-center gap-1.5 text-[11px] text-muted-foreground">
-        <TopologyStarIcon className="size-5 text-ink-faint" aria-hidden="true" />
-        <span>No delegated subagents active.</span>
+      <div className="px-3 py-8 flex flex-col items-center text-center gap-2 text-muted-foreground">
+        <span className="size-8 rounded-lg border border-sidebar-border bg-surface/60 inline-flex items-center justify-center">
+          <TopologyStarIcon className="size-4 text-ink-faint" aria-hidden="true" />
+        </span>
+        <div className="space-y-0.5">
+          <p className="text-[12px] font-medium text-foreground">No agents in this session</p>
+          <p className="text-[11px] text-muted-foreground">
+            Open a research session to inspect its specialists.
+          </p>
+        </div>
       </div>
     );
   }
@@ -250,52 +311,162 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
   return (
     <div
       data-slot="subagent-tree"
-      data-total-nodes={totalCount}
+      data-total-nodes={summary.total}
+      data-active-nodes={summary.active}
+      data-live={summary.isLive ? 'true' : 'false'}
       data-visible-rows={visibleRows.length}
       className={cn('flex flex-col min-h-0', className)}
     >
-      <div className="flex items-center justify-between gap-1 px-2.5 py-1 border-b border-sidebar-border/70 text-[11px] text-muted-foreground">
-        <span className="font-mono tabular-nums">
-          {totalCount} subagent{totalCount === 1 ? '' : 's'}
-        </span>
-        <div className="flex items-center gap-0.5">
-          <Button
-            variant="ghost"
-            size="icon-tiny"
-            onClick={expandAll}
-            title="Expand all subagents"
-            aria-label="Expand all subagents"
-            data-testid="subagent-expand-all"
-          >
-            <Maximize2 className="size-3" aria-hidden="true" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-tiny"
-            onClick={collapseAll}
-            title="Collapse all subagents"
-            aria-label="Collapse all subagents"
-            data-testid="subagent-collapse-all"
-          >
-            <Minimize2 className="size-3" aria-hidden="true" />
-          </Button>
+      {/* Focal Status Header — clear reading anchor & honest Standby vs Working state */}
+      <div className="px-1.5 pb-2 mb-1 border-b border-sidebar-border/80 shrink-0">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              {summary.isLive && (
+                <Spinner size="xs" className="text-signal-active shrink-0" />
+              )}
+              <span
+                data-testid="agents-swarm-headline"
+                className="text-[12.5px] font-semibold tracking-[-0.01em] text-foreground truncate"
+              >
+                {summary.headline}
+              </span>
+            </div>
+            <p
+              data-testid="agents-swarm-subline"
+              className="text-[11px] text-muted-foreground tabular-nums mt-0.5 truncate"
+            >
+              {summary.subline}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            {summary.hasNestedChildren && (
+              <>
+                <Button
+                  variant="ghost"
+                  size="icon-tiny"
+                  onClick={expandAll}
+                  title="Expand all specialists"
+                  aria-label="Expand all specialists"
+                  data-testid="subagent-expand-all"
+                >
+                  <Maximize2 className="size-3" aria-hidden="true" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-tiny"
+                  onClick={collapseAll}
+                  title="Collapse all specialists"
+                  aria-label="Collapse all specialists"
+                  data-testid="subagent-collapse-all"
+                >
+                  <Minimize2 className="size-3" aria-hidden="true" />
+                </Button>
+              </>
+            )}
+            {onOpenFullAgentsView && (
+              <button
+                type="button"
+                onClick={onOpenFullAgentsView}
+                title="Open full Agents workbench"
+                aria-label="Open full Agents workbench"
+                data-testid="agents-open-full-view"
+                className="size-6 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-sidebar-row-active transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <ArrowUpRight className="size-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
+
+        {/* Working vs All filter — only appears during active multi-agent runs */}
+        {summary.isLive && summary.total > 3 && (
+          <div
+            role="group"
+            aria-label="Filter agents"
+            className="mt-2 inline-flex items-center gap-1 rounded-md bg-sidebar-row-active/60 p-0.5 text-[11px]"
+          >
+            <button
+              type="button"
+              onClick={() => setFilterMode('all')}
+              className={cn(
+                'px-2 py-0.5 rounded-[5px] font-medium transition-colors',
+                filterMode === 'all'
+                  ? 'bg-surface text-foreground shadow-2xs'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              All <span className="font-mono tabular-nums opacity-70">{summary.total}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterMode('active')}
+              className={cn(
+                'px-2 py-0.5 rounded-[5px] font-medium transition-colors',
+                filterMode === 'active'
+                  ? 'bg-surface text-foreground shadow-2xs'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              Active{' '}
+              <span className="font-mono tabular-nums text-signal-active">{summary.active}</span>
+            </button>
+          </div>
+        )}
       </div>
 
+      {/* Virtualized Architectural Specialist Tree */}
       <div
         ref={virtual.containerRef}
         onScroll={virtual.onScroll}
+        onKeyDown={handleTreeKeyDown}
         role="tree"
-        aria-label="Nested subagent tree"
+        aria-label="Research council specialists"
         data-testid="subagent-tree-scroller"
-        className="virtualized-scroller flex-1 overflow-y-auto min-h-0 px-0.5 py-1"
+        className="virtualized-scroller flex-1 overflow-y-auto min-h-0 py-1"
       >
         {virtual.topSpacerHeight > 0 && (
           <div style={{ height: virtual.topSpacerHeight }} aria-hidden="true" />
         )}
-        {visibleRows.map(({ node, hasChildren, expanded }) => {
+        {visibleRows.map((row, localIdx) => {
+          const { node, hasChildren, expanded, isLastSibling, ancestorGuides } = row;
+          const rowIndex = virtual.startIndex + localIdx;
           const meta = STATUS_META[node.status];
-          const isSelected = Boolean(activeThreadId && node.threadId === activeThreadId);
+          const isSelected = Boolean(
+            activeThreadId && (node.id === activeThreadId || node.threadId === activeThreadId),
+          );
+          const isLive = isAgentLiveStatus(node.status);
+          const displayName = formatAgentDisplayName(node.label, node.role, node.displayName);
+          const compactModel = formatCompactAgentModel(node.model);
+          const roleSubtitle = getAgentRoleSubtitle(node.role, node.label, node.subtitle);
+          const secondaryLine =
+            (node.status === 'running' || node.status === 'streaming') && node.currentAction
+              ? node.currentAction
+              : node.status === 'failed' && node.lastError
+                ? node.lastError
+                : roleSubtitle;
+          const secondaryToneClass =
+            node.status === 'failed' && node.lastError
+              ? 'text-signal-error'
+              : (node.status === 'running' || node.status === 'streaming') && node.currentAction
+                ? 'text-ink-secondary'
+                : 'text-muted-foreground';
+
+          // Depth 0 (Coordinator) anchors flush at left: 6px so its 28px icon centers at x=20px.
+          // Child rows keep their highlight surface strictly to the right of the 1px architectural spine.
+          const clampedDepth = Math.min(node.depth, 3);
+          const rowMarginLeftPx = clampedDepth === 0 ? 0 : 28 + (clampedDepth - 1) * 20;
+          const guideStepPx = 20;
+          const rootSpineX = 20;
+
+          const tooltipParts = [
+            displayName,
+            meta.label,
+            compactModel || null,
+            node.currentAction || roleSubtitle,
+          ].filter(Boolean);
+
           return (
             <div
               key={node.id}
@@ -306,46 +477,124 @@ export const NestedSubagentTree = memo(function NestedSubagentTree({
               data-subagent-id={node.id}
               data-subagent-status={node.status}
               data-subagent-depth={node.depth}
-              style={{ paddingLeft: `${Math.min(node.depth, 3) * 12 + 4}px` }}
-              className={cn(
-                'h-[30px] flex items-center gap-1 pr-1.5 rounded-md text-xs transition-colors',
-                isSelected
-                  ? 'bg-sidebar-row-active text-foreground font-medium light:ring-1 light:ring-inset light:ring-sidebar-border/70'
-                  : 'text-ink-secondary hover:bg-sidebar-row-active/60 hover:text-foreground',
-              )}
+              className="relative group/agent"
             >
-              {hasChildren ? (
-                <Button
-                  variant="ghost"
-                  size="icon-tiny"
-                  onClick={() => toggleExpanded(node.id)}
-                  aria-label={expanded ? `Collapse ${node.label}` : `Expand ${node.label}`}
-                  className="size-4 p-0 text-muted-foreground hover:text-foreground shrink-0"
-                >
-                  {expanded ? (
-                    <ChevronDown className="size-3" aria-hidden="true" />
-                  ) : (
-                    <ChevronRight className="size-3" aria-hidden="true" />
+              {/* Architectural 1px tree guides for nested specialists */}
+              {clampedDepth >= 1 && (
+                <>
+                  {ancestorGuides.map((continues, levelIdx) =>
+                    continues ? (
+                      <span
+                        key={levelIdx}
+                        aria-hidden="true"
+                        style={{ left: `${rootSpineX + levelIdx * guideStepPx}px` }}
+                        className="pointer-events-none absolute top-0 bottom-0 w-px bg-hairline-strong/80"
+                      />
+                    ) : null,
                   )}
-                </Button>
-              ) : (
-                <span className="w-4 shrink-0" aria-hidden="true" />
+                  {/* Vertical connector to current row + crisp rounded L-elbow */}
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      left: `${rootSpineX + (clampedDepth - 1) * guideStepPx}px`,
+                      height: isLastSibling ? '19px' : '100%',
+                    }}
+                    className="pointer-events-none absolute top-0 w-px bg-hairline-strong/80"
+                  />
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      left: `${rootSpineX + (clampedDepth - 1) * guideStepPx}px`,
+                      top: '18px',
+                      width: '8px',
+                      height: '6px',
+                    }}
+                    className="pointer-events-none absolute border-l border-b border-hairline-strong/80 rounded-bl-[5px]"
+                  />
+                </>
               )}
 
-              <button
-                type="button"
-                onClick={() => onSelectNode?.(node)}
-                className="flex-1 min-w-0 flex items-center gap-1.5 text-left rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
-                title={`${node.label} · ${meta.label}${node.model ? ` · ${node.model}` : ''}`}
-              >
-                <SubagentStatusIcon status={node.status} role={node.role} label={node.label} />
-                <span className="truncate flex-1">{node.label}</span>
-                {node.activeDescendants > 0 && (
-                  <span className="font-mono tabular-nums text-[10px] px-1 rounded bg-accent-tint text-accent shrink-0">
-                    {node.activeDescendants}
-                  </span>
+              <div
+                style={{ marginLeft: `${rowMarginLeftPx}px` }}
+                className={cn(
+                  'relative min-h-[46px] flex items-center gap-2.5 pl-1.5 pr-1.5 py-1.5 rounded-lg transition-colors duration-150',
+                  isSelected
+                    ? 'bg-sidebar-row-active text-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70'
+                    : isLive
+                      ? 'bg-signal-active/[0.06] hover:bg-signal-active/[0.11] text-foreground'
+                      : 'hover:bg-sidebar-row-active/65 text-foreground',
                 )}
-              </button>
+              >
+                <button
+                  ref={(el) => {
+                    if (el) rowRefs.current.set(rowIndex, el);
+                    else rowRefs.current.delete(rowIndex);
+                  }}
+                  type="button"
+                  onFocus={() => setFocusedIndex(rowIndex)}
+                  onClick={() => onSelectNode?.(node)}
+                  title={tooltipParts.join(' · ')}
+                  className="flex-1 min-w-0 flex items-center gap-2.5 text-left rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <SubagentMascotBadge
+                    role={node.role}
+                    title={node.label}
+                    size="md"
+                    tooltipTitle={displayName}
+                    className={cn(
+                      isLive && 'ring-1 ring-signal-active/35',
+                    )}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={cn(
+                          'text-[12.5px] leading-[1.25] truncate',
+                          clampedDepth === 0 || isSelected || isLive
+                            ? 'font-medium text-foreground'
+                            : 'font-medium text-foreground/90',
+                        )}
+                      >
+                        {displayName}
+                      </span>
+                      {!expanded && node.activeDescendants > 0 && (
+                        <span className="font-mono tabular-nums text-[10.5px] text-signal-active shrink-0">
+                          {node.activeDescendants}
+                        </span>
+                      )}
+                    </div>
+                    <p
+                      className={cn(
+                        'text-[11px] leading-[1.3] truncate mt-0.5',
+                        secondaryToneClass,
+                      )}
+                    >
+                      {secondaryLine}
+                    </p>
+                  </div>
+                </button>
+
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <AgentRowStatusIndicator status={node.status} />
+                  {hasChildren && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleExpanded(node.id, expanded);
+                      }}
+                      aria-label={expanded ? `Collapse ${displayName}` : `Expand ${displayName}`}
+                      className="size-5 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-sidebar-row-active transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      {expanded ? (
+                        <ChevronDown className="size-3.5" aria-hidden="true" />
+                      ) : (
+                        <ChevronRight className="size-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           );
         })}
@@ -392,45 +641,6 @@ export const AppSidebarLayout = memo(function AppSidebarLayout({
   const setRailCollapsed = useUiLayoutStore((s) => s.setRailCollapsed);
 
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
-  const [hoverPeekOpen, setHoverPeekOpen] = useState(false);
-  const peekOpenTimerRef = useRef<number | null>(null);
-  const peekCloseTimerRef = useRef<number | null>(null);
-
-  const clearPeekTimers = useCallback(() => {
-    if (peekOpenTimerRef.current !== null) {
-      window.clearTimeout(peekOpenTimerRef.current);
-      peekOpenTimerRef.current = null;
-    }
-    if (peekCloseTimerRef.current !== null) {
-      window.clearTimeout(peekCloseTimerRef.current);
-      peekCloseTimerRef.current = null;
-    }
-  }, []);
-
-  const schedulePeekOpen = useCallback(() => {
-    if (!collapsed) return;
-    clearPeekTimers();
-    peekOpenTimerRef.current = window.setTimeout(() => {
-      peekOpenTimerRef.current = null;
-      setHoverPeekOpen(true);
-    }, 160);
-  }, [collapsed, clearPeekTimers]);
-
-  const schedulePeekClose = useCallback(() => {
-    clearPeekTimers();
-    peekCloseTimerRef.current = window.setTimeout(() => {
-      peekCloseTimerRef.current = null;
-      setHoverPeekOpen(false);
-    }, 200);
-  }, [clearPeekTimers]);
-
-  useEffect(() => {
-    if (!collapsed) {
-      clearPeekTimers();
-      setHoverPeekOpen(false);
-    }
-    return clearPeekTimers;
-  }, [collapsed, clearPeekTimers]);
 
   const draggingRef = useRef(false);
 
@@ -545,42 +755,22 @@ export const AppSidebarLayout = memo(function AppSidebarLayout({
       {/* Mobile sidebar host (drawer rendered inside LeftNavigationRail) */}
       <div className="lg:hidden">{sidebarContent}</div>
 
-      {/* Left-edge hover-peek sensor + floating sidebar overlay when desktop sidebar is collapsed */}
+      {/* Fixed left-[8px] SidebarRestoreHandle when desktop sidebar is collapsed */}
       {collapsed && (
-        <>
-          <div
-            aria-hidden="true"
-            data-testid="sidebar-hover-peek-sensor"
-            onMouseEnter={schedulePeekOpen}
-            onMouseLeave={schedulePeekClose}
-            className="print:hidden hidden lg:block fixed left-0 top-[52px] bottom-0 w-2.5 z-30"
-          />
-          {hoverPeekOpen && (
-            <div
-              data-testid="sidebar-hover-peek-overlay"
-              onMouseEnter={clearPeekTimers}
-              onMouseLeave={schedulePeekClose}
-              style={{ width: `${sidebarWidth}px` }}
-              className="print:hidden hidden lg:flex fixed left-2 top-[52px] bottom-2 z-40 rounded-xl border border-border-strong bg-surface shadow-xl overflow-hidden"
+        <div className="print:hidden hidden lg:flex fixed left-[8px] top-[10px] z-40">
+          <Tooltip content="Expand sidebar">
+            <Button
+              variant="outline"
+              size="icon-sm"
+              onClick={handleRestoreSidebar}
+              aria-label="Expand navigation sidebar"
+              data-testid="sidebar-restore-handle"
+              className="shadow-sm bg-surface/95 backdrop-blur-xs"
             >
-              <div className="flex-1 min-h-0 flex w-full overflow-hidden">{sidebarContent}</div>
-            </div>
-          )}
-          <div className="print:hidden hidden lg:flex fixed left-[8px] top-[10px] z-40">
-            <Tooltip content="Expand sidebar">
-              <Button
-                variant="outline"
-                size="icon-sm"
-                onClick={handleRestoreSidebar}
-                aria-label="Expand navigation sidebar"
-                data-testid="sidebar-restore-handle"
-                className="shadow-sm bg-surface/95 backdrop-blur-xs"
-              >
-                <PanelLeftOpen className="size-3.5" aria-hidden="true" />
-              </Button>
-            </Tooltip>
-          </div>
-        </>
+              <PanelLeftOpen className="size-3.5" aria-hidden="true" />
+            </Button>
+          </Tooltip>
+        </div>
       )}
 
       <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-surface">

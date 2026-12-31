@@ -142,7 +142,7 @@ export const ChatHeaderBar = memo(function ChatHeaderBar({
     : session?.title || 'Untitled Research';
 
   return (
-    <header className="h-[52px] shrink-0 border-b border-hairline px-3 flex items-center justify-between gap-2 bg-surface">
+    <header className="h-[42px] shrink-0 border-b border-hairline px-3 flex items-center justify-between gap-2 bg-surface">
       <div className="min-w-0 flex-1 max-w-[360px]">
         {inlineRenaming && session ? (
           <form
@@ -321,7 +321,10 @@ export const ChatHeaderBar = memo(function ChatHeaderBar({
             data-testid="chat-pinned-memory-btn"
             className="gap-1 px-2"
           >
-            <Pin className="size-3.5 text-accent" aria-hidden="true" />
+            <Pin
+              className={cn('size-3.5', pinnedMemoryCount > 0 ? 'text-accent' : 'text-ink-muted')}
+              aria-hidden="true"
+            />
             {pinnedMemoryCount > 0 && (
               <span className="font-mono tabular-nums text-[11px] text-ink-secondary">
                 {pinnedMemoryCount}
@@ -329,17 +332,6 @@ export const ChatHeaderBar = memo(function ChatHeaderBar({
             )}
           </Button>
         )}
-
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          onClick={onStartNewChat}
-          title="New research chat"
-          aria-label="New research chat"
-        >
-          <Plus className="size-4" aria-hidden="true" />
-        </Button>
 
         <Menu>
           <MenuTrigger

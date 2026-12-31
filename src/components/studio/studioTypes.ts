@@ -13,6 +13,7 @@ import type { ReportExcerptPayload } from '../RichReportEditor';
 import type { InlineDiffProposal } from '../InlineDiffBanner';
 import type { ChatManuscriptActionPayload } from '../../council/manuscriptPatch';
 import type { LibraryDocument } from '../../council/client';
+import type { RightPanelTabId } from '../../stores/uiLayoutStore';
 
 export type ReportSurfaceMode = 'document' | 'matrix' | 'review' | 'source';
 export type ReportFontStyle = 'serif' | 'sans';
@@ -55,6 +56,9 @@ export interface ReportStudioViewProps {
   onSessionUpdated?: (session: CouncilSession) => void;
   surfaceMode?: ReportSurfaceMode;
   onChangeSurfaceMode?: (mode: ReportSurfaceMode) => void;
+  activeRightPanelTab?: RightPanelTabId;
+  onSelectRightPanelTab?: (tab: RightPanelTabId) => void;
+  hasPdfDoc?: boolean;
   theme?: CouncilTheme;
   onChangeTheme?: (theme: CouncilTheme) => void;
   readingMode?: boolean;

@@ -249,6 +249,14 @@ export function buildCommandPaletteActions({
       onSelect: () => handleOpenSettingsSection('providers'),
     },
     {
+      id: 'open-speech-settings',
+      group: 'Actions',
+      icon: 'action',
+      label: 'Settings · Voice & Speech-to-Text',
+      hint: 'Telegram TinyASR (34 MB local), Cohere Transcribe 2.0 Nano, or Cloud API keys',
+      onSelect: () => handleOpenSettingsSection('speech'),
+    },
+    {
       id: 'open-diagnostics',
       group: 'Actions',
       icon: 'action',

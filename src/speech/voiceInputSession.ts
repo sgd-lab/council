@@ -1,26 +1,35 @@
 /**
  * React bridge binding `VoiceInputController`, `createBrowserPcmCapture`, `openSpeechWsStream`,
- * and an off-React level history pub/sub (`Float32Array`) so waveform/canvas meters animate
- * at 20 Hz with ZERO React re-renders.
+ * global `useSpeechStore` (local TinyASR / Cohere Nano + Cloud BYOK), audio file upload
+ * transcription, and an off-React level history pub/sub (`Float32Array`) so waveform/canvas
+ * meters animate at 20 Hz with ZERO React re-renders.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createBrowserPcmCapture, type BrowserPcmCaptureController } from './browserPcmCapture';
 import {
-  DEFAULT_SPEECH_PROVIDERS,
-  fetchSpeechProviders,
+  SPEECH_PROVIDER_STORAGE_KEY,
+  useSpeechStore,
+} from './speechStore';
+import {
+  SpeechClientError,
   openSpeechWsStream,
+  transcribeAudioFallback,
+  transcribeAudioFile,
+  type SpeechFileTranscriptionResult,
   type SpeechProviderId,
   type SpeechProviderInfo,
 } from './speechWsClient';
 import {
   IDLE_VOICE_STATE,
   VoiceInputController,
+  resolveTranscriptCommit,
   type VoiceDraftSnapshot,
   type VoiceInputState,
 } from './voiceInputController';
 
-export const SPEECH_PROVIDER_STORAGE_KEY = 'council:speech-provider:v1';
+export { SPEECH_PROVIDER_STORAGE_KEY };
+
 const LEVEL_HISTORY_SIZE = 128;
 
 export interface VoiceLevelBus {
@@ -58,47 +67,43 @@ export function backgroundVoiceInput(): VoiceInputController | null {
   return activeBackgroundController;
 }
 
-function loadSavedProviderId(): SpeechProviderId {
-  if (typeof window === 'undefined') return 'openai';
-  try {
-    const raw = window.localStorage.getItem(SPEECH_PROVIDER_STORAGE_KEY);
-    if (raw === 'openai' || raw === 'xai' || raw === 'openrouter' || raw === 'elevenlabs') {
-      return raw;
-    }
-  } catch {
-    // ignore
-  }
-  return 'openai';
-}
-
 export interface UseVoiceInputSessionOptions {
   readonly ownerKey: string;
   readonly getText: () => string;
   readonly setDraftText: (nextText: string) => void;
   readonly onDraftCommitted?: () => void;
+  /** When true, bypasses the first-click setup modal (e.g. inside Settings test bench). */
+  readonly skipFirstClickSetupModal?: boolean;
 }
 
 export interface VoiceInputSessionHandle {
   readonly state: VoiceInputState;
   readonly providers: ReadonlyArray<SpeechProviderInfo>;
   readonly selectedProvider: SpeechProviderId;
+  readonly anyConfigured: boolean;
+  readonly uploadingFile: boolean;
   readonly setSelectedProvider: (id: SpeechProviderId) => void;
+  readonly openSetupModal: () => void;
   readonly levelBus: VoiceLevelBus;
   readonly start: () => Promise<void>;
   readonly stop: () => Promise<void>;
   readonly cancel: () => void;
+  readonly acceptCloudFallback: (mode: 'always' | 'once') => Promise<void>;
+  readonly transcribeFile: (file: File) => Promise<SpeechFileTranscriptionResult | null>;
 }
 
 export function useVoiceInputSession(
   options: UseVoiceInputSessionOptions,
 ): VoiceInputSessionHandle {
   const [state, setState] = useState<VoiceInputState>(IDLE_VOICE_STATE);
-  const [providers, setProviders] = useState<ReadonlyArray<SpeechProviderInfo>>(
-    DEFAULT_SPEECH_PROVIDERS,
-  );
-  const [selectedProvider, setSelectedProviderState] = useState<SpeechProviderId>(
-    loadSavedProviderId,
-  );
+  const [uploadingFile, setUploadingFile] = useState(false);
+
+  const providers = useSpeechStore((s) => s.providers);
+  const selectedProvider = useSpeechStore((s) => s.selectedProvider);
+  const anyConfigured = useSpeechStore((s) => s.anyConfigured);
+  const setGlobalProvider = useSpeechStore((s) => s.setSelectedProvider);
+  const openGlobalSetupModal = useSpeechStore((s) => s.openSetupModal);
+  const ensureLoaded = useSpeechStore((s) => s.ensureLoaded);
 
   const optionsRef = useRef(options);
   optionsRef.current = options;
@@ -112,6 +117,7 @@ export function useVoiceInputSession(
 
   const captureRef = useRef<BrowserPcmCaptureController | null>(null);
   const controllerRef = useRef<VoiceInputController | null>(null);
+  const pendingUploadFileRef = useRef<File | null>(null);
 
   if (!controllerRef.current) {
     const capture = createBrowserPcmCapture({
@@ -139,8 +145,25 @@ export function useVoiceInputSession(
       startCapture: () => capture.start(),
       stopCapture: () => capture.stop(),
       cancelCapture: () => capture.cancel(),
-      openStream: (streamParams) => openSpeechWsStream(streamParams),
-      getProvider: () => providerRef.current,
+      openStream: (streamParams) => {
+        const speechState = useSpeechStore.getState();
+        return openSpeechWsStream({
+          ...streamParams,
+          language: speechState.settings.defaultLanguage,
+          packId:
+            streamParams.provider === 'local-tinyasr'
+              ? speechState.settings.tinyAsrPackId
+              : undefined,
+          removeFillers: speechState.settings.removeFillers,
+          postProcess: speechState.settings.postProcess,
+        });
+      },
+      getProvider: () => {
+        const store = useSpeechStore.getState();
+        const chosen = store.providers.find((p) => p.id === providerRef.current);
+        if (chosen?.configured) return chosen.id;
+        return store.defaultProviderId ?? providerRef.current;
+      },
       readDraft: (): VoiceDraftSnapshot => {
         const text = optionsRef.current.getText();
         return {
@@ -167,22 +190,8 @@ export function useVoiceInputSession(
   }
 
   useEffect(() => {
-    let cancelled = false;
-    void fetchSpeechProviders().then((res) => {
-      if (cancelled) return;
-      setProviders(res.providers);
-      if (res.defaultProviderId && res.providers.some((p) => p.id === res.defaultProviderId)) {
-        const currentSaved = res.providers.find((p) => p.id === providerRef.current);
-        if (!currentSaved?.configured) {
-          setSelectedProviderState(res.defaultProviderId);
-          providerRef.current = res.defaultProviderId;
-        }
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    void ensureLoaded();
+  }, [ensureLoaded]);
 
   useEffect(() => {
     return () => {
@@ -193,30 +202,214 @@ export function useVoiceInputSession(
     };
   }, []);
 
-  const setSelectedProvider = useCallback((id: SpeechProviderId) => {
-    providerRef.current = id;
-    setSelectedProviderState(id);
-    if (typeof window !== 'undefined') {
-      try {
-        window.localStorage.setItem(SPEECH_PROVIDER_STORAGE_KEY, id);
-      } catch {
-        // ignore
-      }
+  const setSelectedProvider = useCallback(
+    (id: SpeechProviderId) => {
+      providerRef.current = id;
+      setGlobalProvider(id);
+    },
+    [setGlobalProvider],
+  );
+
+  const start = useCallback(async () => {
+    const store = useSpeechStore.getState();
+    let configured = store.anyConfigured;
+    if (!store.loaded) {
+      const fresh = await store.refresh();
+      configured = Boolean(fresh?.anyConfigured);
     }
+
+    if (!configured && !optionsRef.current.skipFirstClickSetupModal) {
+      openGlobalSetupModal(() => {
+        void controllerRef.current?.start();
+      });
+      return;
+    }
+
+    await controllerRef.current!.start();
+  }, [openGlobalSetupModal]);
+
+  const stop = useCallback(() => controllerRef.current!.stop(), []);
+  const cancel = useCallback(() => {
+    pendingUploadFileRef.current = null;
+    controllerRef.current!.cancel();
   }, []);
 
-  const start = useCallback(() => controllerRef.current!.start(), []);
-  const stop = useCallback(() => controllerRef.current!.stop(), []);
-  const cancel = useCallback(() => controllerRef.current!.cancel(), []);
+  const openSetupModal = useCallback(() => {
+    openGlobalSetupModal(() => {
+      void controllerRef.current?.start();
+    });
+  }, [openGlobalSetupModal]);
+
+  const transcribeFile = useCallback(async (file: File): Promise<SpeechFileTranscriptionResult | null> => {
+    const store = useSpeechStore.getState();
+    let configured = store.anyConfigured;
+    if (!store.loaded) {
+      const fresh = await store.refresh();
+      configured = Boolean(fresh?.anyConfigured);
+    }
+    if (!configured && !optionsRef.current.skipFirstClickSetupModal) {
+      openGlobalSetupModal();
+      return null;
+    }
+
+    pendingUploadFileRef.current = null;
+    setUploadingFile(true);
+    const snapshotText = optionsRef.current.getText();
+    const snapshot: VoiceDraftSnapshot = {
+      ownerKey: optionsRef.current.ownerKey,
+      text: snapshotText,
+      selection: { start: snapshotText.length, end: snapshotText.length },
+    };
+
+    try {
+      const currentStore = useSpeechStore.getState();
+      const chosen = currentStore.providers.find((p) => p.id === providerRef.current);
+      const activeProvider = chosen?.configured
+        ? chosen.id
+        : currentStore.defaultProviderId ?? undefined;
+
+      const result = await transcribeAudioFile(file, {
+        provider: activeProvider,
+        language: currentStore.settings.defaultLanguage,
+        packId:
+          activeProvider === 'local-tinyasr'
+            ? currentStore.settings.tinyAsrPackId
+            : undefined,
+        removeFillers: currentStore.settings.removeFillers,
+      });
+
+      const currentText = optionsRef.current.getText();
+      const committed = resolveTranscriptCommit(
+        snapshot,
+        {
+          ownerKey: optionsRef.current.ownerKey,
+          text: currentText,
+          selection: { start: currentText.length, end: currentText.length },
+        },
+        result.text,
+      );
+      if (committed.kind === 'commit' && committed.text !== currentText) {
+        optionsRef.current.setDraftText(committed.text);
+        optionsRef.current.onDraftCommitted?.();
+      }
+      return result;
+    } catch (err) {
+      const suggestion =
+        err instanceof SpeechClientError ? err.fallbackSuggestion ?? null : null;
+      if (suggestion) {
+        pendingUploadFileRef.current = file;
+      }
+      controllerRef.current?.reportFailure(
+        'transcription-failed',
+        err instanceof Error ? err.message : 'Audio file transcription failed.',
+        'retry',
+        suggestion,
+      );
+      return null;
+    } finally {
+      setUploadingFile(false);
+    }
+  }, [openGlobalSetupModal]);
+
+  const acceptCloudFallback = useCallback(
+    async (mode: 'always' | 'once') => {
+      const controller = controllerRef.current;
+      const suggestion = controller?.getState().fallbackSuggestion;
+      if (!controller || !suggestion) return;
+
+      const targetProvider = suggestion.suggestedProvider;
+      const store = useSpeechStore.getState();
+      if (mode === 'always') {
+        providerRef.current = targetProvider;
+        setGlobalProvider(targetProvider);
+        try {
+          await store.updateSettings({
+            cloudFallbackMode: 'allow',
+            defaultProviderId: targetProvider,
+          });
+        } catch {
+          // continue retrying even if settings sync lags
+        }
+      }
+
+      const pendingFile = pendingUploadFileRef.current;
+      if (pendingFile) {
+        pendingUploadFileRef.current = null;
+        controller.setTranscribingForFallback(targetProvider);
+        setUploadingFile(true);
+        try {
+          const freshStore = useSpeechStore.getState();
+          const res = await transcribeAudioFile(pendingFile, {
+            provider: targetProvider,
+            language: freshStore.settings.defaultLanguage,
+            packId:
+              targetProvider === 'local-tinyasr'
+                ? freshStore.settings.tinyAsrPackId
+                : undefined,
+            removeFillers: freshStore.settings.removeFillers,
+            allowCloudFallback: true,
+          });
+          controller.commitExternalTranscript(res.text);
+        } catch (err) {
+          controller.reportFailure(
+            'transcription-failed',
+            err instanceof Error ? err.message : 'Fallback transcription failed.',
+            'retry',
+          );
+        } finally {
+          setUploadingFile(false);
+        }
+        return;
+      }
+
+      const bufferedChunks = controller.getLastRecordedChunks();
+      if (bufferedChunks.length > 0) {
+        controller.setTranscribingForFallback(targetProvider);
+        try {
+          const freshStore = useSpeechStore.getState();
+          const res = await transcribeAudioFallback({
+            pcmChunks: bufferedChunks,
+            provider: targetProvider,
+            language: freshStore.settings.defaultLanguage,
+            packId:
+              targetProvider === 'local-tinyasr'
+                ? freshStore.settings.tinyAsrPackId
+                : undefined,
+            removeFillers: freshStore.settings.removeFillers,
+            postProcess: freshStore.settings.postProcess,
+            allowCloudFallback: true,
+          });
+          controller.commitExternalTranscript(res.text);
+        } catch (err) {
+          controller.reportFailure(
+            'transcription-failed',
+            err instanceof Error ? err.message : 'Fallback transcription failed.',
+            'retry',
+          );
+        }
+        return;
+      }
+
+      // If failure happened at WS start before any audio chunks were captured, switch and start fresh.
+      providerRef.current = targetProvider;
+      await controller.start();
+    },
+    [setGlobalProvider],
+  );
 
   return {
     state,
     providers,
     selectedProvider,
+    anyConfigured,
+    uploadingFile,
     setSelectedProvider,
+    openSetupModal,
     levelBus: levelBusRef.current,
     start,
     stop,
     cancel,
+    acceptCloudFallback,
+    transcribeFile,
   };
 }

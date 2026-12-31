@@ -1,19 +1,6 @@
-import { useCallback, useEffect, useRef } from 'react';
-import { Popover as PopoverPrimitive } from '@base-ui/react/popover';
-import { motion } from 'motion/react';
-import {
-  BookOpenCheck,
-  ChevronDown,
-  ListTree,
-  Loader2,
-  Maximize2,
-  MoreHorizontal,
-  Search,
-  ShieldAlert,
-  SlidersHorizontal,
-} from 'lucide-react';
-import { BooksMethodIcon, SealCheckIcon } from '../icons';
-import { useHoverIntent } from '../../lib/useHoverIntent';
+import { useEffect, useRef } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { COUNCIL_MOTION } from '../../design/motion';
 import { COUNCIL_THEMES, type CouncilTheme } from '../../design/theme';
 import type {
   ReportFontStyle,
@@ -26,24 +13,24 @@ interface StudioMoreMenuProps {
   open: boolean;
   onToggle: () => void;
   onClose: () => void;
-  surfaceMode: ReportSurfaceMode;
-  evidenceCount: number;
-  citedEvidenceCount: number;
-  headingsCount: number;
-  blockTier4Sources: boolean;
-  nliAuditBusy: boolean;
+  surfaceMode?: ReportSurfaceMode;
+  evidenceCount?: number;
+  citedEvidenceCount?: number;
+  headingsCount?: number;
+  blockTier4Sources?: boolean;
+  nliAuditBusy?: boolean;
   auditBusy?: boolean;
-  scholarlyToggleBusy: boolean;
-  onRunFullNliAudit: () => void;
-  onToggleScholarlyMode: () => void;
-  showOutline: boolean;
-  onToggleOutline: () => void;
-  onEnterReadingMode: () => void;
+  scholarlyToggleBusy?: boolean;
+  onRunFullNliAudit?: () => void;
+  onToggleScholarlyMode?: () => void;
+  showOutline?: boolean;
+  onToggleOutline?: () => void;
+  onEnterReadingMode?: () => void;
   onEnterFocusMode?: () => void;
   onToggleFindReplace?: () => void;
-  onOpenCitationsDossier: () => void;
-  showStyleSection: boolean;
-  onToggleStyleSection: () => void;
+  onOpenCitationsDossier?: () => void;
+  showStyleSection?: boolean;
+  onToggleStyleSection?: () => void;
   theme?: CouncilTheme;
   onChangeTheme?: (theme: CouncilTheme) => void;
   fontStyle: ReportFontStyle;
@@ -52,32 +39,18 @@ interface StudioMoreMenuProps {
   onChangeTextScale: (scale: ReportTextScale) => void;
   widthMeasure: ReportWidthMeasure;
   onChangeWidthMeasure: (width: ReportWidthMeasure) => void;
-  onOpen?: () => void;
-  siblingOpen?: boolean;
+  pinnedFormatBar?: boolean;
+  onTogglePinnedFormatBar?: () => void;
 }
 
+/**
+ * Dedicated `Aa` Page Style popover for typography, text scale, reading measure,
+ * paper tone, and floating-vs-pinned editor formatting bar preference.
+ */
 export function StudioMoreMenu({
   open,
   onToggle,
   onClose,
-  surfaceMode,
-  evidenceCount,
-  citedEvidenceCount,
-  headingsCount,
-  blockTier4Sources,
-  nliAuditBusy,
-  auditBusy,
-  scholarlyToggleBusy,
-  onRunFullNliAudit,
-  onToggleScholarlyMode,
-  showOutline,
-  onToggleOutline,
-  onEnterReadingMode,
-  onEnterFocusMode,
-  onToggleFindReplace,
-  onOpenCitationsDossier,
-  showStyleSection,
-  onToggleStyleSection,
   theme,
   onChangeTheme,
   fontStyle,
@@ -86,34 +59,14 @@ export function StudioMoreMenu({
   onChangeTextScale,
   widthMeasure,
   onChangeWidthMeasure,
-  onOpen,
-  siblingOpen = false,
+  pinnedFormatBar = false,
+  onTogglePinnedFormatBar,
 }: StudioMoreMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
-  const handleHoverOpenChange = useCallback(
-    (next: boolean) => {
-      if (next) {
-        if (!open) {
-          if (onOpen) onOpen();
-          else onToggle();
-        }
-      } else if (open) {
-        onClose();
-      }
-    },
-    [open, onOpen, onToggle, onClose],
-  );
-  const { triggerHoverProps, popupHoverProps } = useHoverIntent({
-    open,
-    onOpenChange: handleHoverOpenChange,
-    siblingOpen,
-  });
 
   useEffect(() => {
     if (!open) return;
     const handleOutside = (e: MouseEvent) => {
-      const targetEl = e.target as HTMLElement | null;
-      if (targetEl?.closest?.('[data-slot="popover-popup"]')) return;
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         onClose();
       }
@@ -133,345 +86,169 @@ export function StudioMoreMenu({
     };
   }, [open, onClose]);
 
-  const busyAudit = nliAuditBusy || auditBusy;
-
   return (
-    <div ref={menuRef} className="relative" {...triggerHoverProps}>
+    <div ref={menuRef} className="relative">
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        aria-haspopup="menu"
-        aria-label="More studio actions and reading options"
-        data-testid="report-more-btn"
-        title="More actions, NLI Audit, Outline, Reading Mode & Page Style"
-        className={`p-1.5 rounded-lg transition-colors relative ${
-          open ? 'bg-ink text-paper' : 'text-ink-secondary hover:text-ink hover:bg-recessed'
+        aria-haspopup="dialog"
+        aria-label="Page typography and reading style"
+        data-testid="report-style-btn"
+        title="Page typography, width, paper tone & formatting bar"
+        className={`h-7 px-2 rounded-md text-xs font-editorial font-medium transition-colors inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+          open
+            ? 'bg-secondary text-foreground'
+            : 'text-muted-foreground hover:text-foreground hover:bg-hover'
         }`}
       >
-        <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
-        {busyAudit && (
-          <motion.span
-            animate={{ opacity: [1, 0.35, 1] }}
-            transition={{ duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
-            className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-signal-active"
-            aria-hidden="true"
-          />
-        )}
+        Aa
       </button>
 
-      <PopoverPrimitive.Root
-        open={open}
-        onOpenChange={(next) => {
-          if (!next) onClose();
-        }}
-      >
-        <PopoverPrimitive.Portal>
-          <PopoverPrimitive.Positioner
-            anchor={menuRef}
-            side="bottom"
-            align="end"
-            sideOffset={6}
-            collisionPadding={8}
-            className="print-hide z-[90]"
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            role="dialog"
+            aria-label="Page style and typography"
+            initial={COUNCIL_MOTION.popoverSpring.initial}
+            animate={COUNCIL_MOTION.popoverSpring.animate}
+            exit={COUNCIL_MOTION.popoverSpring.exit}
+            transition={COUNCIL_MOTION.popoverSpring.transition}
+            data-testid="report-style-popover"
+            className="absolute right-0 top-9 z-50 w-72 popover-surface rounded-xl p-3 space-y-3"
           >
-            <PopoverPrimitive.Popup
-              role="menu"
-              aria-label="Report studio actions"
-              data-testid="report-more-popover"
-              data-slot="popover-popup"
-              {...popupHoverProps}
-              className="w-76 max-h-[min(80vh,var(--available-height))] overflow-y-auto overscroll-contain popover-surface border border-hairline-strong rounded-xl p-2 space-y-1 outline-none origin-[var(--transform-origin)] transition-[opacity,transform] duration-140 ease-out data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.97] data-[side=bottom]:data-[starting-style]:-translate-y-1 data-[side=top]:data-[starting-style]:translate-y-1 data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.97]"
-            >
-            <div className="px-2 pt-0.5 pb-1 text-[10px] font-mono uppercase tracking-[0.07em] text-ink-faint">
-              Verification &amp; Epistemics
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-foreground">Page Style</span>
+              <span className="font-mono text-[10px] text-muted-foreground">Editorial</span>
             </div>
 
-            {evidenceCount > 0 && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onClose();
-                  onRunFullNliAudit();
-                }}
-                disabled={busyAudit}
-                data-testid="run-full-nli-audit-btn"
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] font-medium text-ink hover:bg-recessed transition-colors disabled:opacity-50 text-left"
-              >
-                <span className="inline-flex items-center gap-2">
-                  {busyAudit ? (
-                    <Loader2 className="w-3.5 h-3.5 council-spinner-step text-signal-done" aria-hidden="true" />
-                  ) : (
-                    <SealCheckIcon className="w-3.5 h-3.5 text-signal-done" aria-hidden="true" />
-                  )}
-                  <span>{busyAudit ? 'Running NLI Audit…' : 'Run Full NLI Audit'}</span>
-                </span>
-                <span className="font-mono text-[10.5px] text-ink-muted">
-                  {evidenceCount} src
-                </span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={blockTier4Sources}
-              disabled={scholarlyToggleBusy}
-              data-testid="scholarly-mode-toggle"
-              onClick={onToggleScholarlyMode}
-              className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] font-medium text-ink hover:bg-recessed transition-colors disabled:opacity-50 text-left"
-            >
-              <span className="inline-flex items-center gap-2">
-                <ShieldAlert
-                  className={`w-3.5 h-3.5 ${
-                    blockTier4Sources ? 'text-signal-done' : 'text-ink-muted'
-                  }`}
-                  aria-hidden="true"
-                />
-                <span>Block Tier-4 Scholarly Mode</span>
-              </span>
-              <span
-                className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
-                  blockTier4Sources
-                    ? 'bg-done-tint text-signal-done border border-done-border'
-                    : 'bg-desk text-ink-muted border border-hairline'
-                }`}
-              >
-                {blockTier4Sources ? 'ON' : 'OFF'}
-              </span>
-            </button>
-
-            <div className="my-1 border-t border-hairline" />
-
-            <div className="px-2 pt-0.5 pb-1 text-[10px] font-mono uppercase tracking-[0.07em] text-ink-faint">
-              View &amp; Navigation
-            </div>
-
-            {surfaceMode === 'document' && headingsCount > 0 && (
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={showOutline}
-                onClick={() => {
-                  onToggleOutline();
-                  onClose();
-                }}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
-              >
-                <span className="inline-flex items-center gap-2">
-                  <ListTree className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                  <span>Document Outline</span>
-                </span>
-                <span className="font-mono text-[10.5px] text-ink-muted">
-                  {showOutline ? 'Shown' : 'Hidden'}
-                </span>
-              </button>
-            )}
-
-            {surfaceMode === 'document' && onToggleFindReplace && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onClose();
-                  onToggleFindReplace();
-                }}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
-              >
-                <span className="inline-flex items-center gap-2">
-                  <Search className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                  <span>Find &amp; Replace</span>
-                </span>
-                <span className="font-mono text-[10.5px] text-ink-muted">⌘F</span>
-              </button>
-            )}
-
-            {surfaceMode === 'document' && onEnterFocusMode && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onClose();
-                  onEnterFocusMode();
-                }}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
-              >
-                <span className="inline-flex items-center gap-2">
-                  <Maximize2 className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                  <span>Focus Writing Mode</span>
-                </span>
-                <span className="font-mono text-[10.5px] text-ink-muted">⌘⇧F</span>
-              </button>
-            )}
-
-            {surfaceMode === 'document' && (
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="enter-reading-mode-btn"
-                onClick={() => {
-                  onClose();
-                  onEnterReadingMode();
-                }}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
-              >
-                <span className="inline-flex items-center gap-2">
-                  <BookOpenCheck className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                  <span>Reading Mode</span>
-                </span>
-                <span className="font-mono text-[10.5px] text-ink-muted">Alt+R</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onClose();
-                onOpenCitationsDossier();
-              }}
-              className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
-            >
-              <span className="inline-flex items-center gap-2">
-                <BooksMethodIcon className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                <span>Citations Dossier</span>
-              </span>
-              <span className="font-mono text-[10.5px] text-ink-muted tabular-nums">
-                {citedEvidenceCount}
-              </span>
-            </button>
-
-            <div className="my-1 border-t border-hairline" />
-
-            <button
-              type="button"
-              data-testid="report-style-btn"
-              onClick={onToggleStyleSection}
-              className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
-            >
-              <span className="inline-flex items-center gap-2">
-                <SlidersHorizontal className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
-                <span>Typography &amp; Page Style</span>
-              </span>
-              <ChevronDown
-                className={`w-3.5 h-3.5 text-ink-muted transition-transform ${
-                  showStyleSection ? 'rotate-180' : ''
-                }`}
-                aria-hidden="true"
-              />
-            </button>
-
-            {showStyleSection && (
-              <div
-                data-testid="report-style-popover"
-                className="mt-1 p-2.5 rounded-lg bg-desk border border-hairline space-y-3"
-              >
-                {onChangeTheme && (
-                  <div className="space-y-1">
-                    <div className="text-[10.5px] font-medium text-ink-muted">Paper Theme</div>
-                    <div className="grid grid-cols-3 gap-1">
-                      {COUNCIL_THEMES.map((t) => {
-                        const active = theme === t.id;
-                        return (
-                          <button
-                            key={t.id}
-                            type="button"
-                            onClick={() => onChangeTheme(t.id)}
-                            className={`flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-medium transition-all ${
-                              active
-                                ? 'border-accent bg-accent-tint text-ink'
-                                : 'border-hairline bg-paper text-ink-secondary hover:border-hairline-strong hover:text-ink'
-                            }`}
-                          >
-                            <span
-                              className="w-3 h-3 rounded-full border border-hairline-strong shrink-0"
-                              style={{ backgroundColor: t.swatchBg }}
-                              aria-hidden="true"
-                            />
-                            <span className="truncate">{t.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                <div className="space-y-1">
-                  <div className="text-[10.5px] font-medium text-ink-muted">Typography</div>
-                  <div className="grid grid-cols-2 gap-1 p-0.5 bg-paper border border-hairline rounded-md">
-                    <button
-                      type="button"
-                      onClick={() => onChangeFontStyle('serif')}
-                      className={`py-1 text-[11.5px] font-medium rounded transition-all font-editorial ${
-                        fontStyle === 'serif'
-                          ? 'bg-elevated text-ink shadow-xs'
-                          : 'text-ink-muted hover:text-ink'
-                      }`}
-                    >
-                      Editorial Serif
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onChangeFontStyle('sans')}
-                      className={`py-1 text-[11.5px] font-medium rounded transition-all ${
-                        fontStyle === 'sans'
-                          ? 'bg-elevated text-ink shadow-xs'
-                          : 'text-ink-muted hover:text-ink'
-                      }`}
-                    >
-                      Swiss Sans
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="space-y-1">
-                    <div className="text-[10.5px] font-medium text-ink-muted">Text Size</div>
-                    <div className="grid grid-cols-3 gap-0.5 p-0.5 bg-paper border border-hairline rounded-md">
-                      {(['compact', 'standard', 'large'] as const).map((sz) => (
-                        <button
-                          key={sz}
-                          type="button"
-                          onClick={() => onChangeTextScale(sz)}
-                          className={`py-1 text-[10.5px] font-medium rounded transition-all ${
-                            textScale === sz
-                              ? 'bg-elevated text-ink shadow-xs'
-                              : 'text-ink-muted hover:text-ink'
-                          }`}
-                        >
-                          {sz === 'compact' ? 'S' : sz === 'standard' ? 'M' : 'L'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="text-[10.5px] font-medium text-ink-muted">Width</div>
-                    <div className="grid grid-cols-3 gap-0.5 p-0.5 bg-paper border border-hairline rounded-md">
-                      {(['focused', 'wide', 'full'] as const).map((w) => (
-                        <button
-                          key={w}
-                          type="button"
-                          onClick={() => onChangeWidthMeasure(w)}
-                          className={`py-1 text-[10.5px] font-medium rounded capitalize transition-all ${
-                            widthMeasure === w
-                              ? 'bg-elevated text-ink shadow-xs'
-                              : 'text-ink-muted hover:text-ink'
-                          }`}
-                        >
-                          {w === 'focused' ? 'Std' : w === 'wide' ? 'Wide' : 'Full'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+            {onChangeTheme && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] text-muted-foreground">Paper Tone</div>
+                <div className="grid grid-cols-3 gap-1">
+                  {COUNCIL_THEMES.map((t) => {
+                    const active = theme === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => onChangeTheme(t.id)}
+                        className={`flex items-center gap-1.5 px-2 py-1.5 rounded-md border text-[11px] font-medium transition-colors ${
+                          active
+                            ? 'border-accent bg-accent-tint/70 text-foreground'
+                            : 'border-hairline bg-desk/50 text-ink-secondary hover:border-hairline-strong hover:text-foreground'
+                        }`}
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-full border border-hairline-strong shrink-0"
+                          style={{ backgroundColor: t.swatchBg }}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{t.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
-            </PopoverPrimitive.Popup>
-          </PopoverPrimitive.Positioner>
-        </PopoverPrimitive.Portal>
-      </PopoverPrimitive.Root>
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] text-muted-foreground">Typography</div>
+              <div className="grid grid-cols-2 gap-1 p-0.5 bg-desk border border-hairline rounded-md">
+                <button
+                  type="button"
+                  onClick={() => onChangeFontStyle('serif')}
+                  className={`py-1 text-[11.5px] font-medium rounded transition-colors font-editorial ${
+                    fontStyle === 'serif'
+                      ? 'bg-surface text-foreground shadow-2xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  Editorial Serif
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeFontStyle('sans')}
+                  className={`py-1 text-[11.5px] font-medium rounded transition-colors ${
+                    fontStyle === 'sans'
+                      ? 'bg-surface text-foreground shadow-2xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  Swiss Sans
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1.5">
+                <div className="text-[11px] text-muted-foreground">Text Size</div>
+                <div className="grid grid-cols-3 gap-0.5 p-0.5 bg-desk border border-hairline rounded-md">
+                  {(['compact', 'standard', 'large'] as const).map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => onChangeTextScale(sz)}
+                      className={`py-1 text-[10.5px] font-medium rounded transition-colors ${
+                        textScale === sz
+                          ? 'bg-surface text-foreground shadow-2xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {sz === 'compact' ? 'S' : sz === 'standard' ? 'M' : 'L'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] text-muted-foreground">Width</div>
+                <div className="grid grid-cols-3 gap-0.5 p-0.5 bg-desk border border-hairline rounded-md">
+                  {(['focused', 'wide', 'full'] as const).map((w) => (
+                    <button
+                      key={w}
+                      type="button"
+                      onClick={() => onChangeWidthMeasure(w)}
+                      className={`py-1 text-[10.5px] font-medium rounded transition-colors ${
+                        widthMeasure === w
+                          ? 'bg-surface text-foreground shadow-2xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {w === 'focused' ? 'Std' : w === 'wide' ? 'Wide' : 'Full'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {onTogglePinnedFormatBar && (
+              <div className="pt-2 border-t border-hairline flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11.5px] font-medium text-foreground">Formatting bar</div>
+                  <div className="text-[10.5px] text-muted-foreground">
+                    {pinnedFormatBar ? 'Pinned above manuscript' : 'Floats on text selection'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={pinnedFormatBar}
+                  onClick={onTogglePinnedFormatBar}
+                  data-testid="toggle-pinned-format-bar-btn"
+                  className={`h-6 px-2 rounded-md border font-mono text-[10.5px] transition-colors shrink-0 ${
+                    pinnedFormatBar
+                      ? 'border-accent bg-accent-tint/70 text-foreground'
+                      : 'border-hairline bg-desk text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {pinnedFormatBar ? 'Pinned' : 'Floating'}
+                </button>
+              </div>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

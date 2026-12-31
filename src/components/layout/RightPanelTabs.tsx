@@ -1,28 +1,34 @@
 import { memo, type ComponentType } from 'react';
 import { TopologyStarIcon } from '../icons';
 import {
+  ArrowLeft,
+  ChevronDown,
   FileSearch,
   FileText,
-  Maximize2,
-  Minimize2,
-  PanelRightClose,
   Scale,
+  SlidersHorizontal,
   Table2,
   Users,
   X,
 } from 'lucide-react';
-import { motion } from 'motion/react';
-import { COUNCIL_MOTION } from '../../design/motion';
 import { cn } from '../../lib/utils';
 import type { RightPanelTabId } from '../../stores/uiLayoutStore';
 import {
-  requestOpenStudioFeature,
-  useStudioFeatures,
-} from '../studio/featurePanelRegistry';
-import { Button, Kbd, Tabs, TabsList, TabsTab } from '../ui';
+  getSecondarySurfaceMeta,
+  isCoreStudioTab,
+  type RightPanelSurfaceId,
+} from '../../design/editorialLayoutHelpers';
+import {
+  Button,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from '../ui';
 
 export interface RightPanelTabMeta {
-  readonly id: Exclude<RightPanelTabId, 'side-thread'>;
+  readonly id: 'report' | 'matrix' | 'pdf';
   readonly label: string;
   readonly shortcut: string;
   readonly icon: ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
@@ -51,27 +57,6 @@ export const RIGHT_PANEL_TAB_ITEMS: ReadonlyArray<RightPanelTabMeta> = [
     icon: FileSearch,
     description: 'PDF Viewer — passage viewer with bounding-box highlights and annotations',
   },
-  {
-    id: 'storm',
-    label: 'STORM',
-    shortcut: '4',
-    icon: Users,
-    description: 'STORM Panel — multi-persona adversarial roundtable and blind spots',
-  },
-  {
-    id: 'review',
-    label: 'Review',
-    shortcut: 'R',
-    icon: Scale,
-    description: 'Claim provenance review and citation verification',
-  },
-  {
-    id: 'subagents',
-    label: 'Subagents',
-    shortcut: '5',
-    icon: TopologyStarIcon,
-    description: 'Virtualized subagent list, live status, and phase groups',
-  },
 ];
 
 export interface RightPanelTabsProps {
@@ -88,149 +73,181 @@ export interface RightPanelTabsProps {
   className?: string;
 }
 
-/** Accessible `@base-ui/react` Tabs strip switching between Council's right-panel studios and open subagent tab. */
+/**
+ * Calm 42px right-panel bar showing the Core 3 Studio tabs (Report · Matrix · PDF)
+ * plus a plain-language back-breadcrumb when viewing specialist surfaces
+ * (Adversarial Review, Claim Provenance, Research Agents, or Side Thread).
+ */
 export const RightPanelTabs = memo(function RightPanelTabs({
   activeTab,
   onSelectTab,
   hasPdfDoc = false,
   sideThreadTab = null,
   onCloseSideThreadTab,
-  isMaximized = false,
-  onToggleMaximize,
-  onClosePanel,
-  activeFeatureTabId = null,
-  onSelectFeatureTab,
   className,
 }: RightPanelTabsProps) {
-  const registeredTabFeatures = useStudioFeatures('tab');
+  const isCore = activeTab === 'runs' ? false : isCoreStudioTab(activeTab as RightPanelSurfaceId);
+  const secondaryMeta =
+    activeTab === 'runs'
+      ? { label: 'Run Timeline', description: 'Chronological execution trace' }
+      : getSecondarySurfaceMeta(activeTab as RightPanelSurfaceId);
+
+  const secondaryTitle =
+    activeTab === 'side-thread' && sideThreadTab
+      ? sideThreadTab.title
+      : secondaryMeta?.label ?? 'Workspace';
+
   return (
     <div
       data-slot="right-panel-tabs"
+      data-testid="right-panel-header"
       className={cn(
-        'print:hidden shrink-0 h-10 sm:h-9 px-2 border-b border-hairline bg-paper flex items-center justify-between gap-2 overflow-x-auto no-scrollbar',
+        'print:hidden shrink-0 h-[42px] px-3 border-b border-border bg-surface flex items-center justify-between gap-2 overflow-x-auto no-scrollbar',
         className,
       )}
     >
-      <Tabs
-        value={activeTab}
-        onValueChange={(value) => {
-          onSelectTab(value as RightPanelTabId);
-        }}
-      >
-        <TabsList aria-label="Research studio panels" className="border-0 bg-transparent p-0 gap-1">
+      {!isCore ? (
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => onSelectTab('report')}
+            data-testid="secondary-surface-back-btn"
+            className="inline-flex items-center gap-1.5 h-7 px-2 -ml-1 rounded-md text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent shrink-0"
+          >
+            <ArrowLeft className="size-3.5" aria-hidden="true" />
+            <span>Report</span>
+          </button>
+          <span className="text-border-strong select-none" aria-hidden="true">
+            /
+          </span>
+          <span
+            data-testid="secondary-surface-title"
+            className="text-xs font-medium text-foreground truncate"
+          >
+            {secondaryTitle}
+          </span>
+          {activeTab === 'side-thread' && sideThreadTab && onCloseSideThreadTab && (
+            <button
+              type="button"
+              onClick={onCloseSideThreadTab}
+              aria-label={`Close ${sideThreadTab.title}`}
+              data-testid="right-panel-close-side-thread"
+              className="size-5 rounded inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-hover transition-colors shrink-0"
+            >
+              <X className="size-3" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      ) : (
+        <div
+          role="tablist"
+          aria-label="Research studio views"
+          className="flex items-center gap-1 h-full"
+        >
           {RIGHT_PANEL_TAB_ITEMS.map((item) => {
             const Icon = item.icon;
-            const showDot = item.id === 'pdf' && hasPdfDoc;
-            return (
-              <TabsTab
-                key={item.id}
-                value={item.id}
-                title={`${item.description} (${item.shortcut})`}
-                data-testid={`right-panel-tab-${item.id}`}
-                className="relative px-2 py-1 text-[11.5px] rounded-md"
-              >
-                {activeTab === item.id && (
-                  <motion.span
-                    layoutId="right-panel-active-tab-pill"
-                    transition={COUNCIL_MOTION.springSnappy}
-                    className="absolute inset-0 rounded-md bg-desk border border-hairline -z-0"
-                    aria-hidden="true"
-                  />
-                )}
-                <Icon className="relative z-10 size-3.5 shrink-0" aria-hidden="true" />
-                <span className="relative z-10">{item.label}</span>
-                {showDot && (
-                  <span
-                    className="size-1.5 rounded-full bg-accent shrink-0"
-                    aria-label="Document loaded"
-                  />
-                )}
-              </TabsTab>
-            );
-          })}
-          {sideThreadTab && (
-            <div className="inline-flex items-center rounded-md border border-transparent data-[active=true]:bg-desk data-[active=true]:border-hairline" data-active={activeTab === 'side-thread' ? 'true' : 'false'}>
-              <TabsTab
-                value="side-thread"
-                data-testid="right-panel-tab-side-thread"
-                title={sideThreadTab.title}
-                className="px-2 py-1 pr-1 text-[11.5px] rounded-l-md max-w-[140px]"
-              >
-                <span className="truncate">{sideThreadTab.title}</span>
-              </TabsTab>
-              {onCloseSideThreadTab && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCloseSideThreadTab();
-                  }}
-                  aria-label={`Close ${sideThreadTab.title}`}
-                  data-testid="right-panel-close-side-thread"
-                  className="size-4 mr-1 rounded inline-flex items-center justify-center text-ink-faint hover:text-ink hover:bg-recessed shrink-0"
-                >
-                  <X className="size-2.5" aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          )}
-          {registeredTabFeatures.map((feat) => {
-            const Icon = feat.icon;
-            const isActive = activeFeatureTabId === feat.id;
+            const active = activeTab === item.id;
             return (
               <button
-                key={feat.id}
+                key={item.id}
                 type="button"
-                onClick={() => {
-                  if (onSelectFeatureTab) onSelectFeatureTab(feat.id);
-                  else requestOpenStudioFeature(feat.id);
-                }}
-                title={feat.description}
-                data-testid={`right-panel-feature-tab-${feat.id}`}
-                aria-pressed={isActive}
+                role="tab"
+                aria-selected={active}
+                onClick={() => onSelectTab(item.id)}
+                title={`${item.description} (Ctrl+${item.shortcut})`}
+                data-testid={`right-panel-tab-${item.id}`}
                 className={cn(
-                  'inline-flex items-center gap-1.5 px-2 py-1 text-[11.5px] rounded-md transition-colors whitespace-nowrap shrink-0',
-                  isActive
-                    ? 'bg-desk border border-hairline text-ink font-medium'
-                    : 'text-ink-muted hover:text-ink hover:bg-recessed/70',
+                  'relative h-full px-2.5 inline-flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+                  active
+                    ? 'text-foreground'
+                    : 'text-muted-foreground hover:text-foreground',
                 )}
               >
                 <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>{feat.label}</span>
+                <span>{item.label}</span>
+                {item.id === 'pdf' && hasPdfDoc && !active && (
+                  <span className="font-mono text-[10px] text-accent">·</span>
+                )}
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-x-1.5 bottom-0 h-[1.5px] rounded-full bg-foreground"
+                  />
+                )}
               </button>
             );
           })}
-        </TabsList>
-      </Tabs>
+        </div>
+      )}
 
-      <div className="hidden lg:flex items-center gap-1 shrink-0">
-        <Kbd className="hidden xl:inline-flex">F6</Kbd>
-        {onToggleMaximize && (
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            onClick={onToggleMaximize}
-            aria-label={isMaximized ? 'Restore split layout' : 'Maximize studio panel'}
-            title={isMaximized ? 'Restore split layout' : 'Maximize studio panel'}
-          >
-            {isMaximized ? (
-              <Minimize2 className="size-3.5" aria-hidden="true" />
-            ) : (
-              <Maximize2 className="size-3.5" aria-hidden="true" />
-            )}
-          </Button>
+      <div className="flex items-center gap-1 shrink-0">
+        {!isCore && (
+          <div className="hidden sm:flex items-center gap-0.5 mr-1">
+            {RIGHT_PANEL_TAB_ITEMS.filter((i) => i.id !== 'report').map((item) => (
+              <Button
+                key={item.id}
+                variant="ghost"
+                size="xs"
+                onClick={() => onSelectTab(item.id)}
+                data-testid={`right-panel-tab-${item.id}`}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                {item.label}
+              </Button>
+            ))}
+          </div>
         )}
-        {onClosePanel && (
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            onClick={onClosePanel}
-            aria-label="Close studio panel"
-            title="Close studio panel"
-          >
-            <PanelRightClose className="size-3.5" aria-hidden="true" />
-          </Button>
-        )}
+
+        <Menu>
+          <MenuTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid="right-panel-specialist-menu-btn"
+                aria-label="Open specialist research views"
+                className="gap-1 text-muted-foreground hover:text-foreground"
+              >
+                <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+                <span>Views</span>
+                <ChevronDown className="size-3 opacity-70" aria-hidden="true" />
+              </Button>
+            }
+          />
+          <MenuPopup align="end" sideOffset={6} className="w-56">
+            <MenuItem
+              onClick={() => onSelectTab('storm')}
+              data-testid="right-panel-tab-storm"
+            >
+              <Users className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <div className="font-medium leading-tight">Adversarial Review</div>
+                <div className="text-[11px] text-muted-foreground truncate">Multi-perspective interrogation</div>
+              </div>
+            </MenuItem>
+            <MenuItem
+              onClick={() => onSelectTab('review')}
+              data-testid="right-panel-tab-review"
+            >
+              <Scale className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <div className="font-medium leading-tight">Claim Provenance</div>
+                <div className="text-[11px] text-muted-foreground truncate">Citation &amp; sentence grounding</div>
+              </div>
+            </MenuItem>
+            <MenuSeparator />
+            <MenuItem
+              onClick={() => onSelectTab('subagents')}
+              data-testid="right-panel-tab-subagents"
+            >
+              <TopologyStarIcon className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <div className="font-medium leading-tight">Research Agents</div>
+                <div className="text-[11px] text-muted-foreground truncate">Live swarm scouts &amp; traces</div>
+              </div>
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
       </div>
     </div>
   );

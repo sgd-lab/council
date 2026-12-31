@@ -399,12 +399,13 @@ export const ComposerPromptEditorTiptap = forwardRef<
 
   // Keep editor editable flag in sync
   useEffect(() => {
-    editor?.setEditable(!disabled);
+    if (!editor || editor.isDestroyed) return;
+    editor.setEditable(!disabled);
   }, [editor, disabled]);
 
   // Sync external draft changes (e.g., Clear draft, starter prompt click, session switch)
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed || !editor.schema) return;
     if (isInternalSyncRef.current) {
       isInternalSyncRef.current = false;
       return;
@@ -424,13 +425,18 @@ export const ComposerPromptEditorTiptap = forwardRef<
   useImperativeHandle(
     ref,
     () => ({
-      focus: () => editor?.commands.focus('end'),
+      focus: () => {
+        if (!editor || editor.isDestroyed) return;
+        editor.commands.focus('end');
+      },
       clear: () => {
-        editor?.commands.clearContent(true);
+        if (editor && !editor.isDestroyed) {
+          editor.commands.clearContent(true);
+        }
         setTrigger(null);
       },
       setText: (text: string) => {
-        if (!editor) return;
+        if (!editor || editor.isDestroyed) return;
         const html = text
           ? text
               .split('\n')
@@ -440,7 +446,7 @@ export const ComposerPromptEditorTiptap = forwardRef<
         editor.commands.setContent(html, { emitUpdate: true });
       },
       insertMention: (chip: ComposerMentionChipData) => {
-        if (!editor) return;
+        if (!editor || editor.isDestroyed) return;
         editor
           .chain()
           .focus()

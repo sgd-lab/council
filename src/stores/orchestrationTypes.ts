@@ -50,6 +50,7 @@ export type ThreadStatus =
   | 'cancelled';
 
 export type SubagentDisplayStatus =
+  | 'idle'
   | 'running'
   | 'streaming'
   | 'waiting'
@@ -507,9 +508,14 @@ export interface SubagentTreeNode {
   readonly id: string;
   readonly parentId: string | null;
   readonly label: string;
+  readonly displayName?: string | null;
   readonly role?: string | null;
+  readonly subtitle?: string | null;
+  readonly currentAction?: string | null;
   readonly model?: string | null;
   readonly status: SubagentDisplayStatus;
+  readonly turnCount?: number;
+  readonly lastError?: string | null;
   readonly threadId?: ThreadId | null;
   readonly depth: number;
   readonly children: SubagentTreeNode[];

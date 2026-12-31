@@ -9,14 +9,16 @@ import { effectiveSpeechLanguage, toWavBytes } from './audio';
 import { applySpeechAliases, speechRecognitionWords } from './customWords';
 import { removeSpeechFillerWords } from './fillerWords';
 import {
+  CLOUD_SPEECH_PROVIDER_IDS,
   CloudSpeechError,
   DEFAULT_SPEECH_MODELS,
   MAX_SPEECH_AUDIO_BYTES,
-  SPEECH_PROVIDER_IDS,
   SPEECH_PROVIDER_LABELS,
   SPEECH_REQUEST_TIMEOUT_MS,
   SPEECH_SAMPLE_RATE,
+  isCloudSpeechProviderId,
   normalizeCustomWordEntries,
+  type CloudSpeechProviderId,
   type SpeechCustomWordEntry,
   type SpeechProviderId,
   type SpeechProviderInfo,
@@ -24,9 +26,10 @@ import {
   type SpeechTranscribeRequest,
   type SpeechTranscribeResponse,
 } from './types';
+import { DEFAULT_SPEECH_SETTINGS } from './localModelManager';
 import { assertSafeSpeechOutboundUrl } from './urlGuard';
 
-const DEFAULT_ENDPOINTS: Readonly<Record<SpeechProviderId, string>> = {
+const DEFAULT_ENDPOINTS: Readonly<Record<CloudSpeechProviderId, string>> = {
   openai: 'https://api.openai.com/v1/audio/transcriptions',
   xai: 'https://api.x.ai/v1/stt',
   openrouter: 'https://openrouter.ai/api/v1/audio/transcriptions',
@@ -63,7 +66,7 @@ function joinBaseUrl(baseUrl: string | undefined, suffixPath: string, fallback: 
   return `${clean}${suffixPath}`;
 }
 
-export function resolveSpeechEndpoint(provider: SpeechProviderId): string {
+export function resolveSpeechEndpoint(provider: CloudSpeechProviderId): string {
   const baseUrl = getResolvedProviderBaseUrl(provider);
   switch (provider) {
     case 'openai':
@@ -90,14 +93,14 @@ function sanitizeErrorBody(raw: string): string {
   return redactProviderFailureText(raw).slice(0, 1_000);
 }
 
-function mapHttpErrorCode(provider: SpeechProviderId, status: number): CloudSpeechError['code'] {
+function mapHttpErrorCode(provider: CloudSpeechProviderId, status: number): CloudSpeechError['code'] {
   if (status === 429) return 'rate_limit';
   if (status === 401 || status === 402 || status === 403) return 'rejected_key';
   if (status === 404 && provider === 'openrouter') return 'model_unavailable';
   return 'unavailable';
 }
 
-function buildAuthHeaders(provider: SpeechProviderId, apiKey: string): Record<string, string> {
+function buildAuthHeaders(provider: CloudSpeechProviderId, apiKey: string): Record<string, string> {
   if (provider === 'elevenlabs') {
     return { 'xi-api-key': apiKey };
   }
@@ -137,15 +140,21 @@ function buildMultipartForm(
 ): FormData {
   const form = new FormData();
   form.set('model', model);
+  const isWhisper1 = provider === 'openai' && model === 'whisper-1';
   if (language !== 'auto') {
-    form.set(provider === 'openai' ? 'languages[]' : 'language', language);
+    form.set(provider === 'openai' && !isWhisper1 ? 'languages[]' : 'language', language);
   }
-  for (const term of speechRecognitionWords(
+  const recognizedWords = speechRecognitionWords(
     hints,
     customWords.map((w) => w.term),
     provider === 'openai' ? (t) => !/[<>\r\n]/.test(t) : undefined,
-  )) {
-    form.append(provider === 'openai' ? 'keywords[]' : 'keyterm', term);
+  );
+  if (isWhisper1 && recognizedWords.length > 0) {
+    form.set('prompt', recognizedWords.join(', '));
+  } else {
+    for (const term of recognizedWords) {
+      form.append(provider === 'openai' ? 'keywords[]' : 'keyterm', term);
+    }
   }
   if (provider === 'xai') {
     if (language !== 'auto') form.set('format', 'true');
@@ -199,20 +208,29 @@ export class CloudSpeech {
   }
 
   listProviders(): SpeechProvidersResponse {
-    const providers: SpeechProviderInfo[] = SPEECH_PROVIDER_IDS.map((id) => ({
+    const providers: SpeechProviderInfo[] = CLOUD_SPEECH_PROVIDER_IDS.map((id) => ({
       id,
+      kind: 'cloud',
       model: DEFAULT_SPEECH_MODELS[id],
       label: SPEECH_PROVIDER_LABELS[id],
       configured: isProviderConfiguredInStore(id) && Boolean(getResolvedApiKey(id)),
       ...(id === 'openrouter' ? { zdr: true } : {}),
       supportsStreaming: true,
+      supportsWordStreaming: false,
+      supportsFileUpload: true,
     }));
     const firstConfigured = providers.find((p) => p.configured)?.id ?? null;
-    return { providers, defaultProviderId: firstConfigured };
+    return {
+      providers,
+      defaultProviderId: firstConfigured,
+      anyConfigured: firstConfigured !== null,
+      settings: { ...DEFAULT_SPEECH_SETTINGS, defaultProviderId: firstConfigured },
+    };
   }
 
-  resolveDefaultProvider(): SpeechProviderId | null {
-    return this.listProviders().defaultProviderId;
+  resolveDefaultProvider(): CloudSpeechProviderId | null {
+    const def = this.listProviders().defaultProviderId;
+    return isCloudSpeechProviderId(def) ? def : null;
   }
 
   async fetchOpenRouterZdrModels(signal?: AbortSignal): Promise<ReadonlyArray<CloudSpeechModelEntry>> {
@@ -275,22 +293,23 @@ export class CloudSpeech {
     input: SpeechTranscribeRequest,
   ): Promise<SpeechTranscribeResponse> {
     const startedAt = Date.now();
-    const provider = input.provider ?? this.resolveDefaultProvider();
-    if (!provider) {
+    const requestedProvider = input.provider ?? this.resolveDefaultProvider();
+    if (!requestedProvider || !isCloudSpeechProviderId(requestedProvider)) {
       throw new CloudSpeechError({
-        provider: 'openai',
+        provider: requestedProvider ?? 'openai',
         code: 'missing_key',
-        message: 'No BYOK speech provider API key is configured. Add an OpenAI, xAI, OpenRouter, or ElevenLabs key in Settings > Providers.',
+        message: 'No cloud speech provider API key is configured. Install a local speech model or add an OpenAI, xAI, OpenRouter, or ElevenLabs key in Settings > Voice & Speech.',
         retryable: false,
       });
     }
+    const provider: CloudSpeechProviderId = requestedProvider;
 
     const apiKey = getResolvedApiKey(provider);
     if (!apiKey) {
       throw new CloudSpeechError({
         provider,
         code: 'missing_key',
-        message: `Missing API key for speech provider "${provider}". Configure it in Settings > Providers.`,
+        message: `Missing API key for speech provider "${provider}". Configure it in Settings > Voice & Speech.`,
         retryable: false,
       });
     }

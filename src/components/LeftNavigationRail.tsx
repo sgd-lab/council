@@ -2,7 +2,6 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Archive,
   Check,
   ChevronDown,
   ChevronRight,
@@ -11,6 +10,7 @@ import {
   Folder,
   FolderPlus,
   Home,
+  Moon,
   PanelLeftClose,
   Pencil,
   Pin,
@@ -18,6 +18,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Sun,
   Trash2,
   Upload,
   X,
@@ -29,7 +30,6 @@ import {
   GearRefinedIcon,
   MessageAiIcon,
   ReceiptLedgerIcon,
-  TopologyStarIcon,
 } from './icons';
 import { NestedSubagentTree } from './layout/AppSidebarLayout';
 import type { SubagentTreeNode } from '../stores/orchestrationTypes';
@@ -37,8 +37,9 @@ import type { CouncilSummary } from '../council/types';
 import type { LibraryCollection, LibraryDocument } from '../council/client';
 import { VAULT_ACCEPT_ATTRIBUTE } from '../council/ragCore';
 import { COUNCIL_MOTION } from '../design/motion';
+import { isAgentLiveStatus } from '../design/agentSidebarHelpers';
+import { COUNCIL_THEMES, type CouncilTheme } from '../design/theme';
 import { applyOptimisticUpdate } from '../design/statusAndOptimisticHelpers';
-import { LATEST_RELEASE_VERSION } from '../council/whatsNew';
 import { cn, formatUsd } from '../lib/utils';
 import { CouncilLogo } from './CouncilLogo';
 import { ProjectChapterSwitcher } from './studio/ProjectChapterSwitcher';
@@ -54,6 +55,7 @@ import {
   MenuPopup,
   MenuSeparator,
   MenuTrigger,
+  SegmentedControl,
   Spinner,
   Tooltip,
 } from './ui';
@@ -97,6 +99,9 @@ export interface LeftNavigationRailProps {
   subagentTree?: ReadonlyArray<SubagentTreeNode>;
   activeSubagentThreadId?: string | null;
   onSelectSubagent?: (node: SubagentTreeNode) => void;
+  onOpenFullAgentsView?: () => void;
+  theme?: CouncilTheme;
+  onChangeTheme?: (theme: CouncilTheme) => void;
 }
 
 const PINNED_SESSIONS_KEY = 'council:pinned-sessions:v1';
@@ -400,11 +405,12 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     onToggleScopeFolder,
     liveCostUsd,
     liveBudgetCap,
-    onOpenWhatsNew,
-    hasUnreadWhatsNew = false,
     subagentTree = [],
     activeSubagentThreadId = null,
     onSelectSubagent,
+    onOpenFullAgentsView,
+    theme = 'light',
+    onChangeTheme,
   } = props;
 
   const scopedSet = useMemo(() => new Set(scopedDocIds), [scopedDocIds]);
@@ -413,15 +419,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
     let count = 0;
     const walk = (list: ReadonlyArray<SubagentTreeNode>) => {
       for (const n of list) {
-        const isLeafOrChild = n.depth > 0 || n.children.length === 0;
-        if (
-          isLeafOrChild &&
-          (n.status === 'running' ||
-            n.status === 'streaming' ||
-            n.status === 'waiting' ||
-            n.status === 'queued' ||
-            n.status === 'rate-limited')
-        ) {
+        if (isAgentLiveStatus(n.status)) {
           count += 1;
         }
         walk(n.children);
@@ -719,8 +717,8 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
         }}
       />
 
-      {/* Top 52px header aligned with WorkspaceTabBar & RightPanelTabs */}
-      <div className="h-[52px] shrink-0 px-3 border-b border-sidebar-border flex items-center justify-between gap-2">
+      {/* Top 46px header aligned cleanly with WorkspaceTabBar */}
+      <div className="h-[46px] shrink-0 px-3 border-b border-sidebar-border flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={runAndClose(onOpenHome)}
@@ -903,13 +901,13 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
         }}
       />
 
-      {/* Sessions / Files Segmented Switcher & Scrollable Explorer */}
-      <div className="flex-1 min-h-0 flex flex-col px-2.5 pt-2 border-t border-sidebar-border overflow-hidden">
+      {/* Sessions / Files Flat Editorial Underline Switcher & Scrollable Explorer */}
+      <div className="flex-1 min-h-0 flex flex-col px-2.5 pt-1.5 border-t border-sidebar-border overflow-hidden">
         <div
           role="tablist"
           aria-label="Sidebar explorer"
           className={cn(
-            'grid p-0.5 rounded-lg bg-recessed/70 border border-border shrink-0',
+            'grid border-b border-sidebar-border shrink-0',
             hasAgents ? 'grid-cols-3' : 'grid-cols-2',
           )}
         >
@@ -924,38 +922,38 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
                 onClick={() => setSegment(tab)}
                 data-testid={`rail-segment-${tab}`}
                 className={cn(
-                  'relative h-6 rounded-md text-[11px] font-medium transition-colors inline-flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+                  'relative h-7 text-[11.5px] font-medium transition-colors inline-flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
                   active
                     ? 'text-foreground'
                     : 'text-muted-foreground hover:text-foreground',
                 )}
               >
-                {active && (
-                  <motion.span
-                    layoutId="rail-explorer-segment-thumb"
-                    transition={COUNCIL_MOTION.springSnappy}
-                    aria-hidden="true"
-                    className="absolute inset-0 rounded-md bg-surface shadow-2xs"
-                  />
-                )}
-                <span className="relative z-10 inline-flex items-center gap-1">
-                  {tab === 'agents' && (
-                    <TopologyStarIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  )}
+                <span className="inline-flex items-center gap-1">
                   <span>{tab === 'chats' ? 'Sessions' : tab === 'files' ? 'Files' : 'Agents'}</span>
                   {tab === 'agents' && activeLeafAgentCount > 0 && (
-                    <span className="font-mono text-[10px] text-accent tabular-nums">
+                    <span
+                      data-testid="rail-agents-live-count"
+                      className="font-mono text-[10px] text-signal-active tabular-nums"
+                    >
                       {activeLeafAgentCount}
                     </span>
                   )}
                 </span>
+                {active && (
+                  <motion.span
+                    layoutId="rail-explorer-segment-underline"
+                    transition={COUNCIL_MOTION.springSnappy}
+                    aria-hidden="true"
+                    className="absolute inset-x-2 bottom-0 h-[1.5px] rounded-full bg-foreground"
+                  />
+                )}
               </button>
             );
           })}
         </div>
 
         {segment === 'agents' ? (
-          <div className="flex-1 min-h-0 flex flex-col pt-2 overflow-hidden">
+          <div className="flex-1 min-h-0 flex flex-col pt-2.5 overflow-hidden">
             <NestedSubagentTree
               nodes={subagentTree}
               activeThreadId={activeSubagentThreadId}
@@ -963,6 +961,14 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
                 onSelectSubagent?.(node);
                 onCloseMobile();
               }}
+              onOpenFullAgentsView={
+                onOpenFullAgentsView
+                  ? () => {
+                      onOpenFullAgentsView();
+                      onCloseMobile();
+                    }
+                  : undefined
+              }
               className="flex-1 min-h-0"
             />
           </div>
@@ -1015,6 +1021,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
                       </Button>
                     ) : (
                       <Button
+                        variant="outline"
                         size="xs"
                         onClick={() => {
                           onCreateDeepResearch();
@@ -1022,7 +1029,7 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
                         }}
                       >
                         <Plus className="size-3" aria-hidden="true" />
-                        <span>New Research</span>
+                        <span>New research</span>
                       </Button>
                     )
                   }
@@ -1274,44 +1281,57 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
         )}
       </AnimatePresence>
 
-      {/* Compact mt-auto Footer (Air-Gap badge removed — lives solely in WorkspaceTabBar) */}
-      <div className="mt-auto shrink-0 p-2 border-t border-sidebar-border space-y-0.5">
-        {footerItems.map((item) => {
-          const Icon = item.icon;
-          return (
-            <button
-              key={item.testId}
-              type="button"
-              onClick={runAndClose(() => onOpenSettings(item.section))}
-              data-testid={item.testId}
-              title={item.label}
-              className="w-full h-7 flex items-center justify-between gap-2 px-2 rounded-md text-xs text-ink-secondary hover:text-foreground hover:bg-sidebar-row-active/65 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
-            >
-              <span className="inline-flex items-center gap-2 min-w-0">
-                <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <span className="truncate">{item.label}</span>
-              </span>
-              {item.badge}
-            </button>
-          );
-        })}
-        {onOpenWhatsNew && (
-          <button
-            type="button"
-            onClick={runAndClose(onOpenWhatsNew)}
-            data-testid="rail-whats-new-btn"
-            title={`What's new in Council v${LATEST_RELEASE_VERSION}`}
-            aria-label={`What's new in Council version ${LATEST_RELEASE_VERSION}${hasUnreadWhatsNew ? ' (unread updates)' : ''}`}
-            className="w-full h-6.5 flex items-center justify-between gap-2 px-2 rounded-md text-[11px] font-mono tabular-nums text-muted-foreground hover:text-foreground hover:bg-sidebar-row-active/65 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
-          >
-            <span className="inline-flex items-center gap-1.5 min-w-0">
-              {hasUnreadWhatsNew && (
-                <span className="size-1.5 rounded-full bg-accent shrink-0" aria-hidden="true" />
-              )}
-              <span className="truncate">v{LATEST_RELEASE_VERSION}</span>
-            </span>
-            <span className="font-sans text-[11px]">Release Notes</span>
-          </button>
+      {/* Compact mt-auto Footer: utility rows + Paper Theme Switcher */}
+      <div className="mt-auto shrink-0 px-2 pt-2 pb-2.5 border-t border-sidebar-border space-y-1.5">
+        <div className="space-y-0.5">
+          {footerItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.testId}
+                type="button"
+                onClick={runAndClose(() => onOpenSettings(item.section))}
+                data-testid={item.testId}
+                title={item.label}
+                className="w-full h-7 flex items-center justify-between gap-2 px-2 rounded-md text-xs text-ink-secondary hover:text-foreground hover:bg-sidebar-row-active/65 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {item.badge}
+              </button>
+            );
+          })}
+        </div>
+
+        {onChangeTheme && (
+          <div className="pt-1.5 border-t border-sidebar-border/70">
+            <SegmentedControl<CouncilTheme>
+              value={theme}
+              onChange={onChangeTheme}
+              ariaLabel="Paper tone"
+              layoutId="rail-theme-thumb"
+              size="xs"
+              data-testid="theme-switcher"
+              className="w-full grid grid-cols-3"
+              options={COUNCIL_THEMES.map((t) => ({
+                value: t.id,
+                label: t.label,
+                ariaLabel: `${t.label} paper tone (${t.folioName})`,
+                tooltip: `${t.label} — ${t.folioName}`,
+                testId: `theme-btn-${t.id}`,
+                icon:
+                  t.id === 'light' ? (
+                    <Sun className="size-3" aria-hidden="true" />
+                  ) : t.id === 'sepia' ? (
+                    <BooksMethodIcon className="size-3" aria-hidden="true" />
+                  ) : (
+                    <Moon className="size-3" aria-hidden="true" />
+                  ),
+              }))}
+            />
+          </div>
         )}
       </div>
     </aside>

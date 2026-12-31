@@ -30,7 +30,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { BrainResearchIcon, ProviderBrandIcon, SwissMetroSplitIcon } from '../icons';
+import {
+  BrainResearchIcon,
+  ProviderBrandIcon,
+  SubagentMascotBadge,
+  SwissMetroSplitIcon,
+  resolveSubagentCategory,
+} from '../icons';
+import { formatDisplayModelName } from './SubagentsPanel.logic';
 import type { CompactionSummaryItem } from '../../council/longChatTypes';
 import type { ChatMessage, CouncilSession, CouncilSummary } from '../../council/types';
 import type { LibraryDocument } from '../../council/client';
@@ -92,13 +99,25 @@ export type TimelineRenderItem =
       readonly id: string;
       readonly entries: ReadonlyArray<TimelineWorkEntry>;
       readonly label?: string;
+      readonly startsSubagentTurn?: boolean;
+      readonly turnTimestamp?: string;
     }
   | {
       readonly kind: 'message';
       readonly id: string;
       readonly message: ChatMessage;
       readonly msgIndex: number;
+      readonly precededByWorkGroup?: boolean;
     };
+
+export interface SubagentSpeakerIdentity {
+  readonly title: string;
+  readonly modelId?: string | null;
+  readonly modelLabel?: string | null;
+  readonly provider?: string | null;
+  readonly role?: string | null;
+  readonly wavePhase?: string | null;
+}
 
 /**
  * Pure follow-end transition helper ensuring `LegendList` never fights upward
@@ -164,6 +183,8 @@ export interface MessagesTimelineProps {
   onOpenBoard: () => void;
   onCitationClick?: (citationId: string) => void;
   compact?: boolean;
+  /** Optional specialist identity so subagent side-threads render authentic speaker headers. */
+  subagentIdentity?: SubagentSpeakerIdentity | null;
   /** Active composer popover/slash menu position so Jump to latest shifts out of the way. */
   composerOverlaySide?: ComposerOverlaySide;
 }
@@ -237,15 +258,31 @@ export function buildTimelineRenderItems(params: {
     }
     if (msgModel) prevModel = msgModel;
 
+    const workEntries = params.workEntriesByMessageId?.[msg.id];
+    const hasRenderableWork = Boolean(
+      workEntries && shouldRenderWorkGroupRow(workEntries, params.workGroupMode),
+    );
+
+    // Chronological chat order: assistant thinking, searches, and reads happen BEFORE the reply prose.
+    if (msg.role === 'assistant' && hasRenderableWork && workEntries) {
+      items.push({
+        kind: 'work_group',
+        id: `wg-${msg.id}`,
+        entries: workEntries,
+        startsSubagentTurn: true,
+        turnTimestamp: msg.timestamp,
+      });
+    }
+
     items.push({
       kind: 'message',
       id: entry.id,
       message: msg,
       msgIndex: entry.msgIndex,
+      precededByWorkGroup: msg.role === 'assistant' && hasRenderableWork,
     });
 
-    const workEntries = params.workEntriesByMessageId?.[msg.id];
-    if (workEntries && shouldRenderWorkGroupRow(workEntries, params.workGroupMode)) {
+    if (msg.role !== 'assistant' && hasRenderableWork && workEntries) {
       items.push({
         kind: 'work_group',
         id: `wg-${msg.id}`,
@@ -279,6 +316,8 @@ export function buildTimelineRenderItems(params: {
       kind: 'work_group',
       id: 'wg-trailing',
       entries: params.trailingWorkEntries,
+      startsSubagentTurn: true,
+      turnTimestamp: params.trailingWorkEntries[0]?.startedAt,
     });
   }
 
@@ -462,6 +501,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   onOpenBoard,
   onCitationClick,
   compact = false,
+  subagentIdentity = null,
   composerOverlaySide = 'none',
 }: MessagesTimelineProps) {
   const storeDividers = useThreadStore((s) => s.modelSwitchDividers);
@@ -574,7 +614,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         return (
           <div
             data-timeline-row-kind="parent_delegation"
-            className={`max-w-(--chat-content-max-width) mx-auto ${rowPad} pb-3`}
+            className={`max-w-(--chat-content-max-width) mx-auto ${rowPad} pt-2 pb-4`}
           >
             <ParentDelegationBanner delegation={item.delegation} />
           </div>
@@ -609,11 +649,50 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       }
 
       if (item.kind === 'work_group') {
+        const workTime = item.turnTimestamp
+          ? new Date(item.turnTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          : null;
         return (
           <div
             data-timeline-row-kind="work"
-            className={`max-w-(--chat-content-max-width) mx-auto ${rowPad} pb-2.5`}
+            className={`max-w-(--chat-content-max-width) mx-auto ${rowPad} pb-2.5 space-y-2`}
           >
+            {subagentIdentity && item.startsSubagentTurn && (
+              <div className="flex items-center gap-2 pt-1">
+                <SubagentMascotBadge
+                  category={resolveSubagentCategory(
+                    subagentIdentity.role,
+                    subagentIdentity.wavePhase,
+                    subagentIdentity.title,
+                  )}
+                  size="sm"
+                />
+                <span className="text-[12.5px] font-semibold text-ink truncate">
+                  {subagentIdentity.title}
+                </span>
+                {(subagentIdentity.modelLabel || subagentIdentity.modelId) && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted shrink-0">
+                    <ProviderBrandIcon
+                      provider={subagentIdentity.provider}
+                      modelId={subagentIdentity.modelId}
+                      className="size-3 opacity-80"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {formatDisplayModelName(
+                        subagentIdentity.modelId,
+                        subagentIdentity.modelLabel,
+                      )}
+                    </span>
+                  </span>
+                )}
+                {workTime && (
+                  <span className="font-mono tabular-nums text-[10px] text-ink-faint ml-auto shrink-0">
+                    {workTime}
+                  </span>
+                )}
+              </div>
+            )}
             <WorkDisclosure
               groupId={item.id}
               entries={item.entries}
@@ -808,6 +887,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
         (!compact && hasSession) ||
         (!compact && memberCount > 0);
 
+      const assistantTime = msg.timestamp
+        ? new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        : null;
+
       return (
         <div
           data-timeline-row-kind="message"
@@ -815,11 +898,48 @@ export const MessagesTimeline = memo(function MessagesTimeline({
           data-message-id={msg.id}
           className={`group max-w-(--chat-content-max-width) mx-auto ${rowPad} pb-5 space-y-2`}
         >
+          {subagentIdentity && !item.precededByWorkGroup && (
+            <div className="flex items-center gap-2 pt-1">
+              <SubagentMascotBadge
+                category={resolveSubagentCategory(
+                  subagentIdentity.role,
+                  subagentIdentity.wavePhase,
+                  subagentIdentity.title,
+                )}
+                size="sm"
+              />
+              <span className="text-[12.5px] font-semibold text-ink truncate">
+                {subagentIdentity.title}
+              </span>
+              {(msg.model || subagentIdentity.modelLabel || subagentIdentity.modelId) && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted shrink-0">
+                  <ProviderBrandIcon
+                    provider={subagentIdentity.provider}
+                    modelId={subagentIdentity.modelId || msg.model}
+                    className="size-3 opacity-80"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {formatDisplayModelName(
+                      subagentIdentity.modelId,
+                      msg.model || subagentIdentity.modelLabel,
+                    )}
+                  </span>
+                </span>
+              )}
+              {assistantTime && (
+                <span className="font-mono tabular-nums text-[10px] text-ink-faint ml-auto shrink-0">
+                  {assistantTime}
+                </span>
+              )}
+            </div>
+          )}
+
           {isMsgRunning && (
             <div className="flex items-center gap-2 text-[11px] text-ink-muted">
               <Spinner size="xs" className="text-accent" />
               <span className="font-medium text-ink-secondary">
-                {compact ? 'Working…' : 'Researching…'}
+                {compact ? 'Writing response…' : 'Researching…'}
               </span>
               <ElapsedTicker startTime={msg.timestamp} className="font-mono tabular-nums" />
             </div>
@@ -990,6 +1110,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     [
       rowPad,
       compact,
+      subagentIdentity,
       sessionId,
       hasSession,
       memberCount,

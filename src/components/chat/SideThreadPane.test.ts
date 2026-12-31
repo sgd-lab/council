@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { deriveChildThreadApprovals } from './ChildThreadApprovals';
 import { buildTimelineRenderItems, resolveFollowEndAfterScrollEvent } from './MessagesTimeline';
-import { projectSubagentStreamToTimeline } from './SideThreadPane.logic';
+import {
+  parseParentDelegationPrompt,
+  projectSubagentStreamToTimeline,
+} from './SideThreadPane.logic';
 import { buildUnifiedSubagentEntries } from './SubagentsPanel.logic';
+import type { CouncilMember } from '../../council/types';
 import type { RuntimeRequest, ThreadProjection } from '../../stores/orchestrationTypes';
 
 test('projectSubagentStreamToTimeline extracts parent_delegation and all 6 typed work-log items', () => {
@@ -231,6 +235,119 @@ test('resolveFollowEndAfterScrollEvent releases follow immediately on upward use
   // Scrolling all the way back to bottom re-arms follow.
   assert.equal(
     resolveFollowEndAfterScrollEvent({ currentlyFollowing: false, isAtEnd: true, userInitiated: true }),
+    true,
+  );
+});
+
+test('buildTimelineRenderItems places assistant work_group chronologically before the assistant message', () => {
+  const items = buildTimelineRenderItems({
+    messages: [
+      {
+        id: 'a1',
+        role: 'assistant',
+        text: 'Scaling follows a sublinear power law.',
+        timestamp: '2026-12-22T10:01:00.000Z',
+        status: 'complete',
+      },
+    ],
+    compactions: [],
+    explicitDividers: [],
+    parentDelegation: {
+      prompt: 'Investigate test-time compute scaling.',
+      parentTitle: 'Council Chair',
+    },
+    workEntriesByMessageId: {
+      a1: [
+        {
+          id: 'r1',
+          itemType: 'reasoning',
+          title: 'Thought',
+          reasoningText: 'Comparing verifier overhead across token budgets.',
+          status: 'completed',
+        },
+        {
+          id: 's1',
+          itemType: 'search',
+          title: 'Search scaling laws',
+          query: 'test-time compute scaling laws',
+          status: 'completed',
+        },
+      ],
+    },
+    workGroupMode: 'show-all',
+  });
+
+  assert.deepEqual(
+    items.map((i) => i.kind),
+    ['parent_delegation', 'work_group', 'message'],
+  );
+});
+
+test('parseParentDelegationPrompt cleanly extracts objective lead, Q1..Qn questions, and planned queries', () => {
+  const prompt = [
+    'Investigate "Scaling Laws for Test-Time Compute" across 3 iterative rounds.',
+    'Research Questions:',
+    'Q1: Does accuracy follow a power-law relationship with test-time compute?',
+    'Q2: How does context length constraint impact the scaling coefficient?',
+    'Planned Web Queries: test-time compute scaling laws; optimal inference token budget',
+    'Planned Academic Queries (openalex, arxiv, crossref): inference-time compute scaling; verifier accuracy',
+  ].join('\n');
+
+  const parsed = parseParentDelegationPrompt(prompt);
+  assert.equal(parsed.hasStructure, true);
+  assert.equal(
+    parsed.lead,
+    'Investigate "Scaling Laws for Test-Time Compute" across 3 iterative rounds.',
+  );
+  assert.equal(parsed.questions.length, 2);
+  assert.equal(parsed.questions[0]?.id, 'Q1');
+  assert.equal(parsed.questions[1]?.id, 'Q2');
+  assert.equal(parsed.plannedQueries.length, 2);
+  assert.deepEqual(parsed.plannedQueries[0]?.items, [
+    'test-time compute scaling laws',
+    'optimal inference token budget',
+  ]);
+});
+
+test('projectSubagentStreamToTimeline surfaces live thinking and reading activity for working CouncilMember', () => {
+  const member: CouncilMember = {
+    name: 'scout-scaling',
+    title: 'Scaling Laws Scout',
+    chessPiece: 'knight',
+    role: 'scout',
+    model: 'coarena:gpt-6-1-sol',
+    brief: 'Analyze test-time compute tradeoffs.',
+    state: 'working',
+    currentAction: 'Reading arXiv:2502.11402 p. 4',
+    lastThought: 'Checking whether verifier-guided search beats naive majority voting above 32k tokens.',
+    channels: ['#research'],
+    ownedSections: ['Scaling Laws'],
+    workspace: 'section_lock',
+    wakeMode: 'any',
+    waitSince: 0,
+    lastReadSeq: 0,
+    lastPostSeq: null,
+    lastPostTime: null,
+    addedBy: 'coordinator',
+    conversation: [],
+    turnCount: 0,
+    addedAt: '2026-12-22T10:00:00.000Z',
+  };
+
+  const projected = projectSubagentStreamToTimeline({ member });
+  assert.equal(projected.liveActivity.isLive, true);
+  assert.equal(projected.liveActivity.phase, 'reading');
+  assert.equal(projected.liveActivity.verb, 'Reading');
+  assert.equal(
+    projected.liveActivity.activeThought,
+    'Checking whether verifier-guided search beats naive majority voting above 32k tokens.',
+  );
+  assert.equal(
+    projected.trailingWorkEntries.some((e) => e.itemType === 'reasoning' && e.streaming),
+    true,
+  );
+  assert.equal(
+    projected.trailingWorkEntries.some((e) => e.itemType === 'resource_read' && e.status === 'running'),
     true,
   );
 });

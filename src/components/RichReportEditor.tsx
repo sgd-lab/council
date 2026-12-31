@@ -130,6 +130,7 @@ interface RichReportEditorProps {
   fontStyle: 'serif' | 'sans';
   textScale: 'compact' | 'standard' | 'large';
   hideToolbar?: boolean;
+  pinnedFormatBar?: boolean;
   hideInlineCitations?: boolean;
   scopedDocIds?: string[];
   onChangeMarkdown: (nextMarkdown: string) => void;
@@ -332,7 +333,7 @@ const SlashLibraryHitRow = memo(function SlashLibraryHitRow({ hit, onSelect }: {
 
 export const RichReportEditor = memo(function RichReportEditor({
   sessionId, revision, markdown, evidence, cslStyle = 'apa', libraryDocuments, onLinkLibraryDoc, verdictMap, citationMap, activeEvidenceId,
-  fontStyle, textScale, hideToolbar = false, hideInlineCitations = false, scopedDocIds, onChangeMarkdown,
+  fontStyle, textScale, hideToolbar = false, pinnedFormatBar = false, hideInlineCitations = false, scopedDocIds, onChangeMarkdown,
   onInspectEvidence, onOpenLibraryPassage, onSaveShortcut, onRequestInsertMatrix, onAskChatWithExcerpt, editorContainerRef,
 }: RichReportEditorProps) {
   const [showCitePicker, setShowCitePicker] = useState(false);
@@ -772,12 +773,23 @@ export const RichReportEditor = memo(function RichReportEditor({
       if (!domSel || domSel.rangeCount === 0) return;
       const rect = domSel.getRangeAt(0).getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) return;
-      const barHalf = Math.min(310, (window.innerWidth - 24) / 2);
-      const flipBelow = rect.top < 120;
+      const paneEl =
+        (ed.view.dom.closest('[data-testid="report-studio-view"]') as HTMLElement | null) ??
+        ed.view.dom.parentElement;
+      const paneRect = paneEl?.getBoundingClientRect();
+      const boundsLeft = paneRect ? Math.max(12, paneRect.left + 12) : 12;
+      const boundsRight = paneRect ? Math.min(window.innerWidth - 12, paneRect.right - 12) : window.innerWidth - 12;
+      const boundsTop = paneRect ? Math.max(52, paneRect.top + 12) : 52;
+      const availableWidth = Math.max(240, boundsRight - boundsLeft);
+      const barHalf = Math.min(265, availableWidth / 2);
+      const flipBelow = rect.top - boundsTop < 135;
+      const rawCenter = rect.left + rect.width / 2;
+      const minCenter = boundsLeft + barHalf;
+      const maxCenter = Math.max(minCenter, boundsRight - barHalf);
       setBubbleState({
         visible: true,
-        top: flipBelow ? Math.min(window.innerHeight - 108, rect.bottom + 10) : Math.max(12, rect.top - 10),
-        left: Math.max(barHalf + 12, Math.min(window.innerWidth - barHalf - 12, rect.left + rect.width / 2)),
+        top: flipBelow ? Math.min(window.innerHeight - 108, rect.bottom + 12) : Math.max(boundsTop, rect.top - 12),
+        left: Math.min(maxCenter, Math.max(minCenter, rawCenter)),
         flipBelow,
         from,
         to,
@@ -1864,8 +1876,8 @@ export const RichReportEditor = memo(function RichReportEditor({
     <EvidenceRegistryContext.Provider value={registryValue}>
       <ScholarlyRegistryContext.Provider value={scholarlyContextValue}>
       <div ref={wrapperRef} className="relative">
-        {!hideToolbar && (
-          <div aria-label="Direct formatting tools" className="print-hide mb-4 pb-3 border-b border-hairline flex flex-wrap items-center justify-between gap-2">
+        {!hideToolbar && pinnedFormatBar && (
+          <div aria-label="Direct formatting tools" data-testid="editor-pinned-format-bar" className="print-hide mb-4 pb-3 border-b border-hairline flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-0.5">
               {TOOLBAR_GROUPS.map((group, gi) => (
                 <div key={gi} className="contents">
@@ -2355,6 +2367,25 @@ export const RichReportEditor = memo(function RichReportEditor({
                                 <Icon className="w-3.5 h-3.5" />
                               </IconBtn>
                             ))}
+                            <IconBtn
+                              variant="bubble"
+                              active={false}
+                              onClick={() => insertFootnoteAtCursor()}
+                              label="Insert Footnote"
+                            >
+                              <Superscript className="w-3.5 h-3.5" />
+                            </IconBtn>
+                            <IconBtn
+                              variant="bubble"
+                              active={showCitePicker}
+                              onClick={() => {
+                                setBubbleState((prev) => ({ ...prev, visible: false }));
+                                editor.chain().focus().insertContent('@').run();
+                              }}
+                              label="Cite source (@)"
+                            >
+                              <BookMarked className="w-3.5 h-3.5" />
+                            </IconBtn>
                           </div>
                         </>
                       )}

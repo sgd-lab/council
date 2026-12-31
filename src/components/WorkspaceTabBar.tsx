@@ -4,9 +4,6 @@ import {
   FileSearch,
   FileText,
   Home,
-  Maximize2,
-  Minimize2,
-  Moon,
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
@@ -16,12 +13,11 @@ import {
   RotateCcw,
   Search,
   ShieldOff,
-  Sun,
   WifiOff,
   X,
 } from 'lucide-react';
 import { BooksMethodIcon, GearRefinedIcon } from './icons';
-import { COUNCIL_THEMES, type CouncilTheme } from '../design/theme';
+import type { CouncilTheme } from '../design/theme';
 import { COUNCIL_MOTION } from '../design/motion';
 import type { StreamHealthInfo } from '../council/longChatTypes';
 import type { AirGapStatus } from '../council/types';
@@ -31,11 +27,9 @@ import {
   Button,
   EdgeFadeRow,
   Input,
-  Kbd,
   Popover,
   PopoverPopup,
   PopoverTrigger,
-  SegmentedControl,
   Tooltip,
 } from './ui';
 
@@ -46,6 +40,7 @@ export type SettingsSectionId =
   | 'skills'
   | 'usage'
   | 'providers'
+  | 'speech'
   | 'connectors'
   | 'privacy'
   | 'backups'
@@ -137,8 +132,6 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
   airGapStatus,
   onOpenPrivacySettings,
   onOpenCommandPalette,
-  theme,
-  onChangeTheme,
 }: WorkspaceTabBarProps) {
   const [contextMenu, setContextMenu] = useState<{
     tabId: string;
@@ -201,7 +194,7 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
     <header
       data-testid="workspace-tab-bar"
       className={cn(
-        'floating-top-navbar print:hidden relative z-30 h-[46px] lg:h-[48px] shrink-0 flex items-center justify-between gap-2 px-2.5 lg:px-3 select-none safe-area-top',
+        'floating-top-navbar print:hidden relative z-30 h-[42px] shrink-0 flex items-center justify-between gap-2 px-2.5 lg:px-3 select-none safe-area-top',
         railCollapsed && 'lg:pl-11',
       )}
     >
@@ -526,9 +519,9 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
         )}
       </AnimatePresence>
 
-      {/* Right: Command Palette search + panel toggles + Air-Gap + Theme SegmentedControl */}
+      {/* Right: Conditional Search (when sidebar collapsed) + Single Studio toggle + Conditional Air-Gap / Stream health */}
       <div className="flex items-center gap-1.5 shrink-0">
-        {onOpenCommandPalette && (
+        {onOpenCommandPalette && railCollapsed && (
           <Tooltip
             side="bottom"
             content={
@@ -539,81 +532,76 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
               />
             }
           >
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon-xs"
               onClick={onOpenCommandPalette}
               aria-label="Open command palette (⌘K)"
               data-testid="tabbar-command-palette-btn"
-              className="hidden md:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-border bg-surface/75 hover:bg-surface text-xs text-muted-foreground hover:text-foreground transition-colors shadow-2xs outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+              className="text-muted-foreground hover:text-foreground shrink-0"
             >
-              <Search className="size-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden xl:inline text-[11.5px]">Search</span>
-              <Kbd className="text-[10px] px-1 py-0 bg-recessed/80 border-border">⌘K</Kbd>
-            </button>
+              <Search className="size-3.5" aria-hidden="true" />
+            </Button>
           </Tooltip>
         )}
 
         {isSessionTab && (
-          <div className="hidden lg:flex items-center gap-1">
-            {onToggleMaximize && studioOpen && (
+          <div className="hidden lg:flex items-center">
+            {studioOpen && isMaximized && onToggleMaximize ? (
               <Tooltip
                 side="bottom"
                 content={
                   <ActionTooltipContent
-                    title={isMaximized ? 'Restore Split View' : 'Focus Studio'}
-                    description={
-                      isMaximized
-                        ? 'Return to side-by-side chat and manuscript view'
-                        : 'Expand Publication Studio across the full viewport'
-                    }
+                    title="Restore Split View"
+                    description="Show Research Chat beside Publication Studio"
+                    shortcut="⌘\"
                   />
                 }
               >
                 <Button
-                  variant="ghost"
-                  size="icon-xs"
+                  variant="outline"
+                  size="xs"
                   onClick={onToggleMaximize}
-                  aria-label={isMaximized ? 'Restore split layout' : 'Maximize studio panel'}
-                  data-testid="tabbar-maximize-toggle"
+                  aria-label="Restore split layout with chat"
+                  data-testid="studio-split-toggle"
+                  className="gap-1.5"
                 >
-                  {isMaximized ? (
-                    <Minimize2 className="size-3.5" aria-hidden="true" />
+                  <PanelLeftOpen className="size-3.5" aria-hidden="true" />
+                  <span>Split View</span>
+                </Button>
+              </Tooltip>
+            ) : (
+              <Tooltip
+                side="bottom"
+                content={
+                  <ActionTooltipContent
+                    title={studioOpen ? 'Hide Studio Panel' : 'Open Studio Panel'}
+                    description={
+                      studioOpen
+                        ? 'Collapse manuscript, matrix & citation viewer'
+                        : 'Show manuscript editor, matrix & citation viewer beside chat'
+                    }
+                    shortcut="⌘\"
+                  />
+                }
+              >
+                <Button
+                  variant={studioOpen ? 'outline' : 'ghost'}
+                  size="xs"
+                  onClick={onToggleStudioOpen}
+                  aria-label={studioOpen ? 'Hide Studio panel' : 'Show Studio panel'}
+                  data-testid="studio-split-toggle"
+                  className="gap-1.5"
+                >
+                  {studioOpen ? (
+                    <PanelRightClose className="size-3.5" aria-hidden="true" />
                   ) : (
-                    <Maximize2 className="size-3.5" aria-hidden="true" />
+                    <PanelRightOpen className="size-3.5" aria-hidden="true" />
                   )}
+                  <span className="hidden xl:inline">{studioOpen ? 'Studio' : 'Open Studio'}</span>
                 </Button>
               </Tooltip>
             )}
-
-            <Tooltip
-              side="bottom"
-              content={
-                <ActionTooltipContent
-                  title={studioOpen ? 'Hide Studio Panel' : 'Open Studio Panel'}
-                  description={
-                    studioOpen
-                      ? 'Collapse manuscript, matrix & draft audit pane'
-                      : 'Show manuscript editor, matrix & draft audit beside chat'
-                  }
-                />
-              }
-            >
-              <Button
-                variant={studioOpen ? 'outline' : 'ghost'}
-                size="xs"
-                onClick={onToggleStudioOpen}
-                aria-label={studioOpen ? 'Hide Studio panel' : 'Show Studio panel'}
-                data-testid="studio-split-toggle"
-                className="gap-1.5"
-              >
-                {studioOpen ? (
-                  <PanelRightClose className="size-3.5" aria-hidden="true" />
-                ) : (
-                  <PanelRightOpen className="size-3.5" aria-hidden="true" />
-                )}
-                <span className="hidden xl:inline">{studioOpen ? 'Studio' : 'Open Studio'}</span>
-              </Button>
-            </Tooltip>
           </div>
         )}
 
@@ -705,55 +693,6 @@ export const WorkspaceTabBar = memo(function WorkspaceTabBar({
             </span>
           </Button>
         )}
-
-        {/* Mobile quick theme cycle button (< sm) */}
-        <Button
-          variant="outline"
-          size="icon-sm"
-          onClick={() => {
-            const idx = COUNCIL_THEMES.findIndex((t) => t.id === theme);
-            const next = COUNCIL_THEMES[(idx + 1) % COUNCIL_THEMES.length]!;
-            onChangeTheme(next.id);
-          }}
-          aria-label={`Switch paper theme (current: ${theme})`}
-          title="Switch paper theme (Light / Sepia / Dark)"
-          className="sm:hidden shrink-0"
-        >
-          {theme === 'light' ? (
-            <Sun className="size-3.5" aria-hidden="true" />
-          ) : theme === 'sepia' ? (
-            <BooksMethodIcon className="size-3.5" aria-hidden="true" />
-          ) : (
-            <Moon className="size-3.5" aria-hidden="true" />
-          )}
-        </Button>
-
-        {/* Tactile Paper Theme Segmented Control */}
-        <SegmentedControl<CouncilTheme>
-          value={theme}
-          onChange={onChangeTheme}
-          ariaLabel="Paper theme"
-          layoutId="tabbar-theme-thumb"
-          size="xs"
-          iconOnly
-          data-testid="theme-switcher"
-          className="hidden sm:inline-flex"
-          options={COUNCIL_THEMES.map((t) => ({
-            value: t.id,
-            label: t.label,
-            ariaLabel: `${t.label} theme (${t.folioName})`,
-            tooltip: `${t.label} — ${t.folioName}`,
-            testId: `theme-btn-${t.id}`,
-            icon:
-              t.id === 'light' ? (
-                <Sun className="size-3" aria-hidden="true" />
-              ) : t.id === 'sepia' ? (
-                <BooksMethodIcon className="size-3" aria-hidden="true" />
-              ) : (
-                <Moon className="size-3" aria-hidden="true" />
-              ),
-          }))}
-        />
       </div>
     </header>
   );

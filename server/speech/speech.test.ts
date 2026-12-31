@@ -41,6 +41,8 @@ import {
   buildTranscriptionPostProcessingPrompt,
   SpeechPostProcessing,
 } from './postProcessing';
+import { LocalSpeechModelManager } from './localModelManager';
+import { SpeechService } from './SpeechService';
 import { createSpeechRouter } from './routes';
 import { CloudSpeechError, type SpeechWsServerMessage } from './types';
 import { assertSafeSpeechOutboundUrl } from './urlGuard';
@@ -422,6 +424,10 @@ describe('Phase 3 backend speech', () => {
     setProviderBaseUrl('openai', `${mockStt.baseUrl}/v1`);
 
     const cloudSpeech = new CloudSpeech({ allowLoopbackForTests: true });
+    const speechService = new SpeechService({
+      cloudSpeech,
+      modelManager: new LocalSpeechModelManager({ rootDir: path.join(dir, 'speech-models') }),
+    });
     const postProcessing = new SpeechPostProcessing({
       callModel: async (params) => ({
         text: 'Hello, research world.',
@@ -434,10 +440,10 @@ describe('Phase 3 backend speech', () => {
 
     const app = express();
     app.use(express.json({ limit: '5mb' }));
-    app.use(createSpeechRouter({ cloudSpeech, postProcessing }));
+    app.use(createSpeechRouter({ speechService, cloudSpeech, postProcessing }));
 
     const httpServer = http.createServer(app);
-    const attached = attachSpeechWebSocket(httpServer, { cloudSpeech, postProcessing });
+    const attached = attachSpeechWebSocket(httpServer, { speechService, cloudSpeech, postProcessing });
     await new Promise<void>((r) => httpServer.listen(0, '127.0.0.1', r));
     const port = (httpServer.address() as { port: number }).port;
 
@@ -447,7 +453,7 @@ describe('Phase 3 backend speech', () => {
       assert.equal(provRes.status, 200);
       const provJson = (await provRes.json()) as { providers: Array<{ id: string; configured: boolean }>; defaultProviderId: string };
       assert.equal(provJson.defaultProviderId, 'openai');
-      assert.equal(provJson.providers.length, 4);
+      assert.equal(provJson.providers.length, 6);
 
       // POST /api/speech/transcribe (JSON + postProcess)
       const pcm = makePcm16Silence(1_600);

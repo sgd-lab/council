@@ -331,35 +331,35 @@ export const ProjectChapterSwitcher = memo(function ProjectChapterSwitcher({
     );
   }
 
-  // ── LeftNavigationRail compact collapsible switcher ────────────────────────
+  // ── LeftNavigationRail flat collapsible section (no card-inside-rail box) ──
   return (
     <section
       data-testid="rail-project-switcher"
       aria-label="Projects and chapters"
-      className="px-2.5 pb-2 shrink-0"
+      className="px-2.5 pb-1.5 shrink-0"
     >
-      <div className="rounded-lg border border-hairline bg-desk/75 overflow-hidden">
-        <div className="flex items-center justify-between gap-1 px-2 h-8">
+      <div>
+        <div className="flex items-center justify-between gap-1 px-2 h-7.5 rounded-md hover:bg-hover transition-colors">
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
             aria-expanded={expanded}
             data-testid="rail-project-switcher-toggle"
-            className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-xs font-medium text-ink hover:text-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded"
+            className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-xs font-medium text-ink-secondary hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent rounded"
           >
             {expanded ? (
-              <ChevronDown className="size-3 text-ink-muted shrink-0" aria-hidden="true" />
+              <ChevronDown className="size-3 text-muted-foreground shrink-0" aria-hidden="true" />
             ) : (
-              <ChevronRight className="size-3 text-ink-muted shrink-0" aria-hidden="true" />
+              <ChevronRight className="size-3 text-muted-foreground shrink-0" aria-hidden="true" />
             )}
-            <BooksMethodIcon className="size-3.5 text-accent shrink-0" aria-hidden="true" />
+            <BooksMethodIcon className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
             <span className="truncate">
               {activeProject ? activeProject.title : 'Projects'}
             </span>
           </button>
 
           {activeProject && (
-            <span className="font-mono text-[10px] text-ink-muted tabular-nums shrink-0">
+            <span className="font-mono text-[10px] text-muted-foreground tabular-nums shrink-0">
               {activeProject.chapters.length}ch
             </span>
           )}
@@ -376,14 +376,14 @@ export const ProjectChapterSwitcher = memo(function ProjectChapterSwitcher({
             aria-label="Create new project"
             data-testid="rail-new-project-btn"
             title="New project"
-            className="shrink-0 text-ink-muted hover:text-ink"
+            className="shrink-0 text-muted-foreground hover:text-foreground"
           >
             <Plus className="size-3" aria-hidden="true" />
           </Button>
         </div>
 
         {expanded && (
-          <div className="px-2 pb-2 pt-1 border-t border-hairline space-y-1.5">
+          <div className="pl-3.5 pr-1 pb-1.5 pt-1 space-y-1.5">
             {error && (
               <p role="alert" className="text-[11px] text-signal-error leading-snug">
                 {error}

@@ -46,6 +46,7 @@ import {
   getNextSessionSuggestionSeed,
   useUserResearchPreferences,
 } from './ResearchTopicPrefsPopover';
+import { formatCompactResearchModeLabel } from '../../design/editorialLayoutHelpers';
 import { cn } from '../../lib/utils';
 import {
   Button,
@@ -283,7 +284,6 @@ export const ChatComposer = memo(function ChatComposer({
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [compactMenuOpen, setCompactMenuOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const [presetPickerOpen, setPresetPickerOpen] = useState(false);
 
   useEffect(() => {
     if (!onOverlaySideChange) return;
@@ -293,7 +293,7 @@ export const ChatComposer = memo(function ChatComposer({
         plusMenuOpen,
         modeMenuOpen: modeMenuOpen || compactMenuOpen,
         modelPickerOpen,
-        presetPickerOpen,
+        presetPickerOpen: false,
       }),
     );
   }, [
@@ -303,7 +303,6 @@ export const ChatComposer = memo(function ChatComposer({
     modeMenuOpen,
     compactMenuOpen,
     modelPickerOpen,
-    presetPickerOpen,
   ]);
   const { preferences: topicPrefs } = useUserResearchPreferences();
   const [promptSeed, setPromptSeed] = useState<number>(() => getNextSessionSuggestionSeed());
@@ -323,6 +322,7 @@ export const ChatComposer = memo(function ChatComposer({
   );
 
   const chatFileInputRef = useRef<HTMLInputElement>(null);
+  const audioUploadInputRef = useRef<HTMLInputElement>(null);
   const tiptapRef = useRef<ComposerPromptEditorHandle | null>(null);
   const composerFormRef = useRef<HTMLFormElement>(null);
   const draftRef = useRef(draft);
@@ -447,34 +447,6 @@ export const ChatComposer = memo(function ChatComposer({
 
   const showExpandToggle =
     composerExpanded || draft.length >= 160 || draft.split('\n').length > 3;
-
-  const [restoredDraftPill, setRestoredDraftPill] = useState(false);
-  const initialSessionRef = useRef<string | undefined>(undefined);
-
-  useEffect(() => {
-    const sid = activeSession?.id ?? '__new__';
-    if (initialSessionRef.current !== sid) {
-      initialSessionRef.current = sid;
-      if (draft.trim().length > 0) {
-        setRestoredDraftPill(true);
-        const t = window.setTimeout(() => setRestoredDraftPill(false), 3000);
-        return () => window.clearTimeout(t);
-      }
-      setRestoredDraftPill(false);
-    }
-  }, [activeSession?.id]);
-
-  // ⌘⇧E / Ctrl+Shift+E toggles full-draft composer expand (#25)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'e') {
-        e.preventDefault();
-        setComposerExpanded((prev) => !prev);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
 
   const handleSelectMentionChip = (chip: ComposerMentionChipData) => {
     addMentionChip(chip);
@@ -610,27 +582,7 @@ export const ChatComposer = memo(function ChatComposer({
 
         {bannerSlot}
 
-        {restoredDraftPill && draft.trim().length > 0 && (
-          <div
-            data-testid="draft-restored-pill"
-            className="mb-1.5 inline-flex items-center gap-2 rounded-full border border-hairline bg-paper px-2.5 py-0.5 text-[11px] text-ink-muted shadow-2xs"
-          >
-            <span>Draft restored</span>
-            <span className="opacity-40" aria-hidden="true">·</span>
-            <button
-              type="button"
-              onClick={() => {
-                setDraft('');
-                tiptapRef.current?.setText('');
-                setRestoredDraftPill(false);
-              }}
-              className="font-medium text-accent hover:underline"
-            >
-              Clear
-            </button>
-          </div>
-        )}
-        {draft.trim().length === 0 && !isOrchestrating && !quotedExcerpt && personalizedComposer.suggestions.length > 0 && (
+        {messages.length > 0 && draft.trim().length === 0 && !isOrchestrating && !quotedExcerpt && personalizedComposer.suggestions.length > 0 && (
           <div
             data-testid="chat-composer-suggestions"
             className="flex flex-wrap items-center gap-1.5 px-0.5 pb-0.5"
@@ -928,9 +880,24 @@ export const ChatComposer = memo(function ChatComposer({
                 onStop={() => void voice.stop()}
                 onCancel={voice.cancel}
                 onRetry={() => void voice.start()}
+                onAcceptCloudFallback={(mode) => void voice.acceptCloudFallback(mode)}
+                onOpenSetup={voice.openSetupModal}
               />
             </div>
           )}
+
+          <input
+            ref={audioUploadInputRef}
+            type="file"
+            accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm,.flac"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) void voice.transcribeFile(file);
+            }}
+            className="hidden"
+            data-testid="chat-audio-upload-input"
+          />
 
           {/* Unified composer footer */}
           <div className="@container/composer-footer px-2.5 pb-2 pt-1 flex items-center justify-between gap-1.5 min-w-0">
@@ -1009,6 +976,27 @@ export const ChatComposer = memo(function ChatComposer({
                         </button>
                       )}
 
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="chat-transcribe-audio-menu-item"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          if (!voice.anyConfigured) {
+                            voice.openSetupModal();
+                          } else {
+                            audioUploadInputRef.current?.click();
+                          }
+                        }}
+                        className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[12.5px] text-ink hover:bg-recessed transition-colors text-left"
+                      >
+                        <StudioMicIcon className="size-4 text-ink-muted shrink-0" aria-hidden="true" />
+                        <div className="min-w-0">
+                          <div className="font-medium leading-tight">Transcribe audio file</div>
+                          <div className="text-[11px] text-ink-muted">WAV, MP3, M4A, OGG, FLAC</div>
+                        </div>
+                      </button>
+
                       {(onOpenImportModal || onOpenVault) && (
                         <button
                           type="button"
@@ -1079,7 +1067,7 @@ export const ChatComposer = memo(function ChatComposer({
                 </PopoverPopup>
               </Popover>
 
-              {/* Container-aware mode selector (never shrinks under ModelPicker) */}
+              {/* Unified mode + report depth selector (frees space so ModelPicker never truncates) */}
               <div className="hidden @[360px]/composer-footer:flex items-center shrink-0">
                 <Menu open={modeMenuOpen} onOpenChange={setModeMenuOpen}>
                   <MenuTrigger
@@ -1089,17 +1077,27 @@ export const ChatComposer = memo(function ChatComposer({
                         variant="ghost"
                         size="sm"
                         data-testid="chat-mode-selector"
-                        title={activeChatModeObj.hint}
-                        aria-label={`Routing mode: ${activeChatModeObj.label}`}
+                        title={`${activeChatModeObj.hint} · Report depth: ${routingPreset === 'max_rigor' ? 'Max rigor' : routingPreset}`}
+                        aria-label={`Research mode and depth: ${formatCompactResearchModeLabel(
+                          chatMode,
+                          routingPreset === 'max_rigor' ? 'deep' : routingPreset,
+                          searchMeshEnabled,
+                        )}`}
                         className="h-7 shrink-0 gap-1 px-1.5 text-[11.5px] text-ink-secondary hover:text-ink whitespace-nowrap"
                       />
                     }
                   >
                     <ActiveModeIcon className="size-3.5 text-accent shrink-0" aria-hidden="true" />
-                    <span>{activeChatModeObj.label}</span>
+                    <span>
+                      {formatCompactResearchModeLabel(
+                        chatMode,
+                        routingPreset === 'max_rigor' ? 'deep' : routingPreset,
+                        searchMeshEnabled,
+                      )}
+                    </span>
                     <ChevronDown className="size-3 text-ink-faint shrink-0" aria-hidden="true" />
                   </MenuTrigger>
-                  <MenuPopup side="top" align="start" sideOffset={8} className="w-60">
+                  <MenuPopup side="top" align="start" sideOffset={8} className="w-64">
                     <MenuGroup>
                       <MenuGroupLabel>Routing Mode</MenuGroupLabel>
                       <MenuRadioGroup
@@ -1121,7 +1119,7 @@ export const ChatComposer = memo(function ChatComposer({
                       </MenuRadioGroup>
                     </MenuGroup>
                     {onChangeRoutingPreset && (
-                      <div className="@[390px]/composer-footer:hidden">
+                      <>
                         <MenuSeparator />
                         <MenuGroup>
                           <MenuGroupLabel>Report Depth</MenuGroupLabel>
@@ -1133,12 +1131,27 @@ export const ChatComposer = memo(function ChatComposer({
                               onChangeResearchMode(next === 'fast' ? 'fast' : 'deep');
                             }}
                           >
-                            <MenuRadioItem value="fast">Fast</MenuRadioItem>
-                            <MenuRadioItem value="balanced">Balanced</MenuRadioItem>
-                            <MenuRadioItem value="max_rigor">Max rigor</MenuRadioItem>
+                            <MenuRadioItem value="fast" data-testid="chat-routing-preset-fast">
+                              <div className="min-w-0">
+                                <div className="text-[12px] font-medium text-ink">Fast</div>
+                                <div className="text-[10.5px] text-ink-muted truncate">Quick brief using fast models</div>
+                              </div>
+                            </MenuRadioItem>
+                            <MenuRadioItem value="balanced" data-testid="chat-routing-preset-balanced">
+                              <div className="min-w-0">
+                                <div className="text-[12px] font-medium text-ink">Balanced</div>
+                                <div className="text-[10.5px] text-ink-muted truncate">Thorough report with strong synthesis &amp; audit</div>
+                              </div>
+                            </MenuRadioItem>
+                            <MenuRadioItem value="max_rigor" data-testid="chat-routing-preset-max_rigor">
+                              <div className="min-w-0">
+                                <div className="text-[12px] font-medium text-ink">Max rigor</div>
+                                <div className="text-[10.5px] text-ink-muted truncate">Deep detailed report with strongest reasoning</div>
+                              </div>
+                            </MenuRadioItem>
                           </MenuRadioGroup>
                         </MenuGroup>
-                      </div>
+                      </>
                     )}
                     {onChangeProvider && (
                       <>
@@ -1220,8 +1233,8 @@ export const ChatComposer = memo(function ChatComposer({
                 </Menu>
               </div>
 
-              {/* ModelPicker constrained so long model labels ellipsize cleanly without colliding */}
-              <div className="min-w-0 shrink max-w-[116px] @[435px]/composer-footer:max-w-[138px] @[540px]/composer-footer:max-w-[210px]">
+              {/* Generously sized ModelPicker so full model names stay legible in split-pane layouts */}
+              <div className="min-w-0 flex-1 max-w-[220px] @[420px]/composer-footer:max-w-[260px]">
                 <ModelPicker
                   id="gemini-model-select"
                   ariaLabel="Research model"
@@ -1248,46 +1261,6 @@ export const ChatComposer = memo(function ChatComposer({
                   onResearchModeChange={handleResearchModeChange}
                 />
               </div>
-
-              {/* Report Depth / Rigor Preset selector matching Home Launchpad */}
-              {onChangeRoutingPreset && (
-                <div className="hidden @[390px]/composer-footer:flex items-center shrink-0">
-                  <OptionSelect
-                    id="chat-routing-preset-select"
-                    testId="chat-routing-preset-select"
-                    ariaLabel="Report depth and speed preset"
-                    value={routingPreset}
-                    options={[
-                      {
-                        value: 'fast',
-                        label: 'Fast',
-                        description: 'Quick brief using fast models',
-                      },
-                      {
-                        value: 'balanced',
-                        label: 'Balanced',
-                        description: 'Thorough report with strong synthesis & audit',
-                      },
-                      {
-                        value: 'max_rigor',
-                        label: 'Max rigor',
-                        description: 'Deep detailed report with strongest reasoning',
-                      },
-                    ]}
-                    direction="up"
-                    size="sm"
-                    variant="subtle"
-                    minMenuWidth="w-60"
-                    className="h-7 px-1.5 text-[11.5px] shrink-0"
-                    onOpenChange={setPresetPickerOpen}
-                    onChange={(next) => {
-                      const nextPreset = next as RoutingPresetId;
-                      onChangeRoutingPreset(nextPreset);
-                      onChangeResearchMode(nextPreset === 'fast' ? 'fast' : 'deep');
-                    }}
-                  />
-                </div>
-              )}
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
@@ -1328,20 +1301,31 @@ export const ChatComposer = memo(function ChatComposer({
                 aria-label={
                   voice.state.phase === 'recording'
                     ? 'Stop voice dictation and insert into draft'
-                    : `Dictate prompt (${dictationShortcutLabel})`
+                    : voice.uploadingFile
+                      ? 'Transcribing uploaded audio file'
+                      : !voice.anyConfigured
+                        ? 'Set up speech-to-text'
+                        : `Dictate prompt (${dictationShortcutLabel})`
                 }
                 title={
                   voice.state.phase === 'recording'
                     ? 'Stop & insert into draft'
-                    : `Voice dictation (${dictationShortcutLabel})`
+                    : voice.uploadingFile
+                      ? 'Transcribing uploaded audio…'
+                      : !voice.anyConfigured
+                        ? 'Set up Speech-to-Text (Local TinyASR 34 MB or Cloud API)'
+                        : `Voice dictation (${dictationShortcutLabel})`
                 }
                 data-testid="chat-voice-dictate-btn"
                 className={cn(
                   'rounded-full',
-                  voiceBlocksSubmit && voice.state.phase !== 'recording' && 'text-accent bg-accent-tint',
+                  (voiceBlocksSubmit || voice.uploadingFile) &&
+                    voice.state.phase !== 'recording' &&
+                    'text-accent bg-accent-tint',
                 )}
               >
-                {voice.state.phase === 'preparing' ||
+                {voice.uploadingFile ||
+                voice.state.phase === 'preparing' ||
                 voice.state.phase === 'transcribing' ||
                 voice.state.phase === 'post-processing' ? (
                   <Spinner size="xs" />

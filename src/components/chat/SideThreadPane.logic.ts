@@ -1,22 +1,142 @@
 /**
  * Pure projection helpers converting a subagent's orchestration `ThreadProjection`
  * (or legacy `CouncilMember`) into `MessagesTimeline`-compatible messages,
- * `parent_delegation` banner payload, and grouped `TimelineWorkEntry` arrays.
+ * `parent_delegation` prompt payload, grouped `TimelineWorkEntry` arrays,
+ * live activity status (`thinking`, `reading`, `searching`, `writing`),
+ * and structured parent brief parsing.
  */
 
 import type { ChatMessage, CouncilMember, CouncilSession } from '../../council/types';
 import type { ThreadProjection, TurnItem } from '../../stores/orchestrationTypes';
+import {
+  formatDisplayModelName,
+  inferSubagentActivityKind,
+  type SubagentActivityKind,
+  type SubagentEntry,
+} from './SubagentsPanel.logic';
 import type {
   ParentDelegationPayload,
   TimelineWorkEntry,
   WorkEntryItemType,
 } from './TimelineWorkGroupRows.logic';
 
+export interface SubagentActivityStats {
+  readonly thoughts: number;
+  readonly searches: number;
+  readonly reads: number;
+  readonly edits: number;
+  readonly tools: number;
+  readonly failed: number;
+}
+
+export interface SubagentLiveActivity {
+  readonly phase: SubagentActivityKind;
+  readonly isLive: boolean;
+  readonly verb: string;
+  readonly detail: string | null;
+  readonly activeThought: string | null;
+  readonly stats: SubagentActivityStats;
+}
+
 export interface ProjectedSubagentThread {
   readonly delegation: ParentDelegationPayload | null;
   readonly messages: ChatMessage[];
   readonly workEntriesByMessageId: Record<string, TimelineWorkEntry[]>;
   readonly trailingWorkEntries: TimelineWorkEntry[];
+  readonly liveActivity: SubagentLiveActivity;
+}
+
+export interface ParsedParentDelegationPrompt {
+  readonly lead: string;
+  readonly questions: ReadonlyArray<{ readonly id: string; readonly text: string }>;
+  readonly plannedQueries: ReadonlyArray<{ readonly label: string; readonly items: ReadonlyArray<string> }>;
+  readonly extraLines: ReadonlyArray<string>;
+  readonly hasStructure: boolean;
+}
+
+/**
+ * Parses structured parent delegation prompts (e.g., Research Questions Q1..Qn +
+ * Planned Web/Academic Queries) so the chat bubble can present them with crisp
+ * editorial readability while preserving 100% verbatim copy access.
+ */
+export function parseParentDelegationPrompt(rawPrompt: string): ParsedParentDelegationPrompt {
+  const normalized = rawPrompt.replace(/\r\n/g, '\n').trim();
+  if (!normalized) {
+    return { lead: '', questions: [], plannedQueries: [], extraLines: [], hasStructure: false };
+  }
+
+  const lines = normalized.split('\n');
+  const leadLines: string[] = [];
+  const questions: Array<{ id: string; text: string }> = [];
+  const plannedQueries: Array<{ label: string; items: string[] }> = [];
+  const extraLines: string[] = [];
+
+  let section: 'lead' | 'questions' | 'extra' = 'lead';
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (section === 'lead' && leadLines.length > 0) {
+        leadLines.push('');
+      }
+      continue;
+    }
+
+    if (/^research questions?:?$/i.test(line)) {
+      section = 'questions';
+      continue;
+    }
+
+    const qMatch = line.match(/^(Q\d+|Question\s+\d+|\d+\.)\s*[:.)-]?\s*(.+)$/i);
+    if (qMatch && (section === 'questions' || /^Q\d+/i.test(qMatch[1]!))) {
+      section = 'questions';
+      questions.push({
+        id: qMatch[1]!.replace(/[:.)-]+$/, '').toUpperCase(),
+        text: qMatch[2]!.trim(),
+      });
+      continue;
+    }
+
+    const queryMatch = line.match(
+      /^(Planned\s+(?:Web|Academic|Search|Literature)\s+Queries(?:\s*\([^)]*\))?)\s*:\s*(.+)$/i,
+    );
+    if (queryMatch) {
+      section = 'extra';
+      const label = queryMatch[1]!.trim();
+      const items = queryMatch[2]!
+        .split(/[;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (items.length > 0) {
+        plannedQueries.push({ label, items });
+        continue;
+      }
+    }
+
+    if (section === 'lead') {
+      leadLines.push(line);
+    } else if (section === 'questions' && questions.length > 0 && !/^[A-Z][a-z]+\s*:/.test(line)) {
+      // Continuation line of the previous question
+      const last = questions[questions.length - 1]!;
+      questions[questions.length - 1] = { id: last.id, text: `${last.text} ${line}` };
+    } else {
+      section = 'extra';
+      extraLines.push(line);
+    }
+  }
+
+  // Collapse trailing empty lines in lead
+  while (leadLines.length > 0 && leadLines[leadLines.length - 1] === '') {
+    leadLines.pop();
+  }
+
+  const hasStructure = questions.length > 0 || plannedQueries.length > 0;
+  return {
+    lead: leadLines.join('\n').trim(),
+    questions,
+    plannedQueries,
+    extraLines,
+    hasStructure,
+  };
 }
 
 function mapTurnItemToWorkEntry(item: TurnItem): TimelineWorkEntry | null {
@@ -84,7 +204,9 @@ function mapTurnItemToWorkEntry(item: TurnItem): TimelineWorkEntry | null {
     return {
       id: item.id,
       itemType: item.type,
-      title: item.title || `${item.type === 'draft_write' ? 'Drafted' : 'Edited'} ${item.sectionTitle || item.targetPath}`,
+      title:
+        item.title ||
+        `${item.type === 'draft_write' ? 'Drafted' : 'Edited'} ${item.sectionTitle || item.targetPath}`,
       targetPath: item.targetPath,
       sectionTitle: item.sectionTitle,
       diff: item.diff,
@@ -229,15 +351,220 @@ function mapTurnItemToWorkEntry(item: TurnItem): TimelineWorkEntry | null {
   return null;
 }
 
+function computeActivityStats(allEntries: ReadonlyArray<TimelineWorkEntry>): SubagentActivityStats {
+  let thoughts = 0;
+  let searches = 0;
+  let reads = 0;
+  let edits = 0;
+  let tools = 0;
+  let failed = 0;
+
+  for (const e of allEntries) {
+    if (e.status === 'failed' || e.status === 'interrupted') failed += 1;
+    if (e.itemType === 'reasoning') thoughts += 1;
+    else if (e.itemType === 'search' || e.itemType === 'web_search' || e.itemType === 'file_search') {
+      searches += 1;
+    } else if (e.itemType === 'resource_read') reads += 1;
+    else if (e.itemType === 'file_edit' || e.itemType === 'draft_write' || e.itemType === 'file_change') {
+      edits += 1;
+    } else {
+      tools += 1;
+    }
+  }
+
+  return { thoughts, searches, reads, edits, tools, failed };
+}
+
+function deriveLiveActivity(params: {
+  allWorkEntries: ReadonlyArray<TimelineWorkEntry>;
+  messages: ReadonlyArray<ChatMessage>;
+  entryStatus?: SubagentEntry['status'];
+  fallbackPreview?: string | null;
+  fallbackThought?: string | null;
+}): SubagentLiveActivity {
+  const { allWorkEntries, messages, entryStatus, fallbackPreview, fallbackThought } = params;
+  const stats = computeActivityStats(allWorkEntries);
+
+  // Latest active work entry wins (scanning from newest to oldest)
+  let activeWork: TimelineWorkEntry | null = null;
+  let latestReasoning: TimelineWorkEntry | null = null;
+  for (let i = allWorkEntries.length - 1; i >= 0; i--) {
+    const item = allWorkEntries[i]!;
+    if (!latestReasoning && item.itemType === 'reasoning' && (item.reasoningText || item.detail)) {
+      latestReasoning = item;
+    }
+    if (!activeWork && (item.streaming || item.status === 'running' || item.status === 'waiting')) {
+      activeWork = item;
+    }
+  }
+
+  const streamingMsg = [...messages].reverse().find((m) => m.status === 'streaming');
+  const activeThought =
+    (activeWork?.itemType === 'reasoning' ? activeWork.reasoningText || activeWork.detail : null) ??
+    (latestReasoning?.streaming || latestReasoning?.status === 'running'
+      ? latestReasoning.reasoningText || latestReasoning.detail
+      : null) ??
+    (entryStatus === 'running' && fallbackThought?.trim() ? fallbackThought.trim() : null);
+
+  if (activeWork) {
+    if (activeWork.status === 'waiting' || activeWork.itemType === 'question_answer') {
+      return {
+        phase: 'waiting',
+        isLive: true,
+        verb: 'Waiting for your input',
+        detail: activeWork.questionAnswer?.question || activeWork.title,
+        activeThought,
+        stats,
+      };
+    }
+    if (activeWork.itemType === 'reasoning') {
+      return {
+        phase: 'thinking',
+        isLive: true,
+        verb: 'Thinking',
+        detail:
+          (activeWork.reasoningText || activeWork.detail || '').replace(/\s+/g, ' ').trim().slice(0, 140) ||
+          activeWork.title ||
+          'Reasoning through the research brief…',
+        activeThought,
+        stats,
+      };
+    }
+    if (activeWork.itemType === 'resource_read') {
+      const pageSuffix = activeWork.resourcePage ? ` (p. ${activeWork.resourcePage})` : '';
+      return {
+        phase: 'reading',
+        isLive: true,
+        verb: 'Reading',
+        detail: `${activeWork.resourcePath || activeWork.title}${pageSuffix}`,
+        activeThought,
+        stats,
+      };
+    }
+    if (
+      activeWork.itemType === 'search' ||
+      activeWork.itemType === 'web_search' ||
+      activeWork.itemType === 'file_search'
+    ) {
+      return {
+        phase: 'searching',
+        isLive: true,
+        verb: 'Searching',
+        detail: activeWork.query ? `“${activeWork.query}”` : activeWork.title,
+        activeThought,
+        stats,
+      };
+    }
+    if (activeWork.itemType === 'file_edit' || activeWork.itemType === 'draft_write') {
+      return {
+        phase: 'writing',
+        isLive: true,
+        verb: 'Drafting',
+        detail: activeWork.sectionTitle || activeWork.targetPath || activeWork.title,
+        activeThought,
+        stats,
+      };
+    }
+    return {
+      phase: 'tool',
+      isLive: true,
+      verb: 'Running tool',
+      detail: activeWork.toolName || activeWork.title,
+      activeThought,
+      stats,
+    };
+  }
+
+  if (streamingMsg) {
+    return {
+      phase: 'writing',
+      isLive: true,
+      verb: 'Writing response',
+      detail: null,
+      activeThought,
+      stats,
+    };
+  }
+
+  if (entryStatus === 'running' || entryStatus === 'queued') {
+    const inferred = inferSubagentActivityKind(fallbackPreview, entryStatus);
+    const verb =
+      inferred === 'thinking'
+        ? 'Thinking'
+        : inferred === 'reading'
+          ? 'Reading'
+          : inferred === 'searching'
+            ? 'Searching'
+            : inferred === 'writing'
+              ? 'Drafting'
+              : entryStatus === 'queued'
+                ? 'Queued'
+                : 'Working';
+    return {
+      phase: inferred,
+      isLive: true,
+      verb,
+      detail: fallbackPreview?.trim() || null,
+      activeThought,
+      stats,
+    };
+  }
+
+  if (entryStatus === 'waiting') {
+    return {
+      phase: 'waiting',
+      isLive: true,
+      verb: 'Waiting for your input',
+      detail: fallbackPreview?.trim() || null,
+      activeThought: null,
+      stats,
+    };
+  }
+
+  if (entryStatus === 'failed') {
+    return {
+      phase: 'failed',
+      isLive: false,
+      verb: 'Failed',
+      detail: fallbackPreview?.trim() || null,
+      activeThought: null,
+      stats,
+    };
+  }
+
+  if (entryStatus === 'completed') {
+    return {
+      phase: 'done',
+      isLive: false,
+      verb: 'Completed',
+      detail: null,
+      activeThought: null,
+      stats,
+    };
+  }
+
+  return {
+    phase: 'idle',
+    isLive: false,
+    verb: entryStatus === 'cancelled' ? 'Stopped' : 'Idle',
+    detail: null,
+    activeThought: null,
+    stats,
+  };
+}
+
 export function projectSubagentStreamToTimeline(params: {
   projection?: ThreadProjection | null;
   member?: CouncilMember | null;
   session?: CouncilSession | null;
+  entry?: SubagentEntry | null;
 }): ProjectedSubagentThread {
-  const { projection, member, session } = params;
+  const { projection, member, session, entry } = params;
 
   if (projection) {
     let delegation: ParentDelegationPayload | null = null;
+    const rawModelId = projection.thread.modelSelection.model;
+    const displayModel = formatDisplayModelName(rawModelId, projection.thread.modelLabel);
 
     // 1. Prefer structured `parent_delegation` TurnItem seeded at ordinal 0 by Phase 1 backend.
     for (const ti of projection.turnItems) {
@@ -248,7 +575,7 @@ export function projectSubagentStreamToTimeline(params: {
           parentTitle: ti.parentTitle,
           objective: ti.objective,
           prompt: ti.prompt,
-          modelLabel: ti.modelLabel ?? projection.thread.modelLabel ?? projection.thread.modelSelection.model,
+          modelLabel: formatDisplayModelName(rawModelId, ti.modelLabel ?? displayModel),
           contextItems: ti.attachedContext.map((c) => ({
             label: c.label,
             detail: c.snippet || c.url || c.refId,
@@ -264,11 +591,12 @@ export function projectSubagentStreamToTimeline(params: {
       if (m.creationSource === 'delegation' && !delegation) {
         delegation = {
           id: m.id,
-          parentThreadId: projection.thread.lineage?.parentThreadId ?? projection.thread.parentThreadId ?? undefined,
+          parentThreadId:
+            projection.thread.lineage?.parentThreadId ?? projection.thread.parentThreadId ?? undefined,
           parentTitle: projection.thread.lineage?.parentTitle ?? undefined,
           prompt: m.text,
           objective: projection.thread.title,
-          modelLabel: projection.thread.modelLabel ?? projection.thread.modelSelection.model,
+          modelLabel: displayModel,
           createdAt: m.createdAt,
         };
         continue;
@@ -280,25 +608,27 @@ export function projectSubagentStreamToTimeline(params: {
           text: m.text,
           timestamp: m.createdAt,
           status: m.streaming ? 'streaming' : 'complete',
-          model: projection.thread.modelLabel ?? projection.thread.modelSelection.model,
+          model: displayModel,
         });
       }
     }
 
     if (!delegation && projection.thread.brief) {
       delegation = {
-        parentThreadId: projection.thread.lineage?.parentThreadId ?? projection.thread.parentThreadId ?? undefined,
+        parentThreadId:
+          projection.thread.lineage?.parentThreadId ?? projection.thread.parentThreadId ?? undefined,
         parentTitle: projection.thread.lineage?.parentTitle ?? undefined,
         objective: projection.thread.title,
         prompt: projection.thread.brief,
-        modelLabel: projection.thread.modelLabel ?? projection.thread.modelSelection.model,
+        modelLabel: displayModel,
         createdAt: projection.thread.createdAt,
       };
     }
 
     const workEntriesByMessageId: Record<string, TimelineWorkEntry[]> = {};
     const trailingWorkEntries: TimelineWorkEntry[] = [];
-    const lastMsgId = messages.at(-1)?.id ?? null;
+    const allWorkEntries: TimelineWorkEntry[] = [];
+    const lastAssistantMsgId = [...messages].reverse().find((m) => m.role === 'assistant')?.id ?? null;
     const assistantMsgIdByRunId = new Map<string, string>();
     for (const m of projection.messages) {
       if (m.role === 'assistant' && m.runId) {
@@ -307,37 +637,67 @@ export function projectSubagentStreamToTimeline(params: {
     }
 
     for (const ti of projection.turnItems) {
-      const entry = mapTurnItemToWorkEntry(ti);
-      if (!entry) continue;
+      const workEntry = mapTurnItemToWorkEntry(ti);
+      if (!workEntry) continue;
+      allWorkEntries.push(workEntry);
+
+      // Keep actively running items for an in-flight run (that has no assistant message yet) in trailingWorkEntries
+      const matchedRunMsgId = ti.runId ? assistantMsgIdByRunId.get(ti.runId) : undefined;
       const targetMsgId =
-        (ti.runId ? assistantMsgIdByRunId.get(ti.runId) : undefined) ?? lastMsgId;
+        matchedRunMsgId ??
+        (workEntry.status === 'running' || workEntry.streaming ? null : lastAssistantMsgId);
+
       if (targetMsgId) {
         const list = workEntriesByMessageId[targetMsgId] ?? [];
-        list.push(entry);
+        list.push(workEntry);
         workEntriesByMessageId[targetMsgId] = list;
       } else {
-        trailingWorkEntries.push(entry);
+        trailingWorkEntries.push(workEntry);
       }
     }
 
-    return { delegation, messages, workEntriesByMessageId, trailingWorkEntries };
+    const effectiveStatus: SubagentEntry['status'] =
+      entry?.status ??
+      (projection.thread.status === 'running'
+        ? 'running'
+        : projection.thread.status === 'waiting'
+          ? 'waiting'
+          : projection.thread.status === 'failed'
+            ? 'failed'
+            : projection.thread.status === 'completed'
+              ? 'completed'
+              : 'queued');
+
+    const liveActivity = deriveLiveActivity({
+      allWorkEntries,
+      messages,
+      entryStatus: effectiveStatus,
+      fallbackPreview: entry?.currentActionPreview ?? projection.thread.currentActionPreview,
+      fallbackThought: member?.lastThought,
+    });
+
+    return { delegation, messages, workEntriesByMessageId, trailingWorkEntries, liveActivity };
   }
 
-  // Legacy CouncilMember fallback so existing sessions display full rich history immediately.
+  // Legacy CouncilMember fallback so existing sessions display full rich history & live thoughts immediately.
   if (member) {
+    const displayModel = formatDisplayModelName(member.model, entry?.modelLabel);
     const delegation: ParentDelegationPayload = {
       parentThreadId: member.parentAgent ?? 'coordinator',
       parentTitle: member.parentAgent ?? 'Council Chair',
       objective: member.title || member.name,
       prompt: member.brief || 'Research assignment delegated from parent session.',
-      modelLabel: member.model,
+      modelLabel: displayModel,
       contextItems: member.ownedSections.map((s) => ({ label: s })),
       createdAt: member.addedAt,
     };
 
     const messages: ChatMessage[] = [];
-    const workEntries: TimelineWorkEntry[] = [];
+    const workEntriesByMessageId: Record<string, TimelineWorkEntry[]> = {};
+    const trailingWorkEntries: TimelineWorkEntry[] = [];
+    const allWorkEntries: TimelineWorkEntry[] = [];
 
+    const sessionActivities: TimelineWorkEntry[] = [];
     for (const act of session?.liveActivities ?? []) {
       if (act.agentName !== member.name && act.targetAgent !== member.name) continue;
       const itemType: WorkEntryItemType =
@@ -350,7 +710,7 @@ export function projectSubagentStreamToTimeline(params: {
               : act.kind === 'draft'
                 ? 'draft_write'
                 : 'tool_call';
-      workEntries.push({
+      sessionActivities.push({
         id: `act-${act.id}`,
         itemType,
         title: act.title,
@@ -359,25 +719,18 @@ export function projectSubagentStreamToTimeline(params: {
         query: act.searchQuery,
         provider: act.provider,
         sources: act.sources,
-        status: act.status === 'running' ? 'running' : act.status === 'error' ? 'failed' : 'completed',
+        streaming: act.status === 'running' && itemType === 'reasoning',
+        status:
+          act.status === 'running' ? 'running' : act.status === 'error' ? 'failed' : 'completed',
         durationMs: act.durationMs,
         startedAt: act.timestamp,
       });
     }
 
     for (const turn of member.conversation) {
-      if (turn.role === 'user' || turn.role === 'assistant') {
-        messages.push({
-          id: turn.id,
-          role: turn.role,
-          text: turn.text,
-          timestamp: turn.timestamp,
-          model: turn.model ?? member.model,
-          status: 'complete',
-        });
-      }
+      const turnWork: TimelineWorkEntry[] = [];
       if (turn.thinkingText) {
-        workEntries.push({
+        turnWork.push({
           id: `think-${turn.id}`,
           itemType: 'reasoning',
           title: 'Thought',
@@ -387,7 +740,7 @@ export function projectSubagentStreamToTimeline(params: {
         });
       }
       if (turn.searchQuery) {
-        workEntries.push({
+        turnWork.push({
           id: `search-${turn.id}`,
           itemType: 'search',
           title: `Search “${turn.searchQuery}”`,
@@ -398,21 +751,116 @@ export function projectSubagentStreamToTimeline(params: {
           status: 'completed',
         });
       }
-    }
 
-    const workEntriesByMessageId: Record<string, TimelineWorkEntry[]> = {};
-    const trailingWorkEntries: TimelineWorkEntry[] = [];
-    const lastMsgId = messages.at(-1)?.id ?? null;
-    if (workEntries.length > 0) {
-      if (lastMsgId) {
-        workEntriesByMessageId[lastMsgId] = workEntries;
-      } else {
-        trailingWorkEntries.push(...workEntries);
+      if (turn.role === 'user' || turn.role === 'assistant') {
+        messages.push({
+          id: turn.id,
+          role: turn.role,
+          text: turn.text,
+          timestamp: turn.timestamp,
+          model: formatDisplayModelName(turn.model ?? member.model),
+          status: 'complete',
+        });
+        if (turnWork.length > 0) {
+          workEntriesByMessageId[turn.id] = [
+            ...(workEntriesByMessageId[turn.id] ?? []),
+            ...turnWork,
+          ];
+          allWorkEntries.push(...turnWork);
+        }
+      } else if (turnWork.length > 0) {
+        trailingWorkEntries.push(...turnWork);
+        allWorkEntries.push(...turnWork);
       }
     }
 
-    return { delegation, messages, workEntriesByMessageId, trailingWorkEntries };
+    // Attach session liveActivities to the latest assistant message (or trailing if live / no messages yet)
+    const lastAssistantMsgId = [...messages].reverse().find((m) => m.role === 'assistant')?.id ?? null;
+    for (const actEntry of sessionActivities) {
+      allWorkEntries.push(actEntry);
+      if (actEntry.status === 'running' || !lastAssistantMsgId) {
+        trailingWorkEntries.push(actEntry);
+      } else {
+        workEntriesByMessageId[lastAssistantMsgId] = [
+          ...(workEntriesByMessageId[lastAssistantMsgId] ?? []),
+          actEntry,
+        ];
+      }
+    }
+
+    // Surface live thinking / reading / searching directly from CouncilMember when working
+    if (member.state === 'working') {
+      const hasLiveThought = trailingWorkEntries.some(
+        (e) => e.itemType === 'reasoning' && (e.status === 'running' || e.streaming),
+      );
+      if (member.lastThought?.trim() && !hasLiveThought) {
+        const liveThoughtEntry: TimelineWorkEntry = {
+          id: `live-thought-${member.name}`,
+          itemType: 'reasoning',
+          title: 'Thinking…',
+          reasoningText: member.lastThought.trim(),
+          streaming: true,
+          status: 'running',
+        };
+        trailingWorkEntries.push(liveThoughtEntry);
+        allWorkEntries.push(liveThoughtEntry);
+      }
+      const hasLiveAction = trailingWorkEntries.some(
+        (e) => e.itemType !== 'reasoning' && e.status === 'running',
+      );
+      if ((member.currentAction || member.lastSearchQuery) && !hasLiveAction) {
+        const actionText = member.currentAction || `Searching “${member.lastSearchQuery}”`;
+        const inferred = inferSubagentActivityKind(actionText, 'running');
+        const liveActionEntry: TimelineWorkEntry = {
+          id: `live-action-${member.name}`,
+          itemType:
+            inferred === 'reading'
+              ? 'resource_read'
+              : inferred === 'searching'
+                ? 'search'
+                : inferred === 'writing'
+                  ? 'draft_write'
+                  : 'tool_call',
+          title: actionText,
+          query: member.lastSearchQuery || undefined,
+          status: 'running',
+        };
+        trailingWorkEntries.push(liveActionEntry);
+        allWorkEntries.push(liveActionEntry);
+      }
+    }
+
+    const effectiveStatus: SubagentEntry['status'] =
+      entry?.status ??
+      (member.state === 'working'
+        ? 'running'
+        : member.state === 'stalled'
+          ? 'failed'
+          : member.state === 'killed'
+            ? 'cancelled'
+            : 'completed');
+
+    const liveActivity = deriveLiveActivity({
+      allWorkEntries,
+      messages,
+      entryStatus: effectiveStatus,
+      fallbackPreview: member.currentAction || entry?.currentActionPreview,
+      fallbackThought: member.lastThought,
+    });
+
+    return { delegation, messages, workEntriesByMessageId, trailingWorkEntries, liveActivity };
   }
 
-  return { delegation: null, messages: [], workEntriesByMessageId: {}, trailingWorkEntries: [] };
+  return {
+    delegation: null,
+    messages: [],
+    workEntriesByMessageId: {},
+    trailingWorkEntries: [],
+    liveActivity: deriveLiveActivity({
+      allWorkEntries: [],
+      messages: [],
+      entryStatus: entry?.status,
+      fallbackPreview: entry?.currentActionPreview,
+    }),
+  };
 }

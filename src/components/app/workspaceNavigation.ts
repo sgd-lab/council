@@ -37,7 +37,11 @@ export const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
   'skills',
   'usage',
   'providers',
+  'speech',
   'connectors',
+  'privacy',
+  'backups',
+  'diagnostics',
 ]);
 
 export const TABS_STORAGE_KEY = 'council.workspaceTabs.v1';
@@ -81,6 +85,7 @@ export function makeSettingsTab(section: SettingsSectionId): WorkspaceTab {
     skills: 'Research Skills',
     usage: 'Usage & Budget',
     providers: 'Providers & Models',
+    speech: 'Voice & Speech',
     connectors: 'Connectors & Search',
     backups: 'Backups & Export',
     diagnostics: 'Diagnostics',

@@ -5,7 +5,7 @@ import type { ModelCatalogEntry, ResearchMode, ThinkingLevelOption } from '../..
 import { formatEffortLabel, resolveComposerReasoningState } from '../../council/reasoningSupport';
 import { Popover, PopoverPopup, PopoverTrigger } from './popover';
 import { PROVIDER_SHORT_LABEL } from '../chat/chatHelpers';
-import { getProviderBrandMeta } from '../chat/SubagentsPanel.logic';
+import { formatDisplayModelName, getProviderBrandMeta } from '../chat/SubagentsPanel.logic';
 import { cn } from '../../lib/utils';
 
 export interface ModelPickerProps {
@@ -251,10 +251,14 @@ export const ModelPicker = memo(function ModelPicker({
   }, [activeModel, thinkingLevel]);
 
   const triggerLabel = activeModel
-    ? activeModel.shortLabel || activeModel.label || activeModel.id
+    ? formatDisplayModelName(activeModel.id, activeModel.shortLabel || activeModel.label)
     : value && defaultOption && value === defaultOption.value
       ? defaultOption.label
-      : fallbackLabel || value || 'Select model';
+      : fallbackLabel
+        ? formatDisplayModelName(value, fallbackLabel)
+        : value
+          ? formatDisplayModelName(value)
+          : 'Select model';
 
   const triggerThinkingBadge = useMemo(() => {
     if (!thinkingEnabled || !activeReasoningState) return null;
@@ -608,7 +612,7 @@ export const ModelPicker = memo(function ModelPicker({
                               className="size-3.5 shrink-0"
                             />
                             <span className="text-[12.5px] font-medium truncate">
-                              {m.shortLabel || m.label || m.id}
+                              {formatDisplayModelName(m.id, m.shortLabel || m.label)}
                             </span>
                           </span>
 
@@ -685,7 +689,7 @@ export const ModelPicker = memo(function ModelPicker({
                   <span>Thinking</span>
                 </div>
                 <div className="mt-0.5 text-[11.5px] font-medium text-foreground truncate">
-                  {hoveredModel.shortLabel || hoveredModel.label}
+                  {formatDisplayModelName(hoveredModel.id, hoveredModel.shortLabel || hoveredModel.label)}
                 </div>
               </div>
 

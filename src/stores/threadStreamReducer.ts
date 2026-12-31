@@ -763,7 +763,11 @@ export function applyThreadStreamBatch(
 
 export function mapRawStatusToSubagentDisplay(
   rawStatus: string,
-  opts?: { readonly streaming?: boolean; readonly lastErrorClass?: string | null },
+  opts?: {
+    readonly streaming?: boolean;
+    readonly lastErrorClass?: string | null;
+    readonly sessionActive?: boolean;
+  },
 ): SubagentDisplayStatus {
   if (opts?.lastErrorClass === 'usage_limit') return 'rate-limited';
   if (opts?.streaming) return 'streaming';
@@ -774,17 +778,22 @@ export function mapRawStatusToSubagentDisplay(
     case 'rate-limited':
       return 'rate-limited';
     case 'waiting':
-      return 'waiting';
+      // Council members default to `waiting` when on standby with no live run.
+      // Only show amber `waiting` when a session is actively executing or waiting on input.
+      return opts?.sessionActive === false ? 'idle' : 'waiting';
+    case 'working':
     case 'running':
     case 'starting':
     case 'active':
     case 'synthesizing':
     case 'researching':
       return 'running';
+    case 'idle':
+    case 'standby':
+      return 'idle';
     case 'queued':
     case 'pending':
-    case 'idle':
-      return 'queued';
+      return opts?.sessionActive === false ? 'idle' : 'queued';
     case 'completed':
     case 'done':
     case 'complete':
@@ -792,14 +801,16 @@ export function mapRawStatusToSubagentDisplay(
     case 'failed':
     case 'error':
       return 'failed';
+    case 'stalled':
+      return opts?.sessionActive === false ? 'idle' : 'waiting';
     case 'cancelled':
     case 'killed':
       return 'cancelled';
     case 'interrupted':
     case 'stopped':
-      return 'interrupted';
+      return opts?.sessionActive === false ? 'idle' : 'interrupted';
     default:
-      return 'queued';
+      return 'idle';
   }
 }
 
@@ -808,7 +819,6 @@ export function isActiveSubagentStatus(status: SubagentDisplayStatus): boolean {
     status === 'running' ||
     status === 'streaming' ||
     status === 'waiting' ||
-    status === 'queued' ||
     status === 'rate-limited'
   );
 }
@@ -834,8 +844,10 @@ export function buildSubagentTree(
     id: string;
     parentId: string | null;
     label: string;
+    displayName?: string | null;
     role?: string | null;
     model?: string | null;
+    currentAction?: string | null;
     status: SubagentDisplayStatus;
     threadId?: ThreadId | null;
     children: MutableNode[];
@@ -847,15 +859,23 @@ export function buildSubagentTree(
     const subMeta = subagentByChildId.get(t.id);
     const parentId =
       t.parentThreadId && threadById.has(t.parentThreadId) ? t.parentThreadId : null;
+    const isThreadActive =
+      t.status === 'running' ||
+      t.status === 'starting' ||
+      t.status === 'waiting' ||
+      Boolean(t.activeRunId);
     nodesById.set(t.id, {
       id: t.id,
       parentId,
       label: subMeta?.label || t.title || t.id,
+      displayName: t.title || subMeta?.label || null,
       role: t.role ?? null,
       model: subMeta?.model ?? t.modelSelection.model,
+      currentAction: subMeta?.currentActionPreview ?? null,
       status: mapRawStatusToSubagentDisplay(subMeta?.status ?? t.status, {
         lastErrorClass: t.lastErrorClass,
         streaming: t.status === 'running' && Boolean(t.activeRunId),
+        sessionActive: isThreadActive,
       }),
       threadId: t.id,
       children: [],
@@ -871,7 +891,9 @@ export function buildSubagentTree(
       id: nodeId,
       parentId,
       label: s.label || s.nativeTaskId,
+      displayName: s.label || null,
       model: s.model ?? null,
+      currentAction: s.currentActionPreview ?? null,
       status: mapRawStatusToSubagentDisplay(s.status),
       threadId: s.childThreadId ?? s.threadId,
       children: [],
@@ -904,8 +926,10 @@ export function buildSubagentTree(
       id: node.id,
       parentId: node.parentId,
       label: node.label,
+      displayName: node.displayName ?? null,
       role: node.role,
       model: node.model,
+      currentAction: node.currentAction ?? null,
       status: node.status,
       threadId: node.threadId,
       depth,

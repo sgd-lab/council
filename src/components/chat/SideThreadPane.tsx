@@ -1,11 +1,12 @@
 /**
- * SideThreadPane: renders a subagent as a calm, interactive chat pane in the
- * Right Panel or full-width in the Main View.
- *  - Single compact `h-9` `SubagentPaneHeader` (with inline thread switcher Menu when 2+ subagents are open,
- *    eliminating triple header stacking)
- *  - Deduplicated inline pending approval/question card pinned above the composer
- *  - Turn-scoped retry and visible error feedback on clipboard/send failures
- *  - Compact Tiptap steering composer when `interactive`, or read-only `SubagentStatusBar` with `Open parent`
+ * SideThreadPane: authentic 1-on-1 chat workspace for inspecting and steering a subagent.
+ *  - Clean `SubagentPaneHeader` with unobstructed geometric mascot emblem, normalized model name,
+ *    truthful live status, and optional thread switcher menu
+ *  - Live Activity Status Strip (`Thinking`, `Reading`, `Searching`, `Drafting`, `Waiting`)
+ *    with expandable real-time thought preview whenever the subagent is active
+ *  - Chat-native `MessagesTimeline` showing the parent model's exact prompt, first-class thinking
+ *    trace, chronological reading/search activity, and specialist responses
+ *  - Deduplicated inline approval/question card + refined Tiptap steering composer
  */
 
 import {
@@ -24,15 +25,25 @@ import {
   ArrowUpRight,
   Check,
   ChevronDown,
+  ChevronRight,
   CircleDashed,
   CircleX,
+  FileSearch,
+  Globe,
   HelpCircle,
+  PenLine,
   RotateCw,
   Send,
   Square,
+  Wrench,
   X,
 } from 'lucide-react';
-import { BrainResearchIcon } from '../icons';
+import {
+  ProviderBrandIcon,
+  ReasoningHeadCircuitIcon,
+  SubagentMascotBadge,
+  resolveSubagentCategory,
+} from '../icons';
 import type { LibraryCollection, LibraryDocument } from '../../council/client';
 import type {
   ChatManuscriptActionPayload,
@@ -60,14 +71,18 @@ import {
   ComposerPromptEditorTiptap,
   type ComposerPromptEditorHandle,
 } from './ComposerPromptEditorTiptap';
-import { MessagesTimeline } from './MessagesTimeline';
-import { projectSubagentStreamToTimeline } from './SideThreadPane.logic';
+import { MessagesTimeline, type SubagentSpeakerIdentity } from './MessagesTimeline';
+import {
+  projectSubagentStreamToTimeline,
+  type SubagentLiveActivity,
+} from './SideThreadPane.logic';
 import {
   formatCompactCost,
   formatCompactTokens,
+  formatDisplayModelName,
   formatSubagentElapsed,
-  getProviderBrandMeta,
   isSubagentActive,
+  type SubagentActivityKind,
   type SubagentEntry,
 } from './SubagentsPanel.logic';
 import type { TimelineWorkEntry, WorkGroupFilterMode } from './TimelineWorkGroupRows.logic';
@@ -76,6 +91,7 @@ import { WorkDiffModal } from './WorkDiffModal';
 
 export interface SubagentPaneHeaderProps {
   entry: SubagentEntry;
+  liveActivity?: SubagentLiveActivity | null;
   openTabs?: ReadonlyArray<{ readonly id: string; readonly title: string }>;
   onSelectTab?: (subagentId: string) => void;
   onCloseTab?: (subagentId: string) => void;
@@ -89,51 +105,28 @@ export interface SubagentPaneHeaderProps {
   onClose: () => void;
 }
 
-function PaneStatusIcon({
-  status,
-  provider,
-}: {
-  status: SubagentEntry['status'];
-  provider?: string | null;
-}) {
-  const brand = getProviderBrandMeta(provider);
-  const badge =
-    status === 'running' ? (
-      <Spinner size="xs" className="text-signal-active shrink-0" />
-    ) : status === 'waiting' ? (
-      <span
-        className="size-2.5 rounded-full border-[1.5px] border-signal-warn bg-warn-tint shrink-0"
-        aria-hidden="true"
-      />
-    ) : status === 'failed' ? (
-      <CircleX className="size-3.5 text-signal-error shrink-0" aria-hidden="true" />
-    ) : status === 'cancelled' ? (
-      <Square className="size-3 text-ink-faint shrink-0" aria-hidden="true" />
-    ) : status === 'completed' ? (
-      <Check className="size-3.5 text-signal-done shrink-0" aria-hidden="true" />
-    ) : (
-      <CircleDashed className="size-3.5 text-ink-faint shrink-0" aria-hidden="true" />
-    );
-
-  return (
-    <span className="inline-flex items-center gap-1 shrink-0">
-      <span
-        title={brand.label}
-        className={cn(
-          'inline-flex size-4 items-center justify-center rounded border font-mono text-[9px] font-semibold select-none',
-          brand.badgeClass,
-        )}
-      >
-        {brand.code}
-      </span>
-      {badge}
-    </span>
-  );
+function LivePhaseIcon({ phase }: { phase: SubagentActivityKind }) {
+  switch (phase) {
+    case 'thinking':
+      return <ReasoningHeadCircuitIcon className="size-3.5 text-accent shrink-0" aria-hidden="true" />;
+    case 'reading':
+      return <FileSearch className="size-3.5 text-signal-active shrink-0" aria-hidden="true" />;
+    case 'searching':
+      return <Globe className="size-3.5 text-signal-active shrink-0" aria-hidden="true" />;
+    case 'writing':
+      return <PenLine className="size-3.5 text-signal-active shrink-0" aria-hidden="true" />;
+    case 'waiting':
+      return <HelpCircle className="size-3.5 text-signal-warn shrink-0" aria-hidden="true" />;
+    case 'tool':
+    default:
+      return <Wrench className="size-3.5 text-signal-active shrink-0" aria-hidden="true" />;
+  }
 }
 
-/** Single compact h-9 subagent header bar with optional inline thread switcher Menu. */
+/** Clean, editorial subagent header bar with unobstructed specialist emblem & truthful live status. */
 export const SubagentPaneHeader = memo(function SubagentPaneHeader({
   entry,
+  liveActivity = null,
   openTabs = [],
   onSelectTab,
   onCloseTab,
@@ -156,26 +149,21 @@ export const SubagentPaneHeader = memo(function SubagentPaneHeader({
   }, [isActive]);
 
   const elapsed = formatSubagentElapsed(entry, nowMs);
+  const compactElapsed =
+    entry.status === 'running' ? elapsed.replace(/^Working\s*·\s*/i, '') : elapsed;
+  const displayModel = formatDisplayModelName(entry.modelId, entry.modelLabel);
   const tokLabel = formatCompactTokens((entry.inputTokens ?? 0) + (entry.outputTokens ?? 0));
   const costLabel = formatCompactCost(entry.costUsd);
-  const statusTone =
-    entry.status === 'running'
-      ? 'text-signal-active'
-      : entry.status === 'waiting'
-        ? 'text-signal-warn'
-        : entry.status === 'failed'
-          ? 'text-signal-error'
-          : 'text-ink-muted';
-
+  const category = resolveSubagentCategory(entry.role, entry.wavePhase, entry.title);
   const hasMultipleTabs = openTabs.length > 1 && Boolean(onSelectTab);
 
   return (
     <header
       data-slot="subagent-pane-header"
       data-testid="subagent-pane-header"
-      className="h-9 shrink-0 px-2 border-b border-hairline bg-surface flex items-center justify-between gap-1.5"
+      className="min-h-11 shrink-0 px-2.5 py-1.5 border-b border-hairline bg-surface flex items-center justify-between gap-2"
     >
-      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+      <div className="flex items-center gap-2 min-w-0 flex-1">
         <Button
           type="button"
           variant="ghost"
@@ -188,74 +176,115 @@ export const SubagentPaneHeader = memo(function SubagentPaneHeader({
         >
           <ArrowLeft className="size-3.5" aria-hidden="true" />
         </Button>
-        <PaneStatusIcon status={entry.status} provider={entry.provider} />
 
-        {hasMultipleTabs ? (
-          <Menu>
-            <MenuTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  data-testid="side-thread-tab-strip"
-                  className="max-w-[200px] px-1.5 font-medium text-ink gap-1"
-                />
-              }
-            >
-              <span className="truncate">{entry.title}</span>
-              <span className="font-mono text-[10px] text-ink-faint tabular-nums shrink-0">
-                ({openTabs.length})
-              </span>
-              <ChevronDown className="size-3 text-ink-faint shrink-0" aria-hidden="true" />
-            </MenuTrigger>
-            <MenuPopup align="start" sideOffset={4} className="w-60">
-              {openTabs.map((tab) => {
-                const active = tab.id === entry.id;
-                return (
-                  <MenuItem
-                    key={tab.id}
-                    onClick={() => onSelectTab?.(tab.id)}
-                    className="justify-between gap-2"
-                  >
-                    <span className={cn('truncate text-[12px]', active && 'font-semibold text-accent')}>
-                      {tab.title}
-                    </span>
-                    {onCloseTab && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onCloseTab(tab.id);
-                        }}
-                        aria-label={`Close ${tab.title} tab`}
-                        className="p-0.5 rounded text-ink-muted hover:text-ink hover:bg-recessed shrink-0"
+        <SubagentMascotBadge category={category} size="sm" />
+
+        <div className="min-w-0 flex-1 flex flex-col justify-center">
+          <div className="flex items-center gap-1.5 min-w-0">
+            {hasMultipleTabs ? (
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <button
+                      type="button"
+                      data-testid="side-thread-tab-strip"
+                      className="inline-flex items-center gap-1 max-w-full text-left text-[12.5px] font-semibold text-ink hover:text-accent transition-colors rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent leading-tight"
+                    />
+                  }
+                >
+                  <span className="truncate">{entry.title}</span>
+                  <span className="font-mono text-[10px] text-ink-faint tabular-nums shrink-0">
+                    ({openTabs.length})
+                  </span>
+                  <ChevronDown className="size-3 text-ink-faint shrink-0" aria-hidden="true" />
+                </MenuTrigger>
+                <MenuPopup align="start" sideOffset={4} className="w-64">
+                  {openTabs.map((tab) => {
+                    const active = tab.id === entry.id;
+                    return (
+                      <MenuItem
+                        key={tab.id}
+                        onClick={() => onSelectTab?.(tab.id)}
+                        className="justify-between gap-2"
                       >
-                        <X className="size-3" aria-hidden="true" />
-                      </button>
-                    )}
-                  </MenuItem>
-                );
-              })}
-            </MenuPopup>
-          </Menu>
-        ) : (
-          <h2 className="text-[12.5px] font-medium text-ink truncate">{entry.title}</h2>
-        )}
+                        <span className={cn('truncate text-[12px]', active && 'font-semibold text-accent')}>
+                          {tab.title}
+                        </span>
+                        {onCloseTab && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onCloseTab(tab.id);
+                            }}
+                            aria-label={`Close ${tab.title} tab`}
+                            className="p-0.5 rounded text-ink-muted hover:text-ink hover:bg-recessed shrink-0"
+                          >
+                            <X className="size-3" aria-hidden="true" />
+                          </button>
+                        )}
+                      </MenuItem>
+                    );
+                  })}
+                </MenuPopup>
+              </Menu>
+            ) : (
+              <h2 className="text-[12.5px] font-semibold text-ink truncate leading-tight">
+                {entry.title}
+              </h2>
+            )}
+          </div>
 
-        <span
-          className={cn(
-            'font-mono tabular-nums text-[10.5px] shrink-0 hidden sm:inline',
-            statusTone,
-          )}
-        >
-          {elapsed}
-        </span>
-        {(tokLabel || costLabel) && (
-          <span className="font-mono tabular-nums text-[10px] text-ink-faint shrink-0 hidden md:inline">
-            {[tokLabel ? `${tokLabel} tok` : null, costLabel].filter(Boolean).join(' · ')}
-          </span>
-        )}
+          <div className="flex items-center gap-1.5 text-[11px] text-ink-muted leading-tight min-w-0">
+            <span className="inline-flex items-center gap-1 min-w-0 truncate">
+              <ProviderBrandIcon
+                provider={entry.provider}
+                modelId={entry.modelId}
+                className="size-3 shrink-0 opacity-85"
+                aria-hidden="true"
+              />
+              <span className="truncate">{displayModel}</span>
+            </span>
+
+            <span className="text-ink-faint shrink-0" aria-hidden="true">
+              ·
+            </span>
+
+            {entry.status === 'running' ? (
+              <span className="inline-flex items-center gap-1 text-signal-active font-medium shrink-0">
+                <Spinner size="xs" className="size-2.5 text-signal-active" />
+                <span>{liveActivity?.verb || 'Working'}</span>
+                <span className="font-mono tabular-nums text-[10.5px]">{compactElapsed}</span>
+              </span>
+            ) : entry.status === 'waiting' ? (
+              <span className="inline-flex items-center gap-1 text-signal-warn font-medium shrink-0">
+                <HelpCircle className="size-3 shrink-0" aria-hidden="true" />
+                <span>Needs input</span>
+              </span>
+            ) : entry.status === 'failed' ? (
+              <span className="inline-flex items-center gap-1 text-signal-error font-medium shrink-0">
+                <CircleX className="size-3 shrink-0" aria-hidden="true" />
+                <span>Failed</span>
+              </span>
+            ) : entry.status === 'completed' ? (
+              <span className="inline-flex items-center gap-1 text-ink-muted shrink-0">
+                <Check className="size-3 text-signal-done shrink-0" aria-hidden="true" />
+                <span className="font-mono tabular-nums text-[10.5px]">{elapsed}</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-ink-faint shrink-0">
+                <CircleDashed className="size-3 shrink-0" aria-hidden="true" />
+                <span className="font-mono tabular-nums text-[10.5px]">{elapsed}</span>
+              </span>
+            )}
+
+            {(tokLabel || costLabel) && (
+              <span className="font-mono tabular-nums text-[10px] text-ink-faint shrink-0 hidden md:inline">
+                · {[tokLabel ? `${tokLabel} tok` : null, costLabel].filter(Boolean).join(' · ')}
+              </span>
+            )}
+          </div>
+        </div>
       </div>
 
       <div className="flex items-center gap-0.5 shrink-0">
@@ -299,7 +328,7 @@ export const SubagentPaneHeader = memo(function SubagentPaneHeader({
             size="icon-xs"
             onClick={onOpenInMainView}
             aria-label="Open in main view"
-            title="Open in main view"
+            title="Open full-width"
             data-testid="subagent-pane-open-main"
           >
             <ArrowUpRight className="size-3.5" aria-hidden="true" />
@@ -321,6 +350,98 @@ export const SubagentPaneHeader = memo(function SubagentPaneHeader({
   );
 });
 
+/**
+ * Live observable status strip pinned under the header whenever the subagent is actively
+ * thinking, reading, searching, drafting, or waiting — lets the user watch live thoughts
+ * and exact current actions at a glance.
+ */
+const SubagentLiveActivityBar = memo(function SubagentLiveActivityBar({
+  activity,
+}: {
+  activity: SubagentLiveActivity;
+}) {
+  const [thoughtExpanded, setThoughtExpanded] = useState(true);
+
+  if (!activity.isLive) return null;
+
+  const isWaiting = activity.phase === 'waiting';
+  const statParts: string[] = [];
+  if (activity.stats.searches > 0) {
+    statParts.push(`${activity.stats.searches} search${activity.stats.searches === 1 ? '' : 'es'}`);
+  }
+  if (activity.stats.reads > 0) {
+    statParts.push(`${activity.stats.reads} read${activity.stats.reads === 1 ? '' : 's'}`);
+  }
+  if (activity.stats.edits > 0) {
+    statParts.push(`${activity.stats.edits} edit${activity.stats.edits === 1 ? '' : 's'}`);
+  }
+
+  return (
+    <div
+      data-slot="subagent-live-activity"
+      data-testid="subagent-live-activity"
+      data-activity-phase={activity.phase}
+      className={cn(
+        'shrink-0 border-b px-3 py-2 text-[12px] space-y-1.5',
+        isWaiting
+          ? 'border-warn-border/70 bg-warn-tint/45'
+          : 'border-accent/20 bg-accent-tint/20',
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <LivePhaseIcon phase={activity.phase} />
+          <span
+            className={cn(
+              'font-medium shrink-0',
+              isWaiting ? 'text-signal-warn' : 'text-ink',
+            )}
+          >
+            {activity.verb}
+          </span>
+          {activity.detail && (
+            <span className="truncate text-ink-secondary min-w-0">{activity.detail}</span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {statParts.length > 0 && (
+            <span className="font-mono tabular-nums text-[10.5px] text-ink-faint hidden sm:inline">
+              {statParts.join(' · ')}
+            </span>
+          )}
+          {activity.activeThought && (
+            <button
+              type="button"
+              onClick={() => setThoughtExpanded((v) => !v)}
+              aria-expanded={thoughtExpanded}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-accent hover:bg-accent-tint transition-colors"
+            >
+              <span>{thoughtExpanded ? 'Hide thought' : 'Show thought'}</span>
+              <ChevronRight
+                className={cn(
+                  'size-3 transition-transform duration-150',
+                  thoughtExpanded && 'rotate-90',
+                )}
+                aria-hidden="true"
+              />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {activity.activeThought && thoughtExpanded && (
+        <div
+          data-testid="subagent-live-thought-preview"
+          className="rounded-lg border border-hairline/70 bg-surface/85 px-2.5 py-2 max-h-28 overflow-y-auto text-[11.5px] leading-[1.55] text-ink-secondary whitespace-pre-wrap break-words select-text"
+        >
+          {activity.activeThought}
+        </div>
+      )}
+    </div>
+  );
+});
+
 export interface SubagentStatusBarProps {
   entry: SubagentEntry;
   onOpenParent?: () => void;
@@ -331,6 +452,7 @@ export const SubagentStatusBar = memo(function SubagentStatusBar({
   entry,
   onOpenParent,
 }: SubagentStatusBarProps) {
+  const displayModel = formatDisplayModelName(entry.modelId, entry.modelLabel);
   return (
     <div
       data-slot="subagent-status-bar"
@@ -338,10 +460,13 @@ export const SubagentStatusBar = memo(function SubagentStatusBar({
       className="shrink-0 h-10 px-3 border-t border-hairline bg-desk/85 flex items-center justify-between gap-2 text-[12px]"
     >
       <div className="flex items-center gap-2 min-w-0">
-        <PaneStatusIcon status={entry.status} provider={entry.provider} />
-        <span className="font-mono text-[11.5px] font-medium text-ink truncate">
-          {entry.modelLabel}
-        </span>
+        <ProviderBrandIcon
+          provider={entry.provider}
+          modelId={entry.modelId}
+          className="size-3.5 shrink-0 opacity-85"
+          aria-hidden="true"
+        />
+        <span className="text-[12px] font-medium text-ink truncate">{displayModel}</span>
         <span className="text-[11px] text-ink-muted truncate">
           Read-only · {formatSubagentElapsed(entry)}
         </span>
@@ -460,40 +585,38 @@ export const SideThreadPane = memo(function SideThreadPane({
   }, []);
 
   const activeEntryIdRef = useRef(entry.id);
-  const draftStashRef = useRef<Map<string, { draft: string; approvalReply: string }>>(new Map());
-  const prevEntryIdRef = useRef(entry.id);
   activeEntryIdRef.current = entry.id;
 
   useEffect(() => {
-    const prevId = prevEntryIdRef.current;
-    if (prevId !== entry.id) {
-      draftStashRef.current.set(prevId, { draft, approvalReply });
-      prevEntryIdRef.current = entry.id;
-      const restored = draftStashRef.current.get(entry.id);
-      const nextDraft = restored?.draft ?? '';
-      setDraft(nextDraft);
-      setApprovalReply(restored?.approvalReply ?? '');
-      if (nextDraft) {
-        editorRef.current?.setText?.(nextDraft);
-      } else {
-        editorRef.current?.clear();
-      }
-      setSendError(null);
-      setDiffEntry(null);
-      setCopiedMsgId(null);
-      setActionBusyId(null);
-      setSending(false);
-      setStopping(false);
-      setRetrying(false);
-      setApprovalBusy(false);
-      setSelectedModelId(entry.modelId || '');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entry.id]);
+    setSendError(null);
+    setSelectedModelId(entry.modelId || '');
+    setApprovalReply('');
+    setDraft('');
+    editorRef.current?.clear();
+    setDiffEntry(null);
+    setCopiedMsgId(null);
+    setActionBusyId(null);
+    setSending(false);
+    setStopping(false);
+    setRetrying(false);
+    setApprovalBusy(false);
+  }, [entry.id, entry.modelId]);
 
   const projected = useMemo(
-    () => projectSubagentStreamToTimeline({ projection, member, session }),
-    [projection, member, session],
+    () => projectSubagentStreamToTimeline({ projection, member, session, entry }),
+    [projection, member, session, entry],
+  );
+
+  const subagentIdentity = useMemo<SubagentSpeakerIdentity>(
+    () => ({
+      title: entry.title,
+      modelId: entry.modelId,
+      modelLabel: formatDisplayModelName(entry.modelId, entry.modelLabel),
+      provider: entry.provider,
+      role: entry.role,
+      wavePhase: entry.wavePhase,
+    }),
+    [entry.title, entry.modelId, entry.modelLabel, entry.provider, entry.role, entry.wavePhase],
   );
 
   const activePendingRequest = useMemo(() => {
@@ -516,6 +639,7 @@ export const SideThreadPane = memo(function SideThreadPane({
   );
 
   const isRunning = entry.status === 'running' || entry.status === 'queued';
+  const displayModelLabel = formatDisplayModelName(entry.modelId, entry.modelLabel);
 
   const handleStop = useCallback(async () => {
     if (!onStopSubagent || stopping) return;
@@ -669,6 +793,7 @@ export const SideThreadPane = memo(function SideThreadPane({
     >
       <SubagentPaneHeader
         entry={entry}
+        liveActivity={projected.liveActivity}
         openTabs={openTabs}
         onSelectTab={onSelectTab}
         onCloseTab={onCloseTab}
@@ -682,6 +807,8 @@ export const SideThreadPane = memo(function SideThreadPane({
         onClose={onClose}
       />
 
+      <SubagentLiveActivityBar activity={projected.liveActivity} />
+
       <MessagesTimeline
         session={session}
         timelineKey={`subagent:${entry.id}`}
@@ -693,12 +820,10 @@ export const SideThreadPane = memo(function SideThreadPane({
         onChangeWorkGroupFilterMode={onChangeWorkGroupFilterMode}
         onOpenDiff={(workItem) => setDiffEntry(workItem)}
         onOpenResource={onOpenResource}
-        // Deduplicate approval controls: when SideThreadPane renders the pinned approval card below,
-        // avoid duplicating inline reply boxes inside timeline work rows.
         onRespondToQuestion={
           onRespondToRequest && !activePendingRequest ? handleRespondInline : undefined
         }
-        selectedModel={selectedModelId || entry.modelId || entry.modelLabel}
+        selectedModel={selectedModelId || entry.modelId || displayModelLabel}
         isOrchestrating={isRunning}
         stopping={stopping}
         copiedMsgId={copiedMsgId}
@@ -732,6 +857,7 @@ export const SideThreadPane = memo(function SideThreadPane({
         onOpenReport={onOpenReport ?? noop}
         onOpenBoard={onOpenBoard ?? noop}
         onCitationClick={onCitationClick}
+        subagentIdentity={subagentIdentity}
         compact
       />
 
@@ -744,7 +870,7 @@ export const SideThreadPane = memo(function SideThreadPane({
           <div className="flex items-start gap-2">
             <HelpCircle className="size-3.5 text-signal-warn shrink-0 mt-0.5" aria-hidden="true" />
             <div className="min-w-0 flex-1 space-y-0.5">
-              <div className="font-mono text-[10px] uppercase tracking-[0.05em] text-signal-warn font-medium">
+              <div className="text-[11px] text-signal-warn font-semibold">
                 {activePendingRequest.kind === 'approval'
                   ? 'Approval required'
                   : 'Subagent question'}
@@ -850,7 +976,7 @@ export const SideThreadPane = memo(function SideThreadPane({
         <form
           onSubmit={(e) => void handleSend(e)}
           data-testid="subagent-steering-composer"
-          className="shrink-0 border-t border-hairline bg-surface px-3 pt-2 pb-2.5 safe-area-bottom space-y-1.5"
+          className="shrink-0 border-t border-hairline/80 bg-surface px-3 pt-2 pb-2.5 safe-area-bottom space-y-2"
         >
           {sendError && (
             <div role="alert" className="flex items-center justify-between gap-2 text-[11.5px] text-signal-error">
@@ -868,28 +994,25 @@ export const SideThreadPane = memo(function SideThreadPane({
           )}
 
           {!draft.trim() && (
-            <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-              <BrainResearchIcon className="size-3 text-ink-faint shrink-0" aria-hidden="true" />
+            <div className="flex items-center gap-1.5 overflow-x-auto px-0.5">
               {QUICK_STEER_PROMPTS.map((qp) => (
-                <Button
+                <button
                   key={qp.label}
                   type="button"
-                  variant="ghost"
-                  size="micro"
                   onClick={() => {
                     setDraft(qp.text);
                     editorRef.current?.setText(qp.text);
                     editorRef.current?.focus();
                   }}
-                  className="shrink-0 border border-hairline bg-desk/70 text-ink-secondary hover:text-ink"
+                  className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:text-ink hover:bg-desk transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   {qp.label}
-                </Button>
+                </button>
               ))}
             </div>
           )}
 
-          <div className="composer-shell rounded-xl border border-hairline-strong bg-surface-raised px-2.5 pt-1.5 pb-1.5 space-y-1.5">
+          <div className="composer-shell rounded-xl border border-hairline-strong bg-surface-raised px-3 pt-2 pb-1.5 space-y-1.5">
             <ComposerPromptEditorTiptap
               ref={editorRef}
               value={draft}
@@ -917,7 +1040,7 @@ export const SideThreadPane = memo(function SideThreadPane({
                     ariaLabel={`Model for ${entry.title}`}
                     value={selectedModelId || entry.modelId || availableModels[0]?.id || ''}
                     models={availableModels}
-                    fallbackLabel={entry.modelLabel}
+                    fallbackLabel={displayModelLabel}
                     onChange={setSelectedModelId}
                     size="xs"
                     variant="subtle"

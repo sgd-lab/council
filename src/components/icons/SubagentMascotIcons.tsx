@@ -7,6 +7,7 @@ export type SubagentCategory =
   | 'critique'
   | 'synthesis'
   | 'coordinator'
+  | 'narrator'
   | 'analyst'
   | 'coder';
 
@@ -18,8 +19,8 @@ export interface SubagentCategoryMeta {
 }
 
 /**
- * Pathfinder Owl-Scout Mascot — Scout / Research / Discovery / Extractor agents.
- * Geometric owl-visor silhouette with dual binocular lenses and directional tufts.
+ * Optical Discovery Lens — Scout / Research / Discovery / Extractor agents.
+ * Bold lens silhouette with diagonal handle and precision center reticle for instant legibility at 16px.
  */
 export const ScoutMascotIcon = memo(function ScoutMascotIcon({
   className = 'w-4 h-4',
@@ -31,7 +32,7 @@ export const ScoutMascotIcon = memo(function ScoutMascotIcon({
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.65}
+      strokeWidth={1.85}
       strokeLinecap="round"
       strokeLinejoin="round"
       width={size}
@@ -39,23 +40,20 @@ export const ScoutMascotIcon = memo(function ScoutMascotIcon({
       className={className}
       {...props}
     >
-      {/* Ear tufts & helmet contour */}
-      <path d="M5 7.5 6.8 4.2l3 2.1h4.4l3-2.1L19 7.5v6.2c0 3.7-3.1 6.3-7 6.3s-7-2.6-7-6.3V7.5Z" />
-      {/* Binocular scout optics */}
-      <circle cx="9.2" cy="11.4" r="2.1" fill="currentColor" fillOpacity="0.14" />
-      <circle cx="14.8" cy="11.4" r="2.1" fill="currentColor" fillOpacity="0.14" />
-      <circle cx="9.2" cy="11.4" r="0.65" fill="currentColor" stroke="none" />
-      <circle cx="14.8" cy="11.4" r="0.65" fill="currentColor" stroke="none" />
-      <path d="M11.3 11.4h1.4" />
-      {/* Beak chevron */}
-      <path d="M10.7 15.2 12 16.6l1.3-1.4" />
+      <circle cx="10.8" cy="10.8" r="6.3" fill="currentColor" fillOpacity="0.1" />
+      <path d="M15.6 15.6 20 20" />
+      <circle cx="10.8" cy="10.8" r="1.5" fill="currentColor" stroke="none" />
+      <path d="M10.8 7.4v1.1" strokeWidth={1.5} />
+      <path d="M10.8 13.1v1.1" strokeWidth={1.5} />
+      <path d="M7.4 10.8h1.1" strokeWidth={1.5} />
+      <path d="M13.1 10.8h1.1" strokeWidth={1.5} />
     </svg>
   );
 });
 
 /**
- * Sentinel Auditor Mascot — Critique / Auditor / Reviewer / STORM agents.
- * Sharp shield-visor silhouette with an inspection monocle lens & verification notch.
+ * Verification Shield — Critique / Auditor / Reviewer / STORM agents.
+ * Clean geometric shield housing a bold verification checkmark with generous negative space.
  */
 export const CritiqueMascotIcon = memo(function CritiqueMascotIcon({
   className = 'w-4 h-4',
@@ -67,7 +65,7 @@ export const CritiqueMascotIcon = memo(function CritiqueMascotIcon({
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.65}
+      strokeWidth={1.85}
       strokeLinecap="round"
       strokeLinejoin="round"
       width={size}
@@ -75,21 +73,19 @@ export const CritiqueMascotIcon = memo(function CritiqueMascotIcon({
       className={className}
       {...props}
     >
-      {/* Shield crest head */}
-      <path d="M12 3.4 18.8 6.2v5.9c0 4.2-2.9 7.2-6.8 8.5-3.9-1.3-6.8-4.3-6.8-8.5V6.2L12 3.4Z" />
-      {/* Asymmetric inspection monocle + brow */}
-      <path d="M8.1 10.6h2.2" />
-      <circle cx="14.4" cy="10.8" r="2.2" fill="currentColor" fillOpacity="0.16" />
-      <path d="M16.1 12.5 17.5 14" />
-      {/* Verification glint */}
-      <path d="M9.6 15.1 11.2 16.5 14.3 13.7" strokeWidth={1.5} />
+      <path
+        d="M12 3.2 19 6v5.6c0 4.6-3 7.7-7 9.2-4-1.5-7-4.6-7-9.2V6l7-2.8Z"
+        fill="currentColor"
+        fillOpacity="0.1"
+      />
+      <path d="m8.8 12.1 2.2 2.2 4.4-4.6" strokeWidth={1.95} />
     </svg>
   );
 });
 
 /**
- * Archivist Quill-Crane Mascot — Synthesis / Author / Scribe / Narrator agents.
- * Geometric origami bird / nib emblem with folded wings and central ink channel.
+ * Editorial Fountain Nib — Synthesis / Author / Scribe / Writer agents.
+ * Architectural diamond pen nib with crisp ink slit, breather eye, and collar.
  */
 export const SynthesisMascotIcon = memo(function SynthesisMascotIcon({
   className = 'w-4 h-4',
@@ -101,7 +97,7 @@ export const SynthesisMascotIcon = memo(function SynthesisMascotIcon({
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.65}
+      strokeWidth={1.85}
       strokeLinecap="round"
       strokeLinejoin="round"
       width={size}
@@ -109,25 +105,21 @@ export const SynthesisMascotIcon = memo(function SynthesisMascotIcon({
       className={className}
       {...props}
     >
-      {/* Geometric quill-bird body */}
       <path
-        d="M12 3.2 18.4 10.6 14.8 18.8 12 20.6l-2.8-1.8L5.6 10.6 12 3.2Z"
+        d="M12 3.2 18 11l-3 7.2H9L6 11l6-7.8Z"
         fill="currentColor"
-        fillOpacity="0.08"
+        fillOpacity="0.1"
       />
-      {/* Folded wing facets */}
-      <path d="M5.6 10.6 12 13.2l6.4-2.6" />
-      {/* Nib spine & ink eye */}
-      <path d="M12 3.2v6.6" />
-      <circle cx="12" cy="11.1" r="1.25" fill="currentColor" stroke="none" />
-      <path d="M10.2 16.8h3.6" />
+      <path d="M12 3.2v6.9" />
+      <circle cx="12" cy="11.6" r="1.45" fill="currentColor" stroke="none" />
+      <path d="M8.5 20.8h7" />
     </svg>
   );
 });
 
 /**
- * Council Grandmaster Mascot — Coordinator / Chair / Planner / Lead agents.
- * Sculptural 3-point crown-prism mascot with luminous central vertex.
+ * Orchestration Compass Hub — Coordinator / Chair / Planner / Orchestrator agents.
+ * Precision 3-way routing hub with central ring and three balanced specialist vectors.
  */
 export const CoordinatorMascotIcon = memo(function CoordinatorMascotIcon({
   className = 'w-4 h-4',
@@ -139,7 +131,7 @@ export const CoordinatorMascotIcon = memo(function CoordinatorMascotIcon({
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.65}
+      strokeWidth={1.85}
       strokeLinecap="round"
       strokeLinejoin="round"
       width={size}
@@ -147,25 +139,53 @@ export const CoordinatorMascotIcon = memo(function CoordinatorMascotIcon({
       className={className}
       {...props}
     >
-      {/* Three-spire crown chassis */}
-      <path
-        d="M4.5 9.2 8.2 12l3.8-6.4L15.8 12l3.7-2.8-1.5 8.6a2 2 0 0 1-2 1.7H8a2 2 0 0 1-2-1.7L4.5 9.2Z"
-        fill="currentColor"
-        fillOpacity="0.1"
-      />
-      <circle cx="12" cy="4.2" r="1.05" fill="currentColor" stroke="none" />
-      <circle cx="4.4" cy="7.8" r="0.95" fill="currentColor" stroke="none" />
-      <circle cx="19.6" cy="7.8" r="0.95" fill="currentColor" stroke="none" />
-      {/* Visor eyes */}
-      <circle cx="9.6" cy="15.2" r="0.85" fill="currentColor" stroke="none" />
-      <circle cx="14.4" cy="15.2" r="0.85" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="2.7" fill="currentColor" fillOpacity="0.16" />
+      <path d="M12 9.3V5.4" />
+      <path d="M9.6 13.4 6.2 16.4" />
+      <path d="M14.4 13.4 17.8 16.4" />
+      <circle cx="12" cy="4.4" r="1.5" fill="currentColor" stroke="none" />
+      <circle cx="5.2" cy="17.4" r="1.5" fill="currentColor" stroke="none" />
+      <circle cx="18.8" cy="17.4" r="1.5" fill="currentColor" stroke="none" />
     </svg>
   );
 });
 
 /**
- * Prism Quant Mascot — Analyst / Data / Forensics / Math agents.
- * Hexagonal crystal-head mascot with telemetry bar optics.
+ * Dispatch Brief — Narrator / Briefing / Digest agents.
+ * Crisp editorial speech frame with two structured narrative lines.
+ */
+export const NarratorMascotIcon = memo(function NarratorMascotIcon({
+  className = 'w-4 h-4',
+  size,
+  ...props
+}: CouncilIconProps) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.85}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      width={size}
+      height={size}
+      className={className}
+      {...props}
+    >
+      <path
+        d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.2a1.5 1.5 0 0 1-1.5 1.5H10l-4.2 3.1a.6.6 0 0 1-.95-.48V16.7H5A1.5 1.5 0 0 1 3.5 15.2V7A1.5 1.5 0 0 1 5 5.5Z"
+        fill="currentColor"
+        fillOpacity="0.09"
+      />
+      <path d="M8 9.8h8" />
+      <path d="M8 13.2h5.2" />
+    </svg>
+  );
+});
+
+/**
+ * Telemetry Pulse Bars — Run Monitor / Analyst / Quant / Forensics agents.
+ * Clean ascending bar cadence with live heartbeat accent node.
  */
 export const AnalystMascotIcon = memo(function AnalystMascotIcon({
   className = 'w-4 h-4',
@@ -177,7 +197,7 @@ export const AnalystMascotIcon = memo(function AnalystMascotIcon({
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.65}
+      strokeWidth={1.9}
       strokeLinecap="round"
       strokeLinejoin="round"
       width={size}
@@ -185,23 +205,18 @@ export const AnalystMascotIcon = memo(function AnalystMascotIcon({
       className={className}
       {...props}
     >
-      <path
-        d="M12 3.3 19.2 7.5v9L12 20.7l-7.2-4.2v-9L12 3.3Z"
-        fill="currentColor"
-        fillOpacity="0.08"
-      />
-      {/* Telemetry eye bars */}
-      <path d="M8.6 15.2v-3.1" />
-      <path d="M12 15.2V9.3" />
-      <path d="M15.4 15.2v-4.4" />
-      <circle cx="12" cy="6.8" r="0.85" fill="currentColor" stroke="none" />
+      <path d="M4.5 19h15" strokeWidth={1.6} strokeOpacity={0.65} />
+      <path d="M7.2 19v-5.5" />
+      <path d="M12 19V9.2" />
+      <path d="M16.8 19v-7.5" />
+      <circle cx="12" cy="5.6" r="1.4" fill="currentColor" stroke="none" />
     </svg>
   );
 });
 
 /**
- * Construct Visor Mascot — Coder / Engineer / Tool / Builder agents.
- * Sleek rounded-cube chassis with chevron optics and top signal node.
+ * Geometric Code Brackets — Coder / Engineer / Tool / Builder agents.
+ * Clean `< / >` emblem that remains razor-sharp at compact sidebar scales.
  */
 export const CoderMascotIcon = memo(function CoderMascotIcon({
   className = 'w-4 h-4',
@@ -213,7 +228,7 @@ export const CoderMascotIcon = memo(function CoderMascotIcon({
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.65}
+      strokeWidth={1.9}
       strokeLinecap="round"
       strokeLinejoin="round"
       width={size}
@@ -221,53 +236,55 @@ export const CoderMascotIcon = memo(function CoderMascotIcon({
       className={className}
       {...props}
     >
-      <path d="M12 3.5v2.7" />
-      <circle cx="12" cy="3.1" r="0.95" fill="currentColor" stroke="none" />
-      <rect x="4.5" y="6.4" width="15" height="12.6" rx="3.4" fill="currentColor" fillOpacity="0.08" />
-      {/* Code bracket eyes */}
-      <path d="M9.8 10.8 7.8 12.7l2 1.9" />
-      <path d="M14.2 10.8 16.2 12.7l-2 1.9" />
-      <path d="M11.4 15.4 12.6 10" strokeWidth={1.45} />
+      <path d="M8.5 7.5 4 12l4.5 4.5" />
+      <path d="M15.5 7.5 20 12l-4.5 4.5" />
+      <path d="M13.6 5.8 10.4 18.2" strokeWidth={1.7} />
     </svg>
   );
 });
 
 const CATEGORY_META: Readonly<Record<SubagentCategory, SubagentCategoryMeta>> = {
+  coordinator: {
+    id: 'coordinator',
+    label: 'Coordinator',
+    badgeClass: 'bg-accent/12 text-accent border-accent/28',
+    phasePillClass: 'bg-accent/10 text-accent border-accent/28',
+  },
   scout: {
     id: 'scout',
     label: 'Scout',
-    badgeClass: 'bg-accent-tint/90 text-accent border-accent/35',
-    phasePillClass: 'bg-accent-tint/75 text-accent border-accent/30',
-  },
-  critique: {
-    id: 'critique',
-    label: 'Critique',
-    badgeClass: 'bg-warn-tint text-signal-warn border-warn-border/80',
-    phasePillClass: 'bg-warn-tint/75 text-signal-warn border-warn-border/70',
+    badgeClass: 'bg-signal-active/12 text-signal-active border-signal-active/28',
+    phasePillClass: 'bg-signal-active/10 text-signal-active border-signal-active/25',
   },
   synthesis: {
     id: 'synthesis',
     label: 'Synthesis',
-    badgeClass: 'bg-done-tint text-signal-done border-done-border/80',
-    phasePillClass: 'bg-done-tint/75 text-signal-done border-done-border/70',
+    badgeClass: 'bg-signal-done/12 text-signal-done border-signal-done/28',
+    phasePillClass: 'bg-signal-done/10 text-signal-done border-signal-done/25',
   },
-  coordinator: {
-    id: 'coordinator',
-    label: 'Coordinator',
-    badgeClass: 'bg-accent/12 text-accent border-accent/40',
-    phasePillClass: 'bg-accent/10 text-accent border-accent/35',
+  critique: {
+    id: 'critique',
+    label: 'Auditor',
+    badgeClass: 'bg-signal-warn/12 text-signal-warn border-signal-warn/28',
+    phasePillClass: 'bg-signal-warn/10 text-signal-warn border-signal-warn/25',
+  },
+  narrator: {
+    id: 'narrator',
+    label: 'Narrator',
+    badgeClass: 'bg-ink/[0.06] text-foreground border-hairline-strong',
+    phasePillClass: 'bg-ink/[0.05] text-ink-secondary border-hairline-strong',
   },
   analyst: {
     id: 'analyst',
-    label: 'Analyst',
-    badgeClass: 'bg-recessed text-ink-secondary border-hairline-strong',
-    phasePillClass: 'bg-recessed/80 text-ink-secondary border-hairline-strong',
+    label: 'Monitor',
+    badgeClass: 'bg-ink/[0.06] text-ink-secondary border-hairline-strong',
+    phasePillClass: 'bg-ink/[0.05] text-ink-secondary border-hairline-strong',
   },
   coder: {
     id: 'coder',
     label: 'Builder',
-    badgeClass: 'bg-desk text-ink-secondary border-hairline-strong',
-    phasePillClass: 'bg-desk text-ink-secondary border-hairline-strong',
+    badgeClass: 'bg-ink/[0.06] text-ink-secondary border-hairline-strong',
+    phasePillClass: 'bg-ink/[0.05] text-ink-secondary border-hairline-strong',
   },
 };
 
@@ -286,6 +303,13 @@ export function resolveSubagentCategory(
     return 'coordinator';
   }
   if (
+    combined.includes('narrator') ||
+    combined.includes('briefing') ||
+    combined.includes('digest')
+  ) {
+    return 'narrator';
+  }
+  if (
     combined.includes('critique') ||
     combined.includes('critic') ||
     combined.includes('auditor') ||
@@ -301,7 +325,6 @@ export function resolveSubagentCategory(
     combined.includes('synthesizer') ||
     combined.includes('author') ||
     combined.includes('scribe') ||
-    combined.includes('narrator') ||
     combined.includes('strategist') ||
     combined.includes('writer') ||
     combined.includes('draft')
@@ -309,6 +332,8 @@ export function resolveSubagentCategory(
     return 'synthesis';
   }
   if (
+    combined.includes('monitor') ||
+    combined.includes('telemetry') ||
     combined.includes('analyst') ||
     combined.includes('quant') ||
     combined.includes('forensic') ||
@@ -356,6 +381,8 @@ export const SubagentCategoryMascot = memo(function SubagentCategoryMascot({
       return <SynthesisMascotIcon className={className} size={size} {...props} />;
     case 'coordinator':
       return <CoordinatorMascotIcon className={className} size={size} {...props} />;
+    case 'narrator':
+      return <NarratorMascotIcon className={className} size={size} {...props} />;
     case 'analyst':
       return <AnalystMascotIcon className={className} size={size} {...props} />;
     case 'coder':
@@ -371,7 +398,7 @@ export interface SubagentMascotBadgeProps {
   wavePhase?: string | null;
   title?: string | null;
   category?: SubagentCategory;
-  size?: 'sm' | 'md';
+  size?: 'sm' | 'md' | 'lg';
   statusIndicator?: React.ReactNode;
   tooltipTitle?: string;
   className?: string;
@@ -389,15 +416,25 @@ export const SubagentMascotBadge = memo(function SubagentMascotBadge({
 }: SubagentMascotBadgeProps) {
   const resolved = category ?? resolveSubagentCategory(role, wavePhase, title);
   const meta = getSubagentCategoryMeta(resolved);
-  const boxClass = size === 'sm' ? 'size-5 rounded-md' : 'size-7 rounded-lg';
-  const iconClass = size === 'sm' ? 'size-3.5' : 'size-4';
+  const boxClass =
+    size === 'sm'
+      ? 'size-6 rounded-md'
+      : size === 'lg'
+        ? 'size-8 rounded-lg'
+        : 'size-7 rounded-lg';
+  const iconClass =
+    size === 'sm'
+      ? 'size-3.5'
+      : size === 'lg'
+        ? 'size-[17px]'
+        : 'size-4';
 
   return (
     <span
       title={tooltipTitle ?? meta.label}
       data-subagent-category={resolved}
       className={cn(
-        'relative inline-flex items-center justify-center border shrink-0 select-none shadow-[inset_0_1px_0_rgba(255,255,255,0.28)]',
+        'relative inline-flex items-center justify-center border shrink-0 select-none transition-colors',
         boxClass,
         meta.badgeClass,
         className,

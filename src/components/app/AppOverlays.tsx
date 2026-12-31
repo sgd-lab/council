@@ -15,6 +15,7 @@ import { KeyboardShortcutsModal } from '../KeyboardShortcutsModal';
 import { WhatsNewModal } from '../WhatsNewModal';
 import { ActionableErrorBanner } from '../ActionableErrorBanner';
 import type { ToastNotice } from './workspaceNavigation';
+import { useSpeechStore } from '../../speech/speechStore';
 
 const ImportSourcesModal = lazy(() =>
   import('../ImportSourcesModal').then((m) => ({ default: m.ImportSourcesModal })),
@@ -24,6 +25,9 @@ const SpawnPieceModal = lazy(() =>
 );
 const CommandPalette = lazy(() =>
   import('../CommandPalette').then((m) => ({ default: m.CommandPalette })),
+);
+const SpeechSetupModal = lazy(() =>
+  import('../chat/SpeechSetupModal').then((m) => ({ default: m.SpeechSetupModal })),
 );
 
 export interface AppOverlaysProps {
@@ -62,6 +66,7 @@ export interface AppOverlaysProps {
   onDismissGlobalError?: () => void;
   onOpenProvidersSettings?: () => void;
   onOpenPrivacySettings?: () => void;
+  onOpenSpeechSettings?: () => void;
   toastNotice: ToastNotice | null;
   onDismissToast: () => void;
   onToastHoverChange: (hovered: boolean) => void;
@@ -95,10 +100,14 @@ export function AppOverlays({
   onDismissGlobalError,
   onOpenProvidersSettings,
   onOpenPrivacySettings,
+  onOpenSpeechSettings,
   toastNotice,
   onDismissToast,
   onToastHoverChange,
 }: AppOverlaysProps) {
+  const speechSetupOpen = useSpeechStore((s) => s.setupModalOpen);
+  const closeSpeechSetup = useSpeechStore((s) => s.closeSetupModal);
+
   return (
     <>
       {importModalOpen && (
@@ -136,6 +145,16 @@ export function AppOverlays({
 
       <KeyboardShortcutsModal open={shortcutsOpen} onClose={onCloseShortcuts} />
       {onCloseWhatsNew && <WhatsNewModal open={whatsNewOpen} onClose={onCloseWhatsNew} />}
+
+      {speechSetupOpen && (
+        <Suspense fallback={null}>
+          <SpeechSetupModal
+            open={speechSetupOpen}
+            onClose={closeSpeechSetup}
+            onOpenSpeechSettings={() => onOpenSpeechSettings?.()}
+          />
+        </Suspense>
+      )}
 
       {globalError && (
         <div className="print:hidden fixed top-12 left-1/2 -translate-x-1/2 z-50 w-full max-w-lg px-4">

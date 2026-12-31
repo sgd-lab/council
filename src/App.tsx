@@ -1401,43 +1401,82 @@ export default function App() {
     if (wsSubagentTree.length > 0) return wsSubagentTree as SubagentTreeNode[];
     if (!session || session.members.length === 0) return [];
     const coord = session.members.find((m) => m.name === 'coordinator') ?? session.members[0]!;
-    const children: SubagentTreeNode[] = session.members
-      .filter((m) => m.name !== coord.name)
-      .map((m) => ({
+    const isSessionLive =
+      session.orchestrationStage === 'planning' ||
+      session.orchestrationStage === 'researching' ||
+      session.orchestrationStage === 'synthesizing' ||
+      session.orchestrationStage === 'auditing' ||
+      session.members.some((m) => m.state === 'working');
+
+    const resolveMemberStatus = (m: CouncilMember): SubagentTreeNode['status'] => {
+      if (m.state === 'working') return 'running';
+      if (m.state === 'stalled' && m.lastError) return 'failed';
+      if (m.state === 'waiting') {
+        if (m.handoffStatus === 'submitted' || m.handoffStatus === 'integrated') {
+          return 'completed';
+        }
+        if (!isSessionLive && session.orchestrationStage === 'done' && m.turnCount > 0) {
+          return 'completed';
+        }
+        return 'idle';
+      }
+      return mapRawStatusToSubagentDisplay(m.state, { sessionActive: isSessionLive });
+    };
+
+    const byName = new Map<string, CouncilMember>();
+    for (const m of session.members) byName.set(m.name, m);
+
+    const childrenByParent = new Map<string, CouncilMember[]>();
+    for (const m of session.members) {
+      if (m.name === coord.name) continue;
+      const parentKey =
+        m.parentAgent && m.parentAgent !== m.name && byName.has(m.parentAgent)
+          ? m.parentAgent
+          : coord.name;
+      const list = childrenByParent.get(parentKey) ?? [];
+      list.push(m);
+      childrenByParent.set(parentKey, list);
+    }
+
+    const visited = new Set<string>();
+    const buildNode = (m: CouncilMember, parentId: string | null, depth: number): SubagentTreeNode => {
+      visited.add(m.name);
+      const rawChildren = (childrenByParent.get(m.name) ?? []).filter((c) => !visited.has(c.name));
+      const children = rawChildren.map((c) => buildNode(c, `member:${m.name}`, depth + 1));
+      const totalDescendants = children.reduce((acc, c) => acc + 1 + c.totalDescendants, 0);
+      const activeDescendants = children.reduce(
+        (acc, c) =>
+          acc +
+          c.activeDescendants +
+          (c.status === 'running' ||
+          c.status === 'streaming' ||
+          c.status === 'waiting' ||
+          c.status === 'rate-limited'
+            ? 1
+            : 0),
+        0,
+      );
+      return {
         id: `member:${m.name}`,
-        parentId: `member:${coord.name}`,
+        parentId,
         label: m.name,
+        displayName: m.title || null,
+        subtitle: m.brief || null,
+        currentAction: m.currentAction || m.lastSearchQuery || null,
+        turnCount: m.turnCount,
+        lastError: m.lastError || null,
         role: m.role,
         model: m.model,
-        status: mapRawStatusToSubagentDisplay(m.state),
-        threadId: session.id,
-        depth: 1,
-        children: [],
-        totalDescendants: 0,
-        activeDescendants: 0,
-      }));
-    const activeCount = children.filter(
-      (c) =>
-        c.status === 'running' ||
-        c.status === 'streaming' ||
-        c.status === 'queued' ||
-        c.status === 'rate-limited',
-    ).length;
-    return [
-      {
-        id: `member:${coord.name}`,
-        parentId: null,
-        label: coord.name,
-        role: coord.role,
-        model: coord.model,
-        status: mapRawStatusToSubagentDisplay(coord.state),
-        threadId: session.id,
-        depth: 0,
+        status: resolveMemberStatus(m),
+        threadId: null,
+        depth,
         children,
-        totalDescendants: children.length,
-        activeDescendants: activeCount,
-      },
-    ];
+        totalDescendants,
+        activeDescendants,
+      };
+    };
+
+    return [buildNode(coord, null, 0)];
   }, [wsSubagentTree, session]);
 
   return (
@@ -1450,11 +1489,18 @@ export default function App() {
       subagentTree={combinedSubagentTree}
       subagentPanelOpen={subagentTreeOpen}
       onToggleSubagentPanel={setSubagentTreeOpen}
-      activeSubagentThreadId={activeWsThreadId}
+      activeSubagentThreadId={
+        activeSubAgentName ? `member:${activeSubAgentName}` : activeWsThreadId
+      }
       onSelectSubagent={(node) => {
-        if (node.label) {
-          handleOpenSubAgentChat(node.label);
+        if (node.depth === 0 || node.role === 'coordinator' || !node.threadId) {
+          navigateToMode('subagents');
+          return;
         }
+        setReadingMode(false);
+        const label = node.label || node.threadId;
+        setActiveSubAgentName(label);
+        openSubagentInSidePane(node.threadId, label);
       }}
       sidebarContent={
         !readingMode ? (
@@ -1495,12 +1541,22 @@ export default function App() {
             onOpenWhatsNew={handleOpenWhatsNew}
             hasUnreadWhatsNew={unreadWhatsNew}
             subagentTree={combinedSubagentTree}
-            activeSubagentThreadId={activeWsThreadId}
+            activeSubagentThreadId={
+              activeSubAgentName ? `member:${activeSubAgentName}` : activeWsThreadId
+            }
             onSelectSubagent={(node) => {
-              if (node.label) {
-                handleOpenSubAgentChat(node.label);
+              if (node.depth === 0 || node.role === 'coordinator' || !node.threadId) {
+                navigateToMode('subagents');
+                return;
               }
+              setReadingMode(false);
+              const label = node.label || node.threadId;
+              setActiveSubAgentName(label);
+              openSubagentInSidePane(node.threadId, label);
             }}
+            onOpenFullAgentsView={() => navigateToMode('subagents')}
+            theme={theme}
+            onChangeTheme={setTheme}
           />
         ) : null
       }
@@ -1907,6 +1963,7 @@ export default function App() {
         onDismissGlobalError={() => setLoadError(null)}
         onOpenProvidersSettings={handleOpenProvidersSettings}
         onOpenPrivacySettings={() => handleOpenSettingsSection('privacy')}
+        onOpenSpeechSettings={() => handleOpenSettingsSection('speech')}
         toastNotice={toastNotice}
         onDismissToast={() => dismissToast()}
         onToastHoverChange={setToastHovered}

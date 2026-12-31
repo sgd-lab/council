@@ -120,7 +120,7 @@ export const ChatRightPanel = memo(function ChatRightPanel({
       {...workspaceAreaProps('panel', 4, 'Research studio panel')}
       className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface focus:outline-none"
     >
-      {!hideHeader && (
+      {!hideHeader && activeTab !== 'report' && (
         <RightPanelTabs
           activeTab={activeTab}
           onSelectTab={onSelectTab}

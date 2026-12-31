@@ -20,6 +20,7 @@ import {
 } from '../council/reportToc';
 import { stripManuscriptReferences } from '../council/referenceVisibility';
 import { councilClient } from '../council/client';
+import { resolveOutlineDisplayMode } from '../design/editorialLayoutHelpers';
 import { RevisionHistoryDrawer } from './RevisionHistoryDrawer';
 import { ReportCommentsDrawer } from './studio/ReportCommentsDrawer';
 import type { ReportExcerptActionMode, ReportExcerptPayload } from './RichReportEditor';
@@ -214,6 +215,9 @@ export const ReportStudioView = memo(function ReportStudioView({
   onSessionUpdated,
   surfaceMode: controlledSurfaceMode,
   onChangeSurfaceMode,
+  activeRightPanelTab = 'report',
+  onSelectRightPanelTab,
+  hasPdfDoc = false,
   theme,
   onChangeTheme,
   readingMode: controlledReadingMode,
@@ -269,8 +273,63 @@ export const ReportStudioView = memo(function ReportStudioView({
     } catch {
       // ignore storage errors
     }
-    return window.innerWidth >= 1024;
+    return false;
   });
+  const [pinnedFormatBar, setPinnedFormatBar] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem('council-studio-pinned-format-bar') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const studioRootRef = useRef<HTMLDivElement>(null);
+  const [studioContainerWidth, setStudioContainerWidth] = useState<number>(1024);
+
+  useEffect(() => {
+    const el = studioRootRef.current;
+    if (!el) return;
+    const syncWidth = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setStudioContainerWidth(w);
+    };
+    syncWidth();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.contentRect.width > 0) {
+          setStudioContainerWidth(entry.contentRect.width);
+        }
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const togglePinnedFormatBar = useCallback(() => {
+    setPinnedFormatBar((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('council-studio-pinned-format-bar', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        togglePinnedFormatBar();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [togglePinnedFormatBar]);
+
+  const outlineDisplayMode = resolveOutlineDisplayMode(studioContainerWidth, readingMode);
   const [readingOutlineOpen, setReadingOutlineOpen] = useState(false);
   const [focusWritingMode, setFocusWritingMode] = useState(false);
   const [findReplaceOpen, setFindReplaceOpen] = useState(false);
@@ -1355,9 +1414,11 @@ export const ReportStudioView = memo(function ReportStudioView({
 
   return (
     <div
+      ref={studioRootRef}
       data-testid="report-studio-root"
       data-reading-mode={readingMode ? 'true' : 'false'}
       data-focus-writing-mode={focusWritingMode ? 'true' : 'false'}
+      data-outline-mode={outlineDisplayMode}
       className={
         isFullscreenOverlay
           ? 'fixed inset-0 z-50 h-screen w-screen flex flex-col bg-surface min-w-0'
@@ -1397,11 +1458,16 @@ export const ReportStudioView = memo(function ReportStudioView({
         onExitFocusMode={() => setFocusWritingMode(false)}
       />
 
-      {!isFullscreenOverlay && (
+      {!isFullscreenOverlay && surfaceMode !== 'review' && (
         <StudioToolbar
           sessionId={session.id}
           surfaceMode={surfaceMode}
           onChangeSurfaceMode={setSurfaceMode}
+          activeRightPanelTab={activeRightPanelTab}
+          onSelectRightPanelTab={onSelectRightPanelTab}
+          hasPdfDoc={hasPdfDoc}
+          pinnedFormatBar={pinnedFormatBar}
+          onTogglePinnedFormatBar={togglePinnedFormatBar}
           readProgress={0}
           isDirty={isDirty}
           autosaveStatus={autosaveStatus}
@@ -1546,7 +1612,7 @@ export const ReportStudioView = memo(function ReportStudioView({
           <ScrollAwareOutlineSidebar
             channel={scrollChannel}
             visible={outlineVisible}
-            isOverlayMode={readingMode}
+            isOverlayMode={outlineDisplayMode === 'overlay'}
             tree={toc.tree}
             flatNodes={toc.flat}
             wordCount={wordCount}
@@ -1596,6 +1662,7 @@ export const ReportStudioView = memo(function ReportStudioView({
               }
               readingMode={readingMode}
               focusWritingMode={focusWritingMode}
+              pinnedFormatBar={pinnedFormatBar}
               fontStyle={fontStyle}
               textScale={textScale}
               widthMeasure={widthMeasure}

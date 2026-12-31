@@ -6,7 +6,6 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowUp,
   ArrowUpRight,
-  Clock,
   FileText,
   Folder,
   Image as ImageIcon,
@@ -19,7 +18,9 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { BooksMethodIcon, BrainResearchIcon, BridgeIcon, TelescopeIcon } from './icons';
+import { BooksMethodIcon, BrainResearchIcon, BridgeIcon, StudioMicIcon, TelescopeIcon } from './icons';
+import { VoiceInputPill } from './chat/VoiceInputPill';
+import { useVoiceInputSession, voiceInputBlocksSubmission } from '../speech';
 import type {
   CostEstimateResult,
   CouncilSummary,
@@ -36,11 +37,9 @@ import { VAULT_ACCEPT_ATTRIBUTE } from '../council/ragCore';
 import { COUNCIL_MOTION } from '../design/motion';
 import { formatUsd } from '../lib/utils';
 import {
-  Badge,
   Button,
   CursorGlowSurface,
   EdgeFadeRow,
-  InteractiveSurfaceCard,
   OptionSelect,
   ScrollReveal,
   Spinner,
@@ -273,24 +272,28 @@ const ComposerPopover = memo(function ComposerPopover({
 const RecentSessionRow = memo(function RecentSessionRow({
   item, onSelect,
 }: { item: CouncilSummary; onSelect: (id: string) => void }) {
+  const wordsLabel =
+    item.wordCount > 0 ? `${item.wordCount.toLocaleString()} words` : null;
+  const relativeLabel = formatRelativeAgo(item.updatedAt);
+
   return (
     <button
       type="button"
       onClick={() => onSelect(item.id)}
       data-testid={`home-recent-${item.id}`}
-      className="group w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-3 hover:bg-surface-raised/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent transition-colors"
+      className="group w-full px-1 py-2.5 text-left flex items-center justify-between gap-4 hover:bg-recessed/50 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent transition-colors"
     >
-      <span className="text-[13px] font-medium text-foreground truncate min-w-0 flex-1">
+      <span className="text-[13.5px] font-medium text-foreground group-hover:text-accent transition-colors truncate min-w-0 flex-1">
         {item.title}
       </span>
-      <div className="flex items-center gap-3 shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
-        <span className="hidden sm:inline">
-          {item.wordCount > 0 ? `${item.wordCount.toLocaleString()} words` : item.status}
-        </span>
-        <span className="inline-flex items-center gap-1">
-          <Clock className="w-3 h-3" aria-hidden="true" />
-          {formatRelativeAgo(item.updatedAt)}
-        </span>
+      <div className="flex items-center gap-2 shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+        {wordsLabel && (
+          <>
+            <span className="hidden sm:inline">{wordsLabel}</span>
+            <span className="hidden sm:inline opacity-45" aria-hidden="true">·</span>
+          </>
+        )}
+        <span>{relativeLabel}</span>
         <ArrowUpRight
           className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity"
           aria-hidden="true"
@@ -336,6 +339,7 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
   const [promptSuggestionSeed, setPromptSuggestionSeed] = useState<number>(() =>
     getNextSessionSuggestionSeed(),
   );
+  const [showInspiration, setShowInspiration] = useState(false);
   const personalizedComposer = useMemo(
     () =>
       generatePersonalizedComposerPrompts({
@@ -396,9 +400,25 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
   }, [prompt, routingPreset, researchMode, selectedModel, scopedDocIds.length]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const audioUploadRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
   const dragDepthRef = useRef(0);
+  const promptRef = useRef(prompt);
+  promptRef.current = prompt;
+
+  const voice = useVoiceInputSession({
+    ownerKey: 'home-launchpad',
+    getText: () => promptRef.current,
+    setDraftText: (nextText) => {
+      setPrompt(nextText);
+      setCursorPos(nextText.length);
+    },
+    onDraftCommitted: () => {
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
+    },
+  });
+  const voiceBlocksSubmit = voiceInputBlocksSubmission(voice.state);
 
   useEffect(() => { saveComposerDraft('home', prompt); }, [prompt]);
 
@@ -984,6 +1004,36 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
                 />
               </div>
 
+              {voice.state.phase !== 'idle' && (
+                <div className="px-3.5 pb-2">
+                  <VoiceInputPill
+                    state={voice.state}
+                    providers={voice.providers}
+                    selectedProvider={voice.selectedProvider}
+                    onSelectProvider={voice.setSelectedProvider}
+                    levelBus={voice.levelBus}
+                    onStop={() => void voice.stop()}
+                    onCancel={voice.cancel}
+                    onRetry={() => void voice.start()}
+                    onAcceptCloudFallback={(mode) => void voice.acceptCloudFallback(mode)}
+                    onOpenSetup={voice.openSetupModal}
+                  />
+                </div>
+              )}
+
+              <input
+                ref={audioUploadRef}
+                type="file"
+                accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm,.flac"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void voice.transcribeFile(file);
+                }}
+                className="hidden"
+                data-testid="home-audio-upload-input"
+              />
+
               <div className="px-3.5 pb-3 pt-2 border-t border-border/70 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
                   <ModelPicker
@@ -1004,15 +1054,13 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
                       direction="down" minMenuWidth="w-56" onChange={onChangeThinking}
                     />
                   ) : reasoningState.mode === 'fixed' && reasoningState.badgeLabel ? (
-                    <Badge
-                      variant="default"
-                      dot
+                    <span
                       data-testid="home-fixed-thinking-badge"
                       title="This model uses fixed internal reasoning that cannot be overridden"
-                      className="font-mono"
+                      className="font-mono text-[11px] text-muted-foreground px-1 select-none"
                     >
                       {reasoningState.badgeLabel}
-                    </Badge>
+                    </span>
                   ) : null}
 
                   <OptionSelect
@@ -1032,22 +1080,22 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
 
                 <div className="flex items-center gap-1.5 ml-auto shrink-0">
                   {costEstimateLoading ? (
-                    <Badge
-                      variant="default"
+                    <span
                       data-testid="home-cost-estimate-loading"
-                      className="font-mono text-[10.5px] hidden sm:inline-flex"
+                      className="font-mono text-[10.5px] tabular-nums text-muted-foreground hidden sm:inline select-none px-1"
                     >
                       Est. …
-                    </Badge>
+                    </span>
                   ) : costEstimate ? (
-                    <Badge
-                      variant={costEstimate.exceedsCap ? 'error' : 'default'}
+                    <span
                       data-testid="home-cost-estimate-pill"
                       title={`Estimated ${costEstimate.estimatedInputTokens.toLocaleString()} in / ${costEstimate.estimatedOutputTokens.toLocaleString()} out tokens · ~${costEstimate.estimatedDurationSec.low}–${costEstimate.estimatedDurationSec.high}s · ${costEstimate.disclaimer}`}
-                      className="font-mono text-[10.5px] hidden sm:inline-flex"
+                      className={`font-mono text-[10.5px] tabular-nums hidden sm:inline select-none px-1 ${
+                        costEstimate.exceedsCap ? 'text-signal-error font-medium' : 'text-muted-foreground'
+                      }`}
                     >
                       ~{formatUsd(costEstimate.lowUsd)}–{formatUsd(costEstimate.highUsd)}
-                    </Badge>
+                    </span>
                   ) : null}
 
                   {promptWordCount >= 20 && (
@@ -1086,10 +1134,50 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
                   </Button>
 
                   <Button
+                    type="button"
+                    variant={voice.state.phase === 'recording' ? 'destructive' : 'ghost'}
+                    size="icon-sm"
+                    onClick={() => {
+                      if (voice.state.phase === 'recording') {
+                        void voice.stop();
+                      } else if (voiceBlocksSubmit) {
+                        voice.cancel();
+                      } else {
+                        void voice.start();
+                      }
+                    }}
+                    aria-pressed={voice.state.phase === 'recording'}
+                    aria-label={
+                      voice.state.phase === 'recording'
+                        ? 'Stop voice dictation and insert into draft'
+                        : !voice.anyConfigured
+                          ? 'Set up speech-to-text'
+                          : 'Dictate prompt'
+                    }
+                    title={
+                      voice.state.phase === 'recording'
+                        ? 'Stop & insert into draft'
+                        : !voice.anyConfigured
+                          ? 'Set up Speech-to-Text (Local TinyASR 34 MB or Cloud API)'
+                          : 'Voice dictation (draft only)'
+                    }
+                    data-testid="home-voice-dictate-btn"
+                  >
+                    {voice.uploadingFile ||
+                    voice.state.phase === 'preparing' ||
+                    voice.state.phase === 'transcribing' ||
+                    voice.state.phase === 'post-processing' ? (
+                      <Spinner size="xs" />
+                    ) : (
+                      <StudioMicIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                  </Button>
+
+                  <Button
                     type="submit"
                     size="icon-sm"
-                    guidedFocus={Boolean(prompt.trim() && !submitting)}
-                    disabled={submitting || !prompt.trim()}
+                    guidedFocus={Boolean(prompt.trim() && !submitting && !voiceBlocksSubmit)}
+                    disabled={submitting || !prompt.trim() || voiceBlocksSubmit}
                     data-testid="home-prompt-submit"
                     aria-label="Start research"
                   >
@@ -1132,123 +1220,125 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
             </form>
           </div>
 
-            {(onCreateBlankDocument || onOpenImportManuscript) && (
+            {(onCreateBlankDocument || onOpenImportManuscript || onOpenNoveltyCheck) && (
               <div
                 data-testid="home-direct-authoring-bar"
-                className="flex flex-wrap items-center justify-center gap-2 pt-1"
+                className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 pt-1 text-[12px] text-muted-foreground"
               >
-                <span className="text-[11.5px] text-muted-foreground mr-0.5">
-                  Or start writing directly:
-                </span>
                 {onCreateBlankDocument && (
-                  <Button
+                  <button
                     type="button"
-                    variant="outline"
-                    size="xs"
                     data-testid="home-new-document-btn"
                     onClick={onCreateBlankDocument}
-                    className="gap-1.5"
+                    className="inline-flex items-center gap-1.5 py-1 text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded"
                   >
-                    <FileText className="w-3.5 h-3.5 text-accent" aria-hidden="true" />
-                    <span>New Document</span>
-                  </Button>
+                    <FileText className="w-3.5 h-3.5 opacity-75" aria-hidden="true" />
+                    <span>Blank Document</span>
+                  </button>
                 )}
                 {onOpenImportManuscript && (
-                  <Button
+                  <button
                     type="button"
-                    variant="outline"
-                    size="xs"
                     data-testid="home-import-manuscript-btn"
                     onClick={onOpenImportManuscript}
-                    className="gap-1.5"
+                    className="inline-flex items-center gap-1.5 py-1 text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded"
                   >
-                    <Upload className="w-3.5 h-3.5 text-muted-foreground" aria-hidden="true" />
+                    <Upload className="w-3.5 h-3.5 opacity-75" aria-hidden="true" />
                     <span>Import Manuscript</span>
-                  </Button>
+                  </button>
+                )}
+                {onOpenNoveltyCheck && (
+                  <button
+                    type="button"
+                    data-testid="home-open-novelty-btn"
+                    onClick={onOpenNoveltyCheck}
+                    title="Check 5-facet overlap against your local Library and scholarly citation graphs"
+                    className="inline-flex items-center gap-1.5 py-1 text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded"
+                  >
+                    <TelescopeIcon className="w-3.5 h-3.5 opacity-75" aria-hidden="true" />
+                    <span>Check Idea Novelty</span>
+                  </button>
+                )}
+                {summaries.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="home-toggle-inspiration-btn"
+                    aria-expanded={showInspiration}
+                    onClick={() => setShowInspiration((v) => !v)}
+                    className="inline-flex items-center gap-1 py-1 text-muted-foreground/80 hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded"
+                  >
+                    <span>{showInspiration ? 'Hide prompts' : 'Prompts'}</span>
+                  </button>
                 )}
               </div>
             )}
 
-            <div className="space-y-2" data-testid="home-personalized-prompts">
-              <EdgeFadeRow className="flex items-center sm:flex-wrap sm:justify-center gap-1.5 py-0.5">
-                {personalizedComposer.suggestions.map((item) => (
+            {(summaries.length === 0 || showInspiration) && (
+              <div className="space-y-2 pt-0.5" data-testid="home-personalized-prompts">
+                <EdgeFadeRow className="flex items-center sm:flex-wrap sm:justify-center gap-1.5 py-0.5">
+                  {personalizedComposer.suggestions.map((item) => (
+                    <Button
+                      key={item.id}
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      data-testid="home-prompt-suggestion-chip"
+                      onClick={() => {
+                        setPrompt(item.prompt);
+                        window.requestAnimationFrame(() => textareaRef.current?.focus());
+                      }}
+                      title={item.prompt}
+                      className="font-normal text-muted-foreground hover:text-foreground border border-border/70 bg-transparent max-w-[260px] shrink-0"
+                    >
+                      <span className="truncate">{item.label}</span>
+                    </Button>
+                  ))}
+                  <ResearchTopicPrefsPopover
+                    preferences={topicPrefs}
+                    onUpdatePreferences={updateTopicPrefs}
+                    testIdPrefix="home-topic-prefs"
+                    align="right"
+                  />
                   <Button
-                    key={item.id}
                     type="button"
-                    variant="outline"
-                    size="xs"
-                    data-testid="home-prompt-suggestion-chip"
-                    onClick={() => {
-                      setPrompt(item.prompt);
-                      window.requestAnimationFrame(() => textareaRef.current?.focus());
-                    }}
-                    title={item.prompt}
-                    className="font-normal text-muted-foreground hover:text-foreground max-w-[260px] shrink-0"
+                    variant="ghost"
+                    size="icon-micro"
+                    onClick={() => setPromptSuggestionSeed((s) => s + 1)}
+                    aria-label="Refresh prompt suggestions"
+                    title="Refresh prompt suggestions"
+                    data-testid="home-refresh-prompts-btn"
+                    className="text-muted-foreground hover:text-foreground shrink-0"
                   >
-                    <span className="truncate">{item.label}</span>
+                    <RotateCw className="size-3" aria-hidden="true" />
                   </Button>
-                ))}
-                <ResearchTopicPrefsPopover
-                  preferences={topicPrefs}
-                  onUpdatePreferences={updateTopicPrefs}
-                  testIdPrefix="home-topic-prefs"
-                  align="right"
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-micro"
-                  onClick={() => setPromptSuggestionSeed((s) => s + 1)}
-                  aria-label="Refresh prompt suggestions"
-                  title="Refresh prompt suggestions"
-                  data-testid="home-refresh-prompts-btn"
-                  className="text-muted-foreground hover:text-foreground shrink-0"
-                >
-                  <RotateCw className="size-3" aria-hidden="true" />
-                </Button>
-              </EdgeFadeRow>
-            </div>
+                </EdgeFadeRow>
+              </div>
+            )}
           </section>
 
-          {onOpenNoveltyCheck && (
-            <ScrollReveal>
-              <InteractiveSurfaceCard
-                surface="riddle-glass"
-                spotlight
-                data-testid="home-novelty-quick-action"
-                className="px-4 py-3.5"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-start gap-3 min-w-0 flex-1">
-                    <div className="size-8 rounded-lg bg-accent-tint text-accent flex items-center justify-center shrink-0 mt-0.5 border border-accent/15">
-                      <TelescopeIcon className="size-4" aria-hidden="true" />
-                    </div>
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="text-[13px] font-medium text-foreground leading-snug">
-                        Has my idea already been done?
-                      </div>
-                      <p className="text-[12px] text-muted-foreground leading-snug">
-                        Check 5-facet overlap against your local Library and scholarly citation graphs with verbatim quotes.
-                      </p>
-                    </div>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={onOpenNoveltyCheck}
-                    data-testid="home-open-novelty-btn"
-                    className="whitespace-nowrap shrink-0 self-start sm:self-center ml-11 sm:ml-0"
-                  >
-                    <span>Open Novelty Grid</span>
-                    <ArrowUpRight className="size-3.5" aria-hidden="true" />
-                  </Button>
+          {recentSummaries.length > 0 && (
+            <ScrollReveal delaySec={0.04}>
+              <section className="space-y-2 pt-2" data-testid="home-recent-work-section">
+                <div className="flex items-center justify-between px-1">
+                  <h2 className="text-[11px] font-mono uppercase tracking-[0.06em] text-muted-foreground">
+                    Recent work
+                  </h2>
+                  <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                    {recentSummaries.length} of {summaries.length}
+                  </span>
                 </div>
-              </InteractiveSurfaceCard>
+                <StaggerGroup className="divide-y divide-border/60 border-t border-border/60">
+                  {recentSummaries.map((item, idx) => (
+                    <StaggerItem key={item.id} index={idx}>
+                      <RecentSessionRow item={item} onSelect={onSelectSession} />
+                    </StaggerItem>
+                  ))}
+                </StaggerGroup>
+              </section>
             </ScrollReveal>
           )}
 
-          <ScrollReveal delaySec={0.04}>
+          <ScrollReveal delaySec={0.06}>
             <OnboardingChecklistCard
               hasProvider={Boolean(hasProviderConfigured)}
               docCount={documents.length}
@@ -1260,28 +1350,6 @@ export const HomeLaunchpadView = memo(function HomeLaunchpadView(props: HomeLaun
               onOpenAudit={onOpenAudit ?? onStartNewResearch}
             />
           </ScrollReveal>
-
-          {recentSummaries.length > 0 && (
-            <ScrollReveal delaySec={0.08}>
-              <section className="space-y-2.5">
-                <div className="flex items-center justify-between px-0.5">
-                  <h2 className="text-xs font-medium text-muted-foreground">
-                    Recent sessions
-                  </h2>
-                  <Badge variant="count">
-                    {recentSummaries.length} / {summaries.length}
-                  </Badge>
-                </div>
-                <StaggerGroup className="rounded-xl surface-glass divide-y divide-border/80 overflow-hidden">
-                  {recentSummaries.map((item, idx) => (
-                    <StaggerItem key={item.id} index={idx}>
-                      <RecentSessionRow item={item} onSelect={onSelectSession} />
-                    </StaggerItem>
-                  ))}
-                </StaggerGroup>
-              </section>
-            </ScrollReveal>
-          )}
         </div>
       </CursorGlowSurface>
     </div>

@@ -25,6 +25,18 @@ export type UnifiedSubagentStatus =
 
 export type CanonicalWavePhase = 'Scout' | 'Critique' | 'Synthesis' | string;
 
+export type SubagentActivityKind =
+  | 'thinking'
+  | 'reading'
+  | 'searching'
+  | 'writing'
+  | 'tool'
+  | 'waiting'
+  | 'working'
+  | 'done'
+  | 'failed'
+  | 'idle';
+
 export interface SubagentEntry {
   readonly id: string;
   readonly threadId: string;
@@ -39,6 +51,7 @@ export interface SubagentEntry {
   readonly startedAt: string | null;
   readonly completedAt: string | null;
   readonly currentActionPreview: string;
+  readonly activityKind?: SubagentActivityKind;
   readonly interactive: boolean;
   readonly forkCount: number;
   readonly depth: number;
@@ -61,23 +74,178 @@ export interface ProviderBrandMeta {
   readonly badgeClass: string;
 }
 
-export function getProviderBrandMeta(provider?: string | null): ProviderBrandMeta {
-  switch ((provider ?? '').toLowerCase()) {
-    case 'anthropic':
-      return { code: 'A', label: 'Anthropic', badgeClass: 'bg-warn-tint text-signal-warn border-warn-border/80' };
-    case 'openai':
-      return { code: 'O', label: 'OpenAI', badgeClass: 'bg-done-tint text-signal-done border-done-border/80' };
-    case 'gemini':
-    case 'google':
-      return { code: 'G', label: 'Gemini', badgeClass: 'bg-accent-tint text-accent border-accent/35' };
-    case 'openrouter':
-      return { code: 'R', label: 'OpenRouter', badgeClass: 'bg-recessed text-ink-secondary border-hairline-strong' };
-    case 'ollama':
-    case 'lmstudio':
-      return { code: 'L', label: 'Local', badgeClass: 'bg-desk text-ink-secondary border-hairline-strong' };
-    default:
-      return { code: 'M', label: provider || 'Model', badgeClass: 'bg-desk text-ink-muted border-hairline' };
+export function getProviderBrandMeta(provider?: string | null, modelId?: string | null): ProviderBrandMeta {
+  const lowProv = (provider ?? '').toLowerCase();
+  const lowModel = (modelId ?? '').toLowerCase();
+  if (lowProv === 'anthropic' || lowModel.includes('claude')) {
+    return { code: 'A', label: 'Anthropic', badgeClass: 'bg-warn-tint text-signal-warn border-warn-border/80' };
   }
+  if (lowProv === 'openai' || lowModel.includes('gpt') || /\bo[134]\b/.test(lowModel)) {
+    return { code: 'O', label: 'OpenAI', badgeClass: 'bg-done-tint text-signal-done border-done-border/80' };
+  }
+  if (lowProv === 'gemini' || lowProv === 'google' || lowModel.includes('gemini')) {
+    return { code: 'G', label: 'Gemini', badgeClass: 'bg-accent-tint text-accent border-accent/35' };
+  }
+  if (lowProv === 'openrouter') {
+    return { code: 'R', label: 'OpenRouter', badgeClass: 'bg-recessed text-ink-secondary border-hairline-strong' };
+  }
+  if (lowProv === 'ollama' || lowProv === 'lmstudio') {
+    return { code: 'L', label: 'Local', badgeClass: 'bg-desk text-ink-secondary border-hairline-strong' };
+  }
+  if (lowProv === 'coarena') {
+    return { code: 'C', label: 'CoArena', badgeClass: 'bg-accent-tint text-accent border-accent/35' };
+  }
+  return { code: 'M', label: provider || 'Model', badgeClass: 'bg-desk text-ink-muted border-hairline' };
+}
+
+/**
+ * Normalizes raw model IDs and inconsistent labels (e.g. "Gpt 6 1 Sol",
+ * "coarena:gpt-6-1-sol", "gemini-4-hydrogen", "gemini-3.1-flash-lite")
+ * into consistent, crisp human-readable labels ("GPT-6.1 Sol", "Gemini 4 Hydrogen").
+ */
+export function formatDisplayModelName(modelId?: string | null, modelLabel?: string | null): string {
+  const source = (modelLabel?.trim() || modelId?.trim() || '').trim();
+  if (!source) return 'Default';
+
+  // Strip provider prefix like "coarena:" or "byok:openai:" and repo slash prefix
+  let cleaned = source;
+  const colonIdx = cleaned.lastIndexOf(':');
+  if (colonIdx > 0 && !/:free$/i.test(cleaned)) {
+    cleaned = cleaned.slice(colonIdx + 1);
+  } else {
+    cleaned = cleaned.replace(/:free$/i, '');
+    const firstColon = cleaned.indexOf(':');
+    if (firstColon > 0) cleaned = cleaned.slice(firstColon + 1);
+  }
+  const slashIdx = cleaned.lastIndexOf('/');
+  if (slashIdx >= 0) cleaned = cleaned.slice(slashIdx + 1);
+  cleaned = cleaned.replace(/-preview$/i, '').trim();
+  if (!cleaned) return 'Default';
+
+  // Tokenize on spaces, hyphens, underscores while preserving decimal versions like 3.1
+  const rawTokens = cleaned.split(/[\s_-]+/).filter(Boolean);
+  if (rawTokens.length === 0) return 'Default';
+
+  // Merge split single-digit minor version pairs like ["gpt", "6", "1", "sol"] -> ["GPT-6.1", "Sol"]
+  const tokens: string[] = [];
+  for (let i = 0; i < rawTokens.length; i++) {
+    const tok = rawTokens[i]!;
+    const next = rawTokens[i + 1];
+    const next2 = rawTokens[i + 2];
+
+    if (/^gpt$/i.test(tok) && next && /^\d+(\.\d+)?$/.test(next)) {
+      if (!next.includes('.') && next2 && /^\d+$/.test(next2)) {
+        tokens.push(`GPT-${next}.${next2}`);
+        i += 2;
+      } else {
+        tokens.push(`GPT-${next}`);
+        i += 1;
+      }
+      continue;
+    }
+
+    if (/^gpt$/i.test(tok)) {
+      tokens.push('GPT');
+      continue;
+    }
+    if (/^o\d[a-z0-9]*$/i.test(tok)) {
+      tokens.push(tok.toLowerCase());
+      continue;
+    }
+    if (/^subq$/i.test(tok)) {
+      tokens.push('SubQ');
+      continue;
+    }
+    if (/^llm$/i.test(tok) || /^ai$/i.test(tok) || /^pro$/i.test(tok)) {
+      tokens.push(tok.toUpperCase() === 'PRO' ? 'Pro' : tok.toUpperCase());
+      continue;
+    }
+    if (/^\d+(\.\d+)*[a-z]?$/i.test(tok)) {
+      // Combine adjacent single digits for non-GPT models too (e.g. "sonnet 4 5" -> "4.5")
+      if (!tok.includes('.') && next && /^\d+$/.test(next)) {
+        tokens.push(`${tok}.${next}`);
+        i += 1;
+      } else {
+        tokens.push(tok);
+      }
+      continue;
+    }
+    tokens.push(tok.charAt(0).toUpperCase() + tok.slice(1).toLowerCase());
+  }
+
+  return tokens.join(' ');
+}
+
+/**
+ * Classifies what a subagent is doing right now (or finished doing) from its status and preview text.
+ */
+export function inferSubagentActivityKind(
+  preview: string | null | undefined,
+  status: UnifiedSubagentStatus,
+): SubagentActivityKind {
+  if (status === 'waiting') return 'waiting';
+  if (status === 'failed') return 'failed';
+  if (status === 'completed') return 'done';
+  if (status === 'cancelled' || status === 'queued') return 'idle';
+
+  const low = (preview ?? '').toLowerCase();
+  // Prioritize explicit action verbs so "Reading arXiv:2502.11402" is always reading, not searching
+  if (/\b(think|thinking|reason|reasoning|analyz|analyzing|plan|planning|evaluat|weighing)\b/.test(low)) {
+    return 'thinking';
+  }
+  if (/\b(read|reading|inspect|inspecting|extract|extracting|fetch|fetching|opening)\b/.test(low)) {
+    return 'reading';
+  }
+  if (/\b(search|searching|query|querying|scouting)\b/.test(low)) {
+    return 'searching';
+  }
+  if (/\b(draft|drafting|write|writing|synthesiz|edit|editing|compil)/.test(low)) {
+    return 'writing';
+  }
+  if (/\b(tool|audit|auditing|verify|verifying|check|checking)\b/.test(low)) {
+    return 'tool';
+  }
+  // Source-name fallbacks when no explicit action verb is present
+  if (/\b(arxiv|openalex|crossref|pubmed|scout)\b/.test(low)) {
+    return 'searching';
+  }
+  if (/\bpdf\b/.test(low)) {
+    return 'reading';
+  }
+  return 'working';
+}
+
+/**
+ * Removes redundant status prefixes ("Completed · 38 sources" -> "38 sources")
+ * so list rows stay crisp and scannable without repeating the status badge.
+ */
+export function cleanSubagentActionPreview(
+  raw: string | null | undefined,
+  status: UnifiedSubagentStatus,
+): string {
+  const trimmed = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!trimmed) {
+    if (status === 'running') return 'Working…';
+    if (status === 'waiting') return 'Waiting for input';
+    if (status === 'queued') return 'Queued';
+    if (status === 'failed') return 'Run failed';
+    if (status === 'cancelled') return 'Stopped';
+    return '';
+  }
+
+  if (status === 'completed') {
+    if (/^(completed|done|finished|submitted|integrated|standing by)\.?$/i.test(trimmed)) {
+      return '';
+    }
+    const stripped = trimmed.replace(/^(completed|done|finished)\s*[·:\-–—]\s*/i, '').trim();
+    return stripped;
+  }
+
+  if (status === 'cancelled' && /^(cancelled|canceled|stopped|standing by)\.?$/i.test(trimmed)) {
+    return '';
+  }
+
+  return trimmed;
 }
 
 export function formatCompactTokens(tokens?: number): string | null {
@@ -525,8 +693,11 @@ export function buildUnifiedSubagentEntries(input: SubagentSourceInput): Subagen
 
   const results: SubagentEntry[] = [];
   for (const item of rawById.values()) {
+    const normalizedModelLabel = formatDisplayModelName(item.modelId, item.modelLabel);
     results.push({
       ...item,
+      modelLabel: normalizedModelLabel,
+      activityKind: inferSubagentActivityKind(item.currentActionPreview, item.status),
       forkCount: (childrenMap.get(item.id) ?? []).length,
       depth: resolveDepth(item.id),
     });
