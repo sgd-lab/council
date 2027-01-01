@@ -22,7 +22,7 @@ import {
   runDeepReadPool,
   synthesizeScoutTrackBrief,
 } from '../scoutExecution';
-import { executeBoundedWaves } from '../waveExecutor';
+import { executeBoundedWaves, isTransientProviderError } from '../waveExecutor';
 import {
   appendConversation,
   postBoardInternal,
@@ -613,6 +613,13 @@ export async function runScoutStage(
           if (err instanceof BudgetExceededError) {
             critiqueBudgetErr = err;
             critiqueWaveController.abort(err);
+          } else if (
+            isTransientProviderError(err) &&
+            !critiqueCtrl.signal.aborted &&
+            !waveSignal.aborted &&
+            !scoutCtrl?.signal.aborted
+          ) {
+            throw err;
           }
         } finally {
           waveSignal.removeEventListener('abort', abortCritique);
@@ -880,7 +887,7 @@ export async function runScoutStage(
     timeoutMs: 48_000,
     maxRetries: 1,
     signal: briefWaveController.signal,
-    execute: async ({ item: { branch, idx }, signal: waveSignal }) => {
+    execute: async ({ item: { branch, idx }, attempt, signal: waveSignal }) => {
       const tb = topicBranches[idx];
       const scoutMember = scoutByBranchId.get(tb.id);
       const ids = branchCollectedIds.get(tb.id) ?? [];
@@ -940,6 +947,15 @@ export async function runScoutStage(
               briefBudgetErr = err;
               briefWaveController.abort(err);
               return;
+            }
+            if (
+              attempt <= 1 &&
+              isTransientProviderError(err) &&
+              !briefSignal.aborted &&
+              !waveSignal.aborted &&
+              !scoutCtrl?.signal.aborted
+            ) {
+              throw err;
             }
             synthesized = null;
           }
