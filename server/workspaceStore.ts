@@ -274,7 +274,10 @@ export function saveCouncilSession(session: CouncilSession): void {
   ensureRootDir();
 
   if (!isFlatFileMirrorEnabled()) {
+    const dbHash = computeFastHash(JSON.stringify(session));
+    if (lastDbSessionHash.get(session.id) === dbHash) return;
     saveCouncilSessionToDb(session);
+    lastDbSessionHash.set(session.id, dbHash);
     return;
   }
 
@@ -309,7 +312,12 @@ async function saveCouncilSessionAsync(session: CouncilSession, expectedGen: num
   if (!isStillCurrent()) return;
 
   if (!isFlatFileMirrorEnabled()) {
+    const dbHash = computeFastHash(JSON.stringify(session));
+    if (lastDbSessionHash.get(session.id) === dbHash) return;
     saveCouncilSessionToDb(session);
+    if (isStillCurrent()) {
+      lastDbSessionHash.set(session.id, dbHash);
+    }
     return;
   }
 
