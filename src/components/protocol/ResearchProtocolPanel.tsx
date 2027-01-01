@@ -26,6 +26,7 @@ import type {
   ResearchProtocolRecord,
 } from '../../council/types';
 import { councilClient } from '../../council/client';
+import { downloadFromUrl } from '../../council/downloadHelper';
 
 export interface ResearchProtocolPanelProps {
   councilId: string;
@@ -73,7 +74,7 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<'capture' | 'save' | 'rerun' | 'diff' | null>(null);
+  const [busyAction, setBusyAction] = useState<'capture' | 'save' | 'rerun' | 'diff' | 'export' | null>(null);
 
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -332,14 +333,30 @@ export const ResearchProtocolPanel = memo(function ResearchProtocolPanel({
             </button>
             {activeProtocol && (
               <>
-                <a
-                  href={`/api/councils/${encodeURIComponent(councilId)}/protocol?format=yaml`}
-                  download
-                  className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium"
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBusyAction('export');
+                    setError(null);
+                    void downloadFromUrl(
+                      `/api/councils/${encodeURIComponent(councilId)}/protocol?format=yaml`,
+                      `protocol-${councilId.slice(0, 12)}.council.yaml`,
+                    )
+                      .catch((err) => {
+                        setError(err instanceof Error ? err.message : 'Unable to export protocol YAML.');
+                      })
+                      .finally(() => setBusyAction(null));
+                  }}
+                  disabled={busyAction !== null}
+                  className="surface-bevel border border-border-strong bg-surface text-foreground shadow-xs hover:bg-recessed active:scale-[0.97] transition-[background-color,border-color,color,box-shadow,transform,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-50"
                 >
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  {busyAction === 'export' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
                   <span>.council.yaml</span>
-                </a>
+                </button>
                 <button
                   type="button"
                   onClick={() => startEdit(activeProtocol)}
