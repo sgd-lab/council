@@ -43,6 +43,7 @@ export interface SerializedPlanningCheckpoint {
   referencedWorkIdsEntries?: Array<[string, string[]]>;
   round1Tasks: ParallelBatchTask[];
   scoutMemberNamesByBranchId: Array<[string, string]>;
+  scoutThreadIdEntries?: Array<[string, string]>;
 }
 
 export interface SerializedScoutCheckpoint {
