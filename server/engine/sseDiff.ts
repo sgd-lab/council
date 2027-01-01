@@ -501,6 +501,11 @@ export function createSseSessionHub(hubOptions?: SseHubOptions): SseSessionHub {
     disconnectedLru.delete(councilId);
     const active = clientsByCouncil.get(councilId);
     if (active && active.size > 0) return;
+    const pendingTimer = pendingTimers.get(councilId);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      pendingTimers.delete(councilId);
+    }
     clearPendingTokenDelta(councilId);
     flushSeqPersist(councilId);
     lastSnapshotByCouncil.delete(councilId);
