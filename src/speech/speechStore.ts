@@ -126,7 +126,11 @@ function extractDownloadsFromStatus(
         if (shouldAcceptDownloadState(next[id], provider.downloadState)) {
           next[id] = provider.downloadState;
         }
-      } else if (prev[id] && !isTerminalDownloadPhase(prev[id].phase)) {
+      } else if (
+        prev[id] &&
+        (!isTerminalDownloadPhase(prev[id].phase) ||
+          (!provider.configured && prev[id].phase === 'ready'))
+      ) {
         // Server no longer reports an active download (e.g., deleted or restarted)
         delete next[id];
       }
@@ -266,6 +270,12 @@ export const useSpeechStore = create<SpeechStoreState>((set, get) => ({
 
   deleteModel: async (modelId, packId) => {
     const res = await deleteSpeechModel(modelId, packId);
+    set((prev) => {
+      if (!prev.downloads[modelId]) return prev;
+      const nextDownloads = { ...prev.downloads };
+      delete nextDownloads[modelId];
+      return { downloads: nextDownloads };
+    });
     get().applyStatusSnapshot(res.status);
   },
 

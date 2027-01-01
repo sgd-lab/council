@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -175,6 +175,27 @@ export const StatisticalForensicsPanel = memo(function StatisticalForensicsPanel
   const [running, setRunning] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const mountedRef = useRef(true);
+  const activeCouncilIdRef = useRef(councilId);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  activeCouncilIdRef.current = councilId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setRunning(false);
+    setErrorMessage(null);
+  }, [councilId]);
+
   useEffect(() => {
     if (externalReport !== undefined) {
       setLocalReport(externalReport);
@@ -183,18 +204,26 @@ export const StatisticalForensicsPanel = memo(function StatisticalForensicsPanel
 
   const handleRunForensics = useCallback(async () => {
     if (!councilId || running) return;
+    const targetCouncilId = councilId;
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setRunning(true);
     setErrorMessage(null);
     try {
       const res = await fetch(
-        `/api/councils/${encodeURIComponent(councilId)}/forensics`,
+        `/api/councils/${encodeURIComponent(targetCouncilId)}/forensics`,
         withAuthFetchInit({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({}),
+          signal: controller.signal,
         }),
       );
       const data = await res.json().catch(() => ({}));
+      if (controller.signal.aborted || !mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) {
+        return;
+      }
       if (!res.ok) {
         throw new Error(
           (data as { error?: string }).error || `Forensics check failed (${res.status})`,
@@ -206,11 +235,19 @@ export const StatisticalForensicsPanel = memo(function StatisticalForensicsPanel
       setLocalReport(nextReport);
       onReportLoaded?.(nextReport);
     } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current || activeCouncilIdRef.current !== targetCouncilId) {
+        return;
+      }
       setErrorMessage(
         err instanceof Error ? err.message : 'Unable to execute statistical forensics audit.',
       );
     } finally {
-      setRunning(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      if (mountedRef.current && activeCouncilIdRef.current === targetCouncilId) {
+        setRunning(false);
+      }
     }
   }, [councilId, onReportLoaded, running]);
 
