@@ -1,6 +1,6 @@
 # Council Security Audit & Hardening Report (2026-12-31)
 
-**Scope**: End-to-end defensive security audit and bug hunt across `sgd-lab/council` (`main` @ `68c9fd2`), covering CI/build pipelines, Express HTTP/WebSocket servers, LLM provider gateway & prompt boundaries, RAG/SQLite/document parsers, sync bridges, speech decoding, React/TypeScript frontend, and browser/Word extensions.
+**Scope**: End-to-end defensive security audit and bug hunt across `sgd-lab/council` (`main` @ `68c9fd2`, updated through PR #34 / `4051710` on 2027-01-01), covering CI/build pipelines, Express HTTP/WebSocket servers, LLM provider gateway & prompt boundaries, RAG/SQLite/document parsers, sync bridges, speech decoding, React/TypeScript frontend, and browser/Word extensions.
 
 ---
 
@@ -67,10 +67,18 @@
 
 ---
 
+### Follow-Up Hardening (`f017b48`, `57aa387`, PR #34, `4051710` — 2027-01-01)
+- **Shared Symlink Confinement & Atomic Writes (`server/fsAtomic.ts`)**: `resolveSafeChildPath` verifies the nearest existing ancestor via `fs.realpathSync` to block symlink escapes, and `atomicWriteFileSyncWithRetry` is used across `workspaceStore.ts`, `providerKeyStore.ts`, `backupService.ts`, and `sync/obsidianVaultBridge.ts`.
+- **Key Vault & Backup Hardening (`server/providerKeyStore.ts`, `server/encryptedPageStore.ts`, `server/backupService.ts`)**: Atomic `.vault_key` creation (`wx`, `0o600`), `0o600` modes on encrypted vaults/pages/temp files, and `scrypt` passphrase derivation for encrypted backups.
+- **Git Init Hardening (`server/sync/overleafGitBridge.ts`)**: Extended `-c core.hooksPath=/dev/null -c core.fsmonitor=false`, `GIT_CONFIG_NOSYSTEM=1`, and `GIT_ALLOW_PROTOCOL=''` to `git init` invocations as well as `status`/`diff`.
+- **Archive & Plugin Bounds (`server/zipArchive.ts`, `server/pluginRegistry.ts`)**: Enforced decompression limits (`5000` entries, `256 MiB`/entry, `512 MiB` total) and `lstatSync`/`realpathSync` symlink containment with `.strict()` manifest validation.
+- **Report Concurrency Locks (`server/routes/phase2Routes.ts`)**: Wired `withSessionLock` around report-mutating handlers (resolving former backlog item #4).
+
+---
+
 ## 2. Prioritized Follow-Up Backlog (Architectural / Breaking-Change Items)
 
 1. **Upgrade or Replace `xlsx@0.18.5`** (`package.json`): Known prototype pollution (`CVE-2023-30533`) and ReDoS (`CVE-2024-22363`) advisories in SheetJS CE `0.18.5`. Migrate to `exceljs` or SheetJS CDN tarball (`>= 0.20.x`).
 2. **Configurable Local Root Allowlist for Vault/Sync Bridges** (`server/routes/syncRoutes.ts`, `obsidianVaultBridge.ts`, `overleafGitBridge.ts`, `backupService.ts`): Introduce an operator-configured `COUNCIL_ALLOWED_SYNC_ROOTS` allowlist so remote-authenticated deployments cannot read/write arbitrary filesystem paths while preserving local desktop UX.
 3. **DNS-Resolved IP Pinning in `ssrfGuard.ts`**: Pass a custom `undici` dispatcher/lookup hook that pins the validated IP address from `assertSafeFetchUrl` to eliminate DNS-rebinding TOCTOU windows on outbound fetches.
-4. **Per-Session Concurrency Locks in `phase2Routes.ts`**: Wrap report-mutating handlers in `withSessionLock(sessionId, ...)` to prevent lost updates during concurrent edits.
-5. **UI/Composer Refactors**: Deduplicate `AppSidebarLayout` double-mount across mobile/desktop breakpoints and wire `MentionChips` / `PasteAttachments` cleanly into the chat submit payload.
+4. **UI/Composer Refactors**: Deduplicate `AppSidebarLayout` double-mount across mobile/desktop breakpoints and wire `MentionChips` / `PasteAttachments` cleanly into the chat submit payload.

@@ -2,7 +2,7 @@
 
 Council exposes a hardened **Model Context Protocol (MCP)** JSON-RPC 2.0 server (`2024-11-05` & `2025-03-26`) over **stdio** (`npm run mcp`) and an **optional Bearer-authenticated HTTP endpoint** (`POST /api/mcp`).
 
-All session reads use Council's authoritative SQLite WAL database (`chats.db` v8) and local document library (`library.db` v3), keeping external clients synchronized with live runs and studio edits.
+All session reads use Council's authoritative SQLite WAL database (`chats.db` v8) and local document library (`library.db` v4), keeping external clients synchronized with live runs and studio edits.
 
 ---
 
@@ -39,7 +39,7 @@ node --import tsx server/mcp/stdioServer.ts --allow-research --max-budget-usd 0.
 
 ## Security Model
 
-1. **Frame / Buffer DoS Cap:** `StdioFrameDecoder` enforces a strict 16 MB frame limit and 16 KB header limit **before** calling `Buffer.concat`. Oversized `Content-Length` headers or NDJSON lines are dropped cleanly with JSON-RPC `-32000` (`ERR_MCP_FRAME_TOO_LARGE`) without crashing or leaking memory.
+1. **O(N) Framing & Buffer DoS Cap:** `StdioFrameDecoder` uses incremental NDJSON newline scanning (O(N) total across chunks) with O(1)-bounded header checks (`maxHeaderBytes + 4`) and enforces a strict 16 MB frame limit and 16 KB header limit **before** calling `Buffer.concat`. Oversized `Content-Length` headers or NDJSON lines are dropped cleanly with JSON-RPC `-32000` (`ERR_MCP_FRAME_TOO_LARGE`) without crashing or leaking memory.
 2. **Fail-Closed Timing-Safe HTTP Auth:** `POST /api/mcp` is disabled (`403`) by default. When enabled, it requires `Authorization: Bearer <token>` matching `COUNCIL_MCP_TOKEN` or `COUNCIL_API_TOKEN` via SHA-256 + `crypto.timingSafeEqual`.
 3. **Rate Limiting & Concurrency Guard:** Per-client and per-tool sliding-window limits return JSON-RPC `-32029` (HTTP `429` with `Retry-After`) when exceeded.
 4. **Air-Gap & Pre-Egress PII Guard:** `stdioServer.ts` invokes `applyPersistedPrivacyOnStartup()` before executing tools. Cloud calls honor `isAirGapEnabled()`, LAN allowlists, and `applyPreEgressPiiGuard()`. When PII blocking triggers, tools return `isError: true` with `code: "ERR_PII_BLOCKED"` and `fixHint` without retrying or falling back.
