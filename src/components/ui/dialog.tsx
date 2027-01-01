@@ -24,7 +24,7 @@ export function DialogBackdrop({ className, ...props }: DialogPrimitive.Backdrop
     <DialogPrimitive.Backdrop
       data-slot="dialog-backdrop"
       className={cn(
-        'fixed inset-0 z-50 surface-scrim transition-opacity duration-150 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0',
+        'fixed inset-0 z-[80] surface-scrim transition-opacity duration-150 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0',
         className,
       )}
       {...props}
@@ -37,7 +37,7 @@ export function DialogViewport({ className, ...props }: DialogPrimitive.Viewport
     <DialogPrimitive.Viewport
       data-slot="dialog-viewport"
       className={cn(
-        'fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto',
+        'fixed inset-0 z-[80] flex items-center justify-center p-4 overflow-y-auto',
         className,
       )}
       {...props}

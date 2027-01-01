@@ -96,7 +96,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = mem
         aria-labelledby="keyboard-shortcuts-title"
         data-testid="keyboard-shortcuts-modal"
         onClick={onClose}
-        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-backdrop backdrop-blur-[2px]"
+        className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-backdrop backdrop-blur-[2px]"
       >
         <div
           ref={dialogRef}

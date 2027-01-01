@@ -70,7 +70,7 @@ export const WhatsNewModal = memo(function WhatsNewModal({ open, onClose }: What
       aria-labelledby="whats-new-title"
       data-testid="whats-new-modal"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-backdrop backdrop-blur-[2px]"
+      className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-backdrop backdrop-blur-[2px]"
     >
       <div
         ref={dialogRef}
