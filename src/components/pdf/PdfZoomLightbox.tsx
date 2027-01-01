@@ -40,27 +40,50 @@ export const PdfZoomLightbox = memo(function PdfZoomLightbox({
     return () => el.removeEventListener('wheel', onWheel);
   }, [open, imageSrc]);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
     setScale(1.25);
     setOffset({ x: 0, y: 0 });
+  }, [open, imageSrc]);
+
+  useEffect(() => {
+    if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
-      } else if (e.key === '+' || e.key === '=') {
+        onCloseRef.current();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
         setScale((s) => Math.min(4, Number((s + 0.25).toFixed(2))));
       } else if (e.key === '-') {
+        e.preventDefault();
         setScale((s) => Math.max(0.75, Number((s - 0.25).toFixed(2))));
       } else if (e.key === '0') {
+        e.preventDefault();
         setScale(1);
         setOffset({ x: 0, y: 0 });
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open || !imageSrc) return null;
 

@@ -78,6 +78,8 @@ export function ResponsiveDrawer({
   const presentation = useDrawerPresentation();
   const isSheet = presentation === 'sheet';
   const panelRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
@@ -94,7 +96,7 @@ export function ResponsiveDrawer({
       if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
         e.stopImmediatePropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key === 'Tab' && panelRef.current) {
@@ -121,7 +123,7 @@ export function ResponsiveDrawer({
       window.removeEventListener('keydown', onKeyDown);
       prevActive?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   const handleSheetDragEnd = (_: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
     if (shouldDismissBottomSheetDrag(info.offset.y, info.velocity.y)) {

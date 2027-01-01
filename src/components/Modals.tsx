@@ -41,6 +41,8 @@ export function SpawnPieceModal({ open, session, onClose, onSpawn }: SpawnPieceM
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
@@ -57,7 +59,7 @@ export function SpawnPieceModal({ open, session, onClose, onSpawn }: SpawnPieceM
       if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
         e.stopImmediatePropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key === 'Tab' && dialogRef.current) {
@@ -84,7 +86,7 @@ export function SpawnPieceModal({ open, session, onClose, onSpawn }: SpawnPieceM
       window.removeEventListener('keydown', onKey, true);
       prevActive?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   const channelOptions = useMemo<Array<SelectOption<string>>>(
     () =>
@@ -146,7 +148,7 @@ export function SpawnPieceModal({ open, session, onClose, onSpawn }: SpawnPieceM
           onClick={(e) => {
             if (e.target === e.currentTarget) onClose();
           }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--c-backdrop)] backdrop-blur-[2px] p-4"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-[var(--c-backdrop)] backdrop-blur-[2px] p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="spawn-piece-title"
