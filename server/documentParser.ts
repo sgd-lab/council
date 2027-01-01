@@ -120,10 +120,12 @@ function mergeLineBboxes(boxes: PdfBbox[], maxBoxes = 6): PdfBbox[] {
     if (last && last.page === box.page && box.y - (last.y + last.h) <= Math.max(0.022, last.h * 1.4) && box.x <= last.x + last.w + 0.15 && last.x <= box.x + box.w + 0.15) {
       const x0 = Math.min(last.x, box.x);
       const y0 = Math.min(last.y, box.y);
+      const x1 = Math.max(last.x + last.w, box.x + box.w);
+      const y1 = Math.max(last.y + last.h, box.y + box.h);
       last.x = clamp01(x0);
       last.y = clamp01(y0);
-      last.w = clamp01(Math.max(last.x + last.w, box.x + box.w) - x0);
-      last.h = clamp01(Math.max(last.y + last.h, box.y + box.h) - y0);
+      last.w = clamp01(x1 - x0);
+      last.h = clamp01(y1 - y0);
     } else {
       groups.push({ ...box });
     }

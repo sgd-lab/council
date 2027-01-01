@@ -339,7 +339,7 @@ export function sanitizeProjectsDbSnapshotForUnencryptedBackup(
       if (cols.includes('classification')) {
         const res = db
           .prepare(
-            "DELETE FROM interview_segments WHERE LOWER(classification) IN ('off_record', 'off-record')",
+            "DELETE FROM interview_segments WHERE LOWER(classification) IN ('off_record', 'off-record', 'embargoed', 'do_not_publish')",
           )
           .run();
         const ch = Number(res.changes ?? 0);
@@ -350,11 +350,23 @@ export function sanitizeProjectsDbSnapshotForUnencryptedBackup(
       }
     }
 
-    // 2. library_notes rows containing explicit [OFF_RECORD] markers
+    // 2. library_notes rows containing explicit off-record, do-not-publish, or embargo markers
     if (tableSet.has('library_notes')) {
       const res = db
         .prepare(
-          "DELETE FROM library_notes WHERE text LIKE '%[OFF_RECORD]%' OR source_verbatim LIKE '%[OFF_RECORD]%'",
+          `DELETE FROM library_notes WHERE
+             UPPER(COALESCE(text, '')) LIKE '%[OFF_RECORD]%'
+             OR UPPER(COALESCE(text, '')) LIKE '%[OFF-RECORD]%'
+             OR UPPER(COALESCE(text, '')) LIKE '%[OFF RECORD]%'
+             OR UPPER(COALESCE(text, '')) LIKE '%[DO_NOT_PUBLISH]%'
+             OR UPPER(COALESCE(text, '')) LIKE '%[DO NOT PUBLISH]%'
+             OR UPPER(COALESCE(text, '')) LIKE '%[EMBARGOED]%'
+             OR UPPER(COALESCE(source_verbatim, '')) LIKE '%[OFF_RECORD]%'
+             OR UPPER(COALESCE(source_verbatim, '')) LIKE '%[OFF-RECORD]%'
+             OR UPPER(COALESCE(source_verbatim, '')) LIKE '%[OFF RECORD]%'
+             OR UPPER(COALESCE(source_verbatim, '')) LIKE '%[DO_NOT_PUBLISH]%'
+             OR UPPER(COALESCE(source_verbatim, '')) LIKE '%[DO NOT PUBLISH]%'
+             OR UPPER(COALESCE(source_verbatim, '')) LIKE '%[EMBARGOED]%'`,
         )
         .run();
       const ch = Number(res.changes ?? 0);

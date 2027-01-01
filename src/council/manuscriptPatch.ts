@@ -90,7 +90,7 @@ export function applyManuscriptPatch(
   if (!trimmedProposed) return manuscript;
   const trimmedOriginal = originalText.trim();
   if (trimmedOriginal && manuscript.includes(trimmedOriginal)) {
-    return manuscript.replace(trimmedOriginal, trimmedProposed);
+    return manuscript.replace(trimmedOriginal, () => trimmedProposed);
   }
   return insertContentIntoManuscript(manuscript, trimmedProposed, sectionHeading);
 }

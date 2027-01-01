@@ -61,10 +61,36 @@ interface ActiveSpeechSession {
 }
 
 function timingSafeTokenMatch(provided: string, expected: string): boolean {
-  const a = Buffer.from(provided, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  const hashA = crypto.createHash('sha256').update(provided, 'utf8').digest();
+  const hashB = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1';
+}
+
+function isAllowedWsOrigin(req: IncomingMessage): boolean {
+  const originHeader = req.headers.origin;
+  if (!originHeader) return true;
+  try {
+    const parsedOrigin = new URL(originHeader);
+    if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
+      return false;
+    }
+    const originHost = parsedOrigin.hostname.toLowerCase();
+    const hostHeader = String(req.headers.host ?? '').trim().toLowerCase();
+    const requestHostname = hostHeader.startsWith('[')
+      ? hostHeader.slice(1, hostHeader.indexOf(']'))
+      : hostHeader.split(':')[0] ?? '';
+    if (requestHostname && originHost === requestHostname) {
+      return true;
+    }
+    return isLoopbackHostname(originHost) && (!requestHostname || isLoopbackHostname(requestHostname));
+  } catch {
+    return false;
+  }
 }
 
 function sendJson(ws: WebSocket, payload: SpeechWsServerMessage): void {
@@ -120,6 +146,12 @@ export function attachSpeechWebSocket(
     }
 
     if (pathname !== wsPath) {
+      return;
+    }
+
+    if (!isAllowedWsOrigin(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
       return;
     }
 

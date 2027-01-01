@@ -17,19 +17,92 @@ interface MarkmapTreeNode {
   state?: { depth?: number; id?: number };
 }
 
+function escapeHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+const MARKMAP_ALLOWED_TAGS = new Set([
+  'a', 'b', 'br', 'code', 'del', 'em', 'i', 'kbd', 'mark', 'math', 'mi', 'mn', 'mo',
+  'mrow', 'mspace', 'msqrt', 'mstyle', 'msub', 'msubsup', 'msup', 'mtable', 'mtd',
+  'mtext', 'mtr', 'p', 's', 'semantics', 'span', 'strong', 'sub', 'sup', 'u',
+  'annotation',
+]);
+
+function sanitizeMarkmapNodeHtml(html: string): string {
+  if (typeof DOMParser === 'undefined') {
+    return escapeHtmlEntities(html);
+  }
+  const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
+  const root = doc.body.firstElementChild;
+  if (!root) return '';
+  const walk = (el: Element): void => {
+    for (const child of Array.from(el.children)) {
+      const tag = child.tagName.toLowerCase();
+      if (!MARKMAP_ALLOWED_TAGS.has(tag)) {
+        if (tag === 'script' || tag === 'style' || tag === 'iframe' || tag === 'object' || tag === 'embed' || tag === 'svg') {
+          child.remove();
+        } else {
+          child.replaceWith(doc.createTextNode(child.textContent ?? ''));
+        }
+        continue;
+      }
+      for (const attr of Array.from(child.attributes)) {
+        const name = attr.name.toLowerCase();
+        const val = attr.value.trim();
+        if (name.startsWith('on') || name === 'srcdoc' || name === 'formaction') {
+          child.removeAttribute(attr.name);
+        } else if (name === 'href') {
+          if (!/^https?:\/\//i.test(val)) {
+            child.removeAttribute(attr.name);
+          } else {
+            child.setAttribute('rel', 'noopener noreferrer');
+            child.setAttribute('target', '_blank');
+          }
+        } else if (name === 'style') {
+          if (/url\s*\(|expression\s*\(|javascript:/i.test(val)) {
+            child.removeAttribute(attr.name);
+          }
+        } else if (
+          name !== 'class' &&
+          name !== 'aria-hidden' &&
+          name !== 'encoding' &&
+          name !== 'xmlns' &&
+          name !== 'rel' &&
+          name !== 'target'
+        ) {
+          child.removeAttribute(attr.name);
+        }
+      }
+      walk(child);
+    }
+  };
+  walk(root);
+  return root.innerHTML;
+}
+
 function renderInlineKatexInHtml(html: string): string {
   return html.replace(/\$([^$\n]{1,120})\$/g, (_match, expr: string) => {
     try {
-      return katex.renderToString(expr.trim(), { throwOnError: false, displayMode: false });
+      return katex.renderToString(expr.trim(), {
+        throwOnError: false,
+        displayMode: false,
+        trust: false,
+      });
     } catch {
-      return expr;
+      return escapeHtmlEntities(expr);
     }
   });
 }
 
 function hydrateKatexRecursive(node: MarkmapTreeNode): void {
-  if (node.content && node.content.includes('$')) {
-    node.content = renderInlineKatexInHtml(node.content);
+  if (node.content) {
+    const withKatex = node.content.includes('$') ? renderInlineKatexInHtml(node.content) : node.content;
+    node.content = sanitizeMarkmapNodeHtml(withKatex);
   }
   if (node.children) {
     for (const child of node.children) {

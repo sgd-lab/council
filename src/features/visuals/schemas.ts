@@ -255,8 +255,8 @@ export const MarkmapVisualSpecSchema = z.object({
     .min(18, 'Markmap requires structured Markdown hierarchy')
     .max(12000)
     .refine(
-      (md) => !/(<\s*script|<\s*iframe|javascript:|onerror\s*=|onload\s*=)/i.test(md),
-      'Markmap Markdown cannot contain raw scripts or event handlers',
+      (md) => !/(<\/?[a-z][^>]*>|javascript:|onerror\s*=|onload\s*=)/i.test(md),
+      'Markmap Markdown cannot contain raw HTML tags, scripts, or event handlers',
     )
     .refine(
       (md) => md.split('\n').filter((l) => /^\s*(#{1,6}\s+|[-*+]\s+)/.test(l)).length >= 3,

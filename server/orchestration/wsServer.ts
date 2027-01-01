@@ -35,11 +35,39 @@ export interface AttachedOrchestrationWs {
   readonly close: () => Promise<void>;
 }
 
+const MAX_WS_SUBSCRIPTIONS = 64;
+
 function timingSafeTokenMatch(provided: string, expected: string): boolean {
-  const a = Buffer.from(provided, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  const hashA = crypto.createHash('sha256').update(provided, 'utf8').digest();
+  const hashB = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1';
+}
+
+function isAllowedWsOrigin(req: IncomingMessage): boolean {
+  const originHeader = req.headers.origin;
+  if (!originHeader) return true;
+  try {
+    const parsedOrigin = new URL(originHeader);
+    if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
+      return false;
+    }
+    const originHost = parsedOrigin.hostname.toLowerCase();
+    const hostHeader = String(req.headers.host ?? '').trim().toLowerCase();
+    const requestHostname = hostHeader.startsWith('[')
+      ? hostHeader.slice(1, hostHeader.indexOf(']'))
+      : hostHeader.split(':')[0] ?? '';
+    if (requestHostname && originHost === requestHostname) {
+      return true;
+    }
+    return isLoopbackHostname(originHost) && (!requestHostname || isLoopbackHostname(requestHostname));
+  } catch {
+    return false;
+  }
 }
 
 function sendJson(ws: WebSocket, payload: unknown): void {
@@ -93,6 +121,12 @@ export function attachOrchestrationWebSocket(
 
     if (pathname !== wsPath) {
       // Leave unrelated upgrades (e.g. Vite HMR) completely untouched.
+      return;
+    }
+
+    if (!isAllowedWsOrigin(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
       return;
     }
 
@@ -349,6 +383,9 @@ export function attachOrchestrationWebSocket(
                 typeof params.subscriptionId === 'string' && params.subscriptionId.trim()
                   ? params.subscriptionId.trim()
                   : `sub:${threadId}`;
+              if (!subscriptions.has(subId) && subscriptions.size >= MAX_WS_SUBSCRIPTIONS) {
+                throw new Error(`Maximum concurrent subscriptions (${MAX_WS_SUBSCRIPTIONS}) exceeded.`);
+              }
               subscriptions.get(subId)?.unsubscribe();
               subscriptions.delete(subId);
               const nextGen = (subscriptionGen.get(subId) ?? 0) + 1;

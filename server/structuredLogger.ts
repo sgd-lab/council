@@ -91,6 +91,15 @@ const SECRET_TEXT_PATTERNS: ReadonlyArray<{ re: RegExp; replacement: string }> =
     re: /\bfc-[A-Za-z0-9_\-]{16,}\b/g,
     replacement: '[REDACTED_API_KEY]',
   },
+  {
+    re: /\b(?:gsk_|hf_|r8_|xai-)[A-Za-z0-9_\-]{12,}\b/g,
+    replacement: '[REDACTED_API_KEY]',
+  },
+  // Query string secrets: ?key=..., &token=..., &api_key=...
+  {
+    re: /([?&](?:key|api[-_]?key|apikey|token|access[-_]?token|auth)=)([^&\s#"']{6,})/gi,
+    replacement: '$1[REDACTED]',
+  },
   // Key-value query/body secrets: api_key=..., token=..., password=...
   {
     re: /((?:api[-_]?key|access[-_]?token|client[-_]?secret|password|passwd|auth[-_]?token)\s*["']?\s*[:=]\s*["']?)([A-Za-z0-9\-._~+/=]{8,})/gi,
@@ -219,7 +228,7 @@ export class StructuredLogger {
   private appendNdjsonFile(filePath: string, entry: StructuredLogEntry): void {
     try {
       const maxBytes = Number(process.env.COUNCIL_LOG_MAX_BYTES) || 10 * 1024 * 1024;
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
       if (fs.existsSync(filePath)) {
         const stat = fs.statSync(filePath);
         if (stat.size >= maxBytes) {
@@ -232,7 +241,7 @@ export class StructuredLogger {
           }
         }
       }
-      fs.appendFileSync(filePath, `${JSON.stringify(entry)}\n`, 'utf8');
+      fs.appendFileSync(filePath, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600 });
     } catch {
       // Never crash request paths if optional NDJSON file sink is unwritable.
     }

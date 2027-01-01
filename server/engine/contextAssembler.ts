@@ -259,6 +259,7 @@ function packReportAndEvidenceContext(params: {
   }
 
   for (const ev of params.evidence) {
+    if (ev.isRetracted || ev.tierBlocked) continue;
     const snippet = (ev.rawSnippet || ev.fullTextExcerpt || ev.title || '').trim();
     if (!snippet) continue;
     chunks.push({

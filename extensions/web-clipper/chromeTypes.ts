@@ -5,11 +5,13 @@ export interface ChromeTab {
 }
 
 export interface ChromeMessageSender {
+  id?: string;
   tab?: ChromeTab;
   url?: string;
 }
 
 export interface ChromeRuntimeApi {
+  id?: string;
   onMessage: {
     addListener(
       callback: (

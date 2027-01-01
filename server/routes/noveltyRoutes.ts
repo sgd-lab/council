@@ -225,7 +225,13 @@ export function createNoveltyRouter(options: NoveltyRouterOptions = {}): express
         return;
       }
 
-      const targetSessionId = parsed.data.sessionId ?? analysis.sessionId;
+      if (parsed.data.sessionId && parsed.data.sessionId !== analysis.sessionId) {
+        res.status(403).json({
+          error: 'Target session does not match the novelty analysis session.',
+        });
+        return;
+      }
+      const targetSessionId = analysis.sessionId;
       const block = formatContributionWordingSection(wording, parsed.data.sectionHeading);
 
       const updated = await withSessionLock(targetSessionId, () => {

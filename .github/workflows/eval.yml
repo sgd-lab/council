@@ -72,11 +72,14 @@ jobs:
             exit 1
           fi
       - name: Run budget-capped live eval
+        env:
+          EVAL_MODEL: ${{ inputs.model || vars.COUNCIL_EVAL_MODEL || 'gemini-3.1-flash-lite' }}
+          EVAL_MAX_USD: ${{ inputs.max_usd || '1.00' }}
         run: >-
           npm run eval --
           --mode live
-          --model "${{ inputs.model || vars.COUNCIL_EVAL_MODEL || 'gemini-3.1-flash-lite' }}"
-          --max-usd "${{ inputs.max_usd || '1.00' }}"
+          --model "$EVAL_MODEL"
+          --max-usd "$EVAL_MAX_USD"
       - name: Upload live eval reports
         if: always()
         uses: actions/upload-artifact@v4

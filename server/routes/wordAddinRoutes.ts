@@ -155,16 +155,19 @@ export function libraryDocToEvidenceRecord(
     chunkText.slice(0, 1200) ||
     doc.title;
   const fallbackUrl = doc.doi
-    ? `https://doi.org/${doc.doi.trim()}`
+    ? `https://doi.org/${encodeURIComponent(doc.doi.trim())}`
     : doc.arxivId
-      ? `https://arxiv.org/abs/${doc.arxivId.trim()}`
+      ? `https://arxiv.org/abs/${encodeURIComponent(doc.arxivId.trim())}`
       : `http://127.0.0.1:3000/api/library/documents/${encodeURIComponent(doc.id)}`;
+  const rawSourceUrl = doc.sourceUrl?.trim() ?? '';
+  const safeSourceUrl =
+    /^https?:\/\//i.test(rawSourceUrl) ? rawSourceUrl : '';
 
   return {
     id: doc.id,
     provider: 'vault_rag',
     query: '',
-    url: doc.sourceUrl?.trim() || fallbackUrl,
+    url: safeSourceUrl || fallbackUrl,
     title: doc.title,
     rawSnippet,
     fullTextExcerpt: chunkText ? chunkText.slice(0, 4000) : rawSnippet,
@@ -642,7 +645,14 @@ export function createWordAddinRouter(deps: WordAddinRouterDeps = {}): Router {
   });
 
   if (fs.existsSync(resolvedDeps.staticDir)) {
-    router.use('/word-addin', express.static(resolvedDeps.staticDir));
+    router.use(
+      '/word-addin',
+      express.static(resolvedDeps.staticDir, {
+        setHeaders: (res) => {
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+        },
+      }),
+    );
   }
 
   return router;

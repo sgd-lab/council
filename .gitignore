@@ -10,3 +10,11 @@ coverage/
 .council-workspaces/provider_keys.json
 .council-workspaces/cache/
 eval/reports/
+# Sensitive local databases, keys, and backups
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.pem
+*.key

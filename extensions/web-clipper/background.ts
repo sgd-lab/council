@@ -241,9 +241,19 @@ function registerBackgroundListeners(): void {
   const chromeApi = getChromeApi();
   if (!chromeApi) return;
 
-  chromeApi.runtime.onMessage.addListener((rawMessage, _sender, sendResponse) => {
+  chromeApi.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
+    if (sender?.id && chromeApi.runtime.id && sender.id !== chromeApi.runtime.id) {
+      return false;
+    }
     const request = rawMessage as BackgroundRequest | null;
     if (!request || typeof request !== 'object' || typeof request.type !== 'string') {
+      return false;
+    }
+    if (
+      sender?.tab &&
+      (request.type === 'GET_CONFIG' || request.type === 'SAVE_CONFIG' || request.type === 'CHECK_HEALTH')
+    ) {
+      sendResponse({ ok: false, error: 'Unauthorized sender for privileged clipper configuration.' });
       return false;
     }
     void handleBackgroundRequest(chromeApi, request)

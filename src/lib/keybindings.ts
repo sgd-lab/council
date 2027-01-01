@@ -308,7 +308,7 @@ export function evaluateKeybindingWhen(
   if (!node) return true;
   switch (node.type) {
     case 'identifier':
-      return Boolean(context[node.name]);
+      return Object.prototype.hasOwnProperty.call(context, node.name) && Boolean(context[node.name]);
     case 'not':
       return !evaluateKeybindingWhen(node.node, context);
     case 'and':

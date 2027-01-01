@@ -1363,9 +1363,15 @@ export function recordSessionLlmUsage(params: {
     return { record: existingRecord, summary, deduplicated: true };
   }
 
-  let promptTokens = Math.max(0, params.usage?.promptTokens ?? 0);
-  let completionTokens = Math.max(0, params.usage?.completionTokens ?? 0);
-  const rawCachedTokens = Math.max(0, params.usage?.cachedTokens ?? 0);
+  let promptTokens = Number.isFinite(params.usage?.promptTokens)
+    ? Math.max(0, Math.round(params.usage!.promptTokens!))
+    : 0;
+  let completionTokens = Number.isFinite(params.usage?.completionTokens)
+    ? Math.max(0, Math.round(params.usage!.completionTokens!))
+    : 0;
+  const rawCachedTokens = Number.isFinite(params.usage?.cachedTokens)
+    ? Math.max(0, Math.round(params.usage!.cachedTokens!))
+    : 0;
   const reasoningTokens = params.usage?.reasoningTokens;
   let estimatedTokens = Boolean(params.usage?.estimated);
 
@@ -1453,8 +1459,12 @@ export function recordSessionCacheSaving(params: {
     ledger.budgetCapUsd = normalizeBudgetCapUsd(params.budgetCapUsd);
   }
 
-  const promptTokens = Math.max(0, Math.round(params.savedPromptTokens));
-  const completionTokens = Math.max(0, Math.round(params.savedCompletionTokens));
+  const promptTokens = Number.isFinite(params.savedPromptTokens)
+    ? Math.max(0, Math.round(params.savedPromptTokens))
+    : 0;
+  const completionTokens = Number.isFinite(params.savedCompletionTokens)
+    ? Math.max(0, Math.round(params.savedCompletionTokens))
+    : 0;
 
   const pricing = lookupModelPricing(params.provider, params.model);
   const rawSavedUsd =

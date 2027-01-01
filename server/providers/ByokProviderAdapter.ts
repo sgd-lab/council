@@ -113,6 +113,7 @@ export function redactProviderFailureText(value: string): string {
     )
     .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/gu, '[REDACTED]')
     .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/gu, '[REDACTED]')
+    .replace(/\b(?:gsk_|hf_|r8_|xai-|tvly-|pplx-|fc-)[A-Za-z0-9_-]{12,}\b/gu, '[REDACTED]')
     .trim();
 }
 
@@ -529,14 +530,27 @@ export class ByokProviderAdapter implements ProviderAdapter {
     const def = getProviderKeyDefinition(this.provider);
     const configured = isProviderConfiguredInStore(this.provider);
     const hasKey = Boolean(getResolvedApiKey(this.provider));
-    const baseUrl = getResolvedProviderBaseUrl(this.provider);
+    const rawBaseUrl = getResolvedProviderBaseUrl(this.provider);
+    let safeBaseUrl: string | null = null;
+    if (rawBaseUrl) {
+      try {
+        const parsed = new URL(rawBaseUrl);
+        parsed.username = '';
+        parsed.password = '';
+        parsed.search = '';
+        parsed.hash = '';
+        safeBaseUrl = parsed.toString().replace(/\/+$/, '');
+      } catch {
+        safeBaseUrl = null;
+      }
+    }
     const limits = getProviderLimits(this.provider);
     return {
       provider: this.provider,
       instanceId: this.instanceId,
       configured,
       hasApiKey: hasKey,
-      baseUrl: baseUrl ?? null,
+      baseUrl: safeBaseUrl,
       requiresKey: def.requiresKey,
       rpmLimit: limits.rpmLimit,
       concurrencyLimit: limits.concurrencyLimit,
@@ -592,9 +606,11 @@ export class ByokProviderAdapter implements ProviderAdapter {
     };
 
     const sessionTurnControllers = new Map<ProviderTurnId, AbortController>();
+    const sessionThreadIds = new Set<ProviderThreadId>();
 
     const ensureThread = async (req: ProviderAdapterEnsureThreadInput): Promise<ProviderThread> => {
       if (!req.forceNewNativeThread && req.existingProviderThread) {
+        sessionThreadIds.add(req.existingProviderThread.id);
         const existing = this.threads.get(req.existingProviderThread.id);
         if (existing) {
           existing.modelSelection = req.modelSelection;
@@ -632,6 +648,7 @@ export class ByokProviderAdapter implements ProviderAdapter {
         createdAt: ts,
         updatedAt: ts,
       };
+      sessionThreadIds.add(id);
       this.threads.set(id, {
         providerThread: created,
         modelSelection: req.modelSelection,
@@ -657,6 +674,7 @@ export class ByokProviderAdapter implements ProviderAdapter {
           injectedContext: null,
           turns: [],
         };
+        sessionThreadIds.add(pt.id);
         this.threads.set(pt.id, state);
       }
       return state;
@@ -830,6 +848,7 @@ export class ByokProviderAdapter implements ProviderAdapter {
           createdAt: ts,
           updatedAt: ts,
         };
+        sessionThreadIds.add(newId);
         this.threads.set(newId, {
           providerThread: forkedProviderThread,
           modelSelection: forkInput.modelSelection ?? source.modelSelection,
@@ -1414,7 +1433,10 @@ export class ByokProviderAdapter implements ProviderAdapter {
           this.activeTurnControllers.delete(turnId);
         }
         sessionTurnControllers.clear();
-        this.threads.clear();
+        for (const threadId of sessionThreadIds) {
+          this.threads.delete(threadId);
+        }
+        sessionThreadIds.clear();
         session = { ...session, status: 'stopped', updatedAt: new Date().toISOString() };
       },
     };

@@ -229,6 +229,7 @@ export async function runCritiqueAndMatrixStage(
 
     try {
       const compactCoverage = session.evidence
+        .filter((e) => !e.isRetracted && !e.tierBlocked)
         .slice(-22)
         .map((e) => `[${e.id}] ${e.title}: ${e.rawSnippet.slice(0, 170)}`)
         .join('\n');

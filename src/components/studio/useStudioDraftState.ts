@@ -397,7 +397,7 @@ export function useStudioDraftState({
     setDraftMarkdown((prev) => {
       const trimmedOrig = originalText.trim();
       if (trimmedOrig && prev.includes(trimmedOrig)) {
-        return prev.replace(trimmedOrig, proposedText.trim());
+        return prev.replace(trimmedOrig, () => proposedText.trim());
       }
       return `${prev.trimEnd()}\n\n${proposedText.trim()}\n`;
     });

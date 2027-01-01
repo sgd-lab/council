@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import path from 'node:path';
 import { SPEECH_SAMPLE_RATE } from './types';
 
 /**
@@ -85,7 +86,14 @@ export function parseUncompressedWavToFloat32(bytes: Uint8Array): Float32Array |
     offset = bodyStart + chunkSize + (chunkSize % 2);
   }
 
-  if (dataOffset < 0 || dataSize <= 0 || numChannels < 1 || sampleRate <= 0) {
+  if (
+    dataOffset < 0 ||
+    dataSize <= 0 ||
+    numChannels < 1 ||
+    numChannels > 16 ||
+    sampleRate < 8000 ||
+    sampleRate > 192000
+  ) {
     return null;
   }
 
@@ -132,6 +140,7 @@ export function decodeAudioFileToPcm16WithFfmpeg(
   options?: { readonly maxOutputBytes?: number; readonly signal?: AbortSignal },
 ): Promise<Uint8Array<ArrayBuffer>> {
   const maxBuffer = options?.maxOutputBytes ?? 64 * 1024 * 1024; // ~33 minutes @ 16kHz PCM16
+  const resolvedPath = path.resolve(filePath);
   return new Promise((resolve, reject) => {
     const child = execFile(
       'ffmpeg',
@@ -139,8 +148,10 @@ export function decodeAudioFileToPcm16WithFfmpeg(
         '-v',
         'error',
         '-nostdin',
+        '-protocol_whitelist',
+        'file,pipe',
         '-i',
-        filePath,
+        resolvedPath,
         '-vn',
         '-ac',
         '1',
@@ -157,6 +168,7 @@ export function decodeAudioFileToPcm16WithFfmpeg(
         maxBuffer,
         shell: false,
         windowsHide: true,
+        timeout: 60_000,
         signal: options?.signal,
       },
       (err, stdout, stderr) => {

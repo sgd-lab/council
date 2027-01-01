@@ -268,6 +268,7 @@ export const ComposerPromptEditorTiptap = forwardRef<
         if (plainText && shouldConvertPasteToAttachment(plainText, LARGE_PASTE_ATTACHMENT_BYTES)) {
           if (onLargePasteRef.current) {
             event.preventDefault();
+            event.stopPropagation();
             onLargePasteRef.current(plainText);
             return true;
           }
@@ -482,6 +483,7 @@ export const ComposerPromptEditorTiptap = forwardRef<
     <div
       className={cn('relative w-full', className)}
       onPaste={(e) => {
+        if (e.defaultPrevented) return;
         const plainText = e.clipboardData?.getData('text/plain') ?? '';
         if (plainText && shouldConvertPasteToAttachment(plainText, LARGE_PASTE_ATTACHMENT_BYTES)) {
           if (onLargePasteToAttachment) {

@@ -147,7 +147,10 @@ function registerContentListeners(): void {
   const chromeApi = getChromeApi();
   if (!chromeApi || typeof window === 'undefined') return;
 
-  chromeApi.runtime.onMessage.addListener((rawMessage, _sender, sendResponse) => {
+  chromeApi.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
+    if (sender?.id && chromeApi.runtime.id && sender.id !== chromeApi.runtime.id) {
+      return false;
+    }
     const message = rawMessage as ExtractPageMessage | FetchPdfBlobMessage | null;
     if (!message || typeof message !== 'object') return false;
 
