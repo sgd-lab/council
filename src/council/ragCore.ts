@@ -297,7 +297,7 @@ export function parsePlainDocumentIntoPages(
     const tables: VaultExtractedTable[] = [];
     try {
       const parsed = JSON.parse(cleaned) as unknown;
-      formatted = JSON.stringify(parsed, null, 2);
+      formatted = cleaned.length <= 2 * 1024 * 1024 ? JSON.stringify(parsed, null, 2) : cleaned;
       if (Array.isArray(parsed) && parsed.length > 0 && typeof parsed[0] === 'object' && parsed[0] !== null) {
         const keySet = new Set<string>();
         for (const item of parsed.slice(0, 50)) {
@@ -315,7 +315,8 @@ export function parsePlainDocumentIntoPages(
     } catch {}
     const lines = formatted.split('\n');
     const pages: VaultOcrPage[] = [];
-    for (let i = 0; i < lines.length; i += 120) {
+    const MAX_JSON_PAGES = 500;
+    for (let i = 0; i < lines.length && pages.length < MAX_JSON_PAGES; i += 120) {
       const text = lines.slice(i, i + 120).join('\n');
       pages.push({
         pageNumber: pages.length + 1,
@@ -462,6 +463,14 @@ export function chunkDocumentStructured(
       if (para.length > targetChars * 1.25) {
         if (buffer.trim().length >= minChunkChars) flushBuffer(true);
         for (const sentence of para.split(/(?<=[.!?])\s+/)) {
+          if (sentence.length > targetChars * 1.25) {
+            for (let offset = 0; offset < sentence.length; offset += targetChars) {
+              const slice = sentence.slice(offset, offset + targetChars);
+              if (buffer.length + slice.length + 1 > targetChars && buffer.trim().length >= minChunkChars) flushBuffer(true);
+              buffer = buffer ? `${buffer} ${slice}` : slice;
+            }
+            continue;
+          }
           if (buffer.length + sentence.length + 1 > targetChars && buffer.trim().length >= minChunkChars) flushBuffer(true);
           buffer = buffer ? `${buffer} ${sentence}` : sentence;
         }

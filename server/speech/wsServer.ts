@@ -72,6 +72,14 @@ function isLoopbackHostname(hostname: string): boolean {
 }
 
 function isAllowedWsOrigin(req: IncomingMessage): boolean {
+  const hostHeader = String(req.headers.host ?? '').trim().toLowerCase();
+  const requestHostname = hostHeader.startsWith('[')
+    ? hostHeader.slice(1, hostHeader.indexOf(']'))
+    : hostHeader.split(':')[0] ?? '';
+  const allowRemoteBind = process.env.COUNCIL_ALLOW_REMOTE_ORIGIN === '1' || process.env.COUNCIL_ALLOW_REMOTE_ORIGIN === 'true';
+  if (requestHostname && !isLoopbackHostname(requestHostname) && !allowRemoteBind) {
+    return false;
+  }
   const originHeader = req.headers.origin;
   if (!originHeader) return true;
   try {
@@ -80,14 +88,10 @@ function isAllowedWsOrigin(req: IncomingMessage): boolean {
       return false;
     }
     const originHost = parsedOrigin.hostname.toLowerCase();
-    const hostHeader = String(req.headers.host ?? '').trim().toLowerCase();
-    const requestHostname = hostHeader.startsWith('[')
-      ? hostHeader.slice(1, hostHeader.indexOf(']'))
-      : hostHeader.split(':')[0] ?? '';
-    if (requestHostname && originHost === requestHostname) {
-      return true;
+    if (isLoopbackHostname(originHost)) {
+      return !requestHostname || isLoopbackHostname(requestHostname);
     }
-    return isLoopbackHostname(originHost) && (!requestHostname || isLoopbackHostname(requestHostname));
+    return allowRemoteBind && Boolean(requestHostname) && originHost === requestHostname;
   } catch {
     return false;
   }
@@ -650,10 +654,15 @@ export function attachSpeechWebSocket(
           removeFillers: msg.removeFillers ?? settings.removeFillers,
           postProcess: msg.postProcess ?? settings.postProcess,
           customWords: Array.isArray(msg.customWords) ? msg.customWords : undefined,
-          contextPrompt: typeof msg.contextPrompt === 'string' ? msg.contextPrompt : undefined,
-          correctionCue: typeof msg.correctionCue === 'string' ? msg.correctionCue : undefined,
+          contextPrompt:
+            typeof msg.contextPrompt === 'string' ? msg.contextPrompt.trim().slice(0, 1000) || undefined : undefined,
+          correctionCue:
+            typeof msg.correctionCue === 'string' ? msg.correctionCue.trim().slice(0, 500) || undefined : undefined,
           councilId: typeof msg.councilId === 'string' ? msg.councilId : undefined,
-          budgetCapUsd: typeof msg.budgetCapUsd === 'number' ? msg.budgetCapUsd : undefined,
+          budgetCapUsd:
+            typeof msg.budgetCapUsd === 'number' && Number.isFinite(msg.budgetCapUsd) && msg.budgetCapUsd >= 0
+              ? msg.budgetCapUsd
+              : undefined,
           allowCloudFallback: msg.allowCloudFallback === true ? true : undefined,
           retainChunksForLocalFallback,
           fallbackFrom,

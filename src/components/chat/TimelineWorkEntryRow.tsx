@@ -10,6 +10,18 @@
  */
 
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
+
+function isSafeLinkHref(rawUrl: string | undefined): boolean {
+  const trimmed = (rawUrl ?? '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
 import {
   AlertTriangle,
   Check,
@@ -37,7 +49,6 @@ import {
   TopologyStarIcon,
 } from '../icons';
 import { cn } from '../../lib/utils';
-import { isSafeExternalUrl } from '../../council/protocol';
 import { Button, Input, Spinner } from '../ui';
 import { parseParentDelegationPrompt } from './SideThreadPane.logic';
 import { formatDisplayModelName } from './SubagentsPanel.logic';
@@ -604,7 +615,7 @@ export const QuestionAnswerHistory = memo(function QuestionAnswerHistory({
       {payload.attachments && payload.attachments.length > 0 && (
         <div className="flex flex-wrap gap-1.5 pt-0.5">
           {payload.attachments.map((att) =>
-            att.url && isSafeExternalUrl(att.url) ? (
+            att.url && isSafeLinkHref(att.url) ? (
               <a
                 key={att.id}
                 href={att.url}
@@ -892,7 +903,7 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow({
               <span>{entry.resourcePage ? `Open p.${entry.resourcePage}` : 'Open PDF'}</span>
               <ExternalLink className="size-2.5" aria-hidden="true" />
             </Button>
-          ) : entry.resourceUrl && isSafeExternalUrl(entry.resourceUrl) ? (
+          ) : entry.resourceUrl && isSafeLinkHref(entry.resourceUrl) ? (
             <a
               href={entry.resourceUrl}
               target="_blank"
@@ -981,7 +992,7 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow({
           {entry.sources && entry.sources.length > 0 && (
             <div className="ml-5 flex flex-wrap gap-1.5">
               {entry.sources.map((src, i) =>
-                isSafeExternalUrl(src.url) ? (
+                isSafeLinkHref(src.url) ? (
                   <a
                     key={`${entry.id}-src-${i}`}
                     href={src.url}

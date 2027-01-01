@@ -672,9 +672,17 @@ export async function importFromZoteroWebApi(params: {
   if (params.apiKey?.trim()) headers['Zotero-API-Key'] = params.apiKey.trim();
   const base = `https://api.zotero.org/users/${encodeURIComponent(userId)}`;
 
+  const zoteroTimeoutSignal = (ms: number): AbortSignal => {
+    const timeoutSig = AbortSignal.timeout(ms);
+    return params.signal ? AbortSignal.any([params.signal, timeoutSig]) : timeoutSig;
+  };
   const zoteroKeyToLibColl = new Map<string, string>();
   try {
-    const collRes = await fetch(`${base}/collections?limit=100`, { headers, signal: params.signal });
+    const collRes = await fetch(`${base}/collections?limit=100`, {
+      headers,
+      redirect: 'error',
+      signal: zoteroTimeoutSignal(20_000),
+    });
     if (collRes.ok) {
       for (const c of (await collRes.json()) as Array<{ key: string; data?: { name?: string } }>) {
         if (c.data?.name?.trim()) zoteroKeyToLibColl.set(c.key, findOrCreateLibraryCollectionByName(c.data.name.trim()).id);
@@ -685,7 +693,11 @@ export async function importFromZoteroWebApi(params: {
   } catch {}
 
   const limit = Math.max(1, Math.min(100, params.maxItems ?? 40));
-  const itemsRes = await fetch(`${base}/items/top?limit=${limit}&format=json`, { headers, signal: params.signal });
+  const itemsRes = await fetch(`${base}/items/top?limit=${limit}&format=json`, {
+    headers,
+    redirect: 'error',
+    signal: zoteroTimeoutSignal(25_000),
+  });
   if (!itemsRes.ok) {
     void itemsRes.body?.cancel().catch(() => {});
     throw new Error(`Zotero Web API returned HTTP ${itemsRes.status}. Verify your userId and API key.`);

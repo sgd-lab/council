@@ -49,7 +49,7 @@ export function useChatAutocomplete({
 
   const allSkills = useMemo<ResearchSkill[]>(
     () => normalizeResearchSkills(researchSkills),
-    [researchSkills, draft],
+    [researchSkills],
   );
 
   const slashQuery = useMemo(() => {

@@ -193,6 +193,30 @@ export function createMcpRouter(options: McpRouterOptions = {}): express.Router 
     const tokenConfigured = Boolean(expectedToken);
     const suppliedToken = extractBearerToken(req.headers.authorization);
     const isAuthed = !tokenConfigured || timingSafeBearerMatch(suppliedToken, expectedToken);
+    if (!isAuthed) {
+      res.json({
+        httpEnabled,
+        tokenConfigured,
+        tokenEnvVars: ['COUNCIL_MCP_TOKEN', 'COUNCIL_API_TOKEN'],
+        allowResearch: false,
+        maxBudgetUsd: 0,
+        maxRpm: 0,
+        maxConcurrency: 0,
+        maxFrameBytes: 0,
+        airGapActive: false,
+        endpointPath: '/api/mcp',
+        stdioCommand: 'npm run mcp',
+        tools: [],
+        resources: [],
+        clientConfigs: {
+          claudeDesktop: '',
+          cursor: '',
+          antigravity: '',
+        },
+      });
+      return;
+    }
+
     const allowResearch = resolveMcpAllowResearch(options.toolContext);
     const maxBudgetUsd = resolveMcpMaxBudgetUsd(options.toolContext);
     const rlDefaults = resolveMcpRateLimitConfigFromEnv();
@@ -217,12 +241,12 @@ export function createMcpRouter(options: McpRouterOptions = {}): express.Router 
       airGapActive: isAirGapEnabled(),
       endpointPath: '/api/mcp',
       stdioCommand: 'npm run mcp',
-      ...(isAuthed ? { rateLimiterStats: rateLimiter.getStats() } : {}),
+      rateLimiterStats: rateLimiter.getStats(),
       tools,
       resources,
       clientConfigs: buildMcpClientConfigSnippets({
         endpointUrl: options.endpointUrl,
-        includeHostCwd: isAuthed,
+        includeHostCwd: true,
         airGapActive: isAirGapEnabled(),
       }),
     });

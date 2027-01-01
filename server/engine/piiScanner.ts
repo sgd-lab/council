@@ -298,7 +298,7 @@ const BUILTIN_RULES: readonly BuiltInRule[] = [
     ruleId: 'pem_private_key',
     category: 'private_key',
     label: 'PEM Private Key',
-    regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    regex: /-----BEGIN [A-Z0-9 ]{0,48}PRIVATE KEY-----[\s\S]{1,16384}?-----END [A-Z0-9 ]{0,48}PRIVATE KEY-----/g,
   },
   {
     ruleId: 'anthropic_api_key',

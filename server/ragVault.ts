@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import { Type } from './genaiTypes';
 import type { EvidenceRecord, LibraryDocumentKind, PdfBbox } from '../src/council/types';
 import {
-  MAX_VAULT_FILE_BYTES,
   deriveDocumentTitleFromFilename,
   formatVaultEvidenceForCouncil,
   sanitizeDisplayFilename,
@@ -751,11 +750,12 @@ export async function ingestLibraryDocument(
     throw new Error(validated.error);
   }
   if (isHtmlFallback) {
+    const MAX_HTML_VAULT_BYTES = 25 * 1024 * 1024;
     if (!Number.isFinite(file.size) || file.size <= 0) {
       throw new Error('Uploaded HTML file is empty.');
     }
-    if (file.size > MAX_VAULT_FILE_BYTES) {
-      throw new Error(`Uploaded HTML file exceeds maximum size of ${MAX_VAULT_FILE_BYTES} bytes.`);
+    if (file.size > MAX_HTML_VAULT_BYTES) {
+      throw new Error(`Uploaded HTML file exceeds maximum size of ${MAX_HTML_VAULT_BYTES} bytes.`);
     }
   }
 

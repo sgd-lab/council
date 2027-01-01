@@ -1510,6 +1510,18 @@ export function resolveClaimAuditVerdict(
       primaryCheck: matchedChecks[0],
     };
   }
+  if (citedEvidence.some((e) => e.tierBlocked)) {
+    const blockedEv = citedEvidence.find((e) => e.tierBlocked)!;
+    return {
+      auditVerdict: 'unsupported',
+      legacyVerdict: 'unsupported',
+      confidence: 1.0,
+      rationale: `Cited source [${blockedEv.id}] is blocked by the active epistemic source-tier policy.`,
+      verificationPath: 'deterministic_retraction',
+      checkedAt: matchedChecks[0]?.checkedAt,
+      primaryCheck: matchedChecks[0],
+    };
+  }
 
   if (matchedChecks.length > 0) {
     let worst = matchedChecks[0];

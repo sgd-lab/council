@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { atomicWriteFile, ensureRootDir } from './workspaceStore';
+import { ensureRootDir } from './workspaceStore';
+import { atomicWriteFileSyncWithRetry } from './fsAtomic';
 
 import type { LlmProviderId, LlmProviderProtocol } from '../src/council/types';
 
@@ -450,7 +451,16 @@ function resolveVaultMasterKey(): Buffer {
   }
 
   const keyPath = getVaultKeyPath();
-  if (fs.existsSync(keyPath)) {
+  const readExistingKey = (): Buffer | null => {
+    try {
+      const lstat = fs.lstatSync(keyPath);
+      if (lstat.isSymbolicLink()) {
+        throw new Error('Refusing to read symlinked vault master key.');
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+      throw err;
+    }
     const raw = fs.readFileSync(keyPath, 'utf8').trim();
     if (/^[0-9a-f]{64}$/i.test(raw)) {
       return Buffer.from(raw, 'hex');
@@ -458,18 +468,35 @@ function resolveVaultMasterKey(): Buffer {
     if (raw.length > 0) {
       return crypto.createHash('sha256').update(raw, 'utf8').digest();
     }
-  }
+    return null;
+  };
+
+  const existing = readExistingKey();
+  if (existing) return existing;
 
   const keyDir = path.dirname(keyPath);
   fs.mkdirSync(keyDir, { recursive: true });
   const generated = crypto.randomBytes(32);
-  fs.writeFileSync(keyPath, generated.toString('hex') + '\n', { encoding: 'utf8', mode: 0o600 });
   try {
-    fs.chmodSync(keyPath, 0o600);
-  } catch {
-    // chmod may be a no-op on some Windows filesystems
+    const fd = fs.openSync(keyPath, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, generated.toString('hex') + '\n', 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    try {
+      fs.chmodSync(keyPath, 0o600);
+    } catch {
+      // chmod may be a no-op on some Windows filesystems
+    }
+    return generated;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+      const raced = readExistingKey();
+      if (raced) return raced;
+    }
+    throw err;
   }
-  return generated;
 }
 
 function encryptVaultPayload(vault: StoredVaultFile): EncryptedVaultEnvelope {
@@ -638,12 +665,7 @@ function saveVault(vault: StoredVaultFile): void {
     ensureRootDir();
   }
   const envelope = encryptVaultPayload(vault);
-  atomicWriteFile(filePath, JSON.stringify(envelope, null, 2));
-  try {
-    fs.chmodSync(filePath, 0o600);
-  } catch {
-    // chmod may be a no-op on some Windows filesystems
-  }
+  atomicWriteFileSyncWithRetry(filePath, JSON.stringify(envelope, null, 2), { mode: 0o600 });
   try {
     const stat = fs.statSync(filePath);
     vaultCache = { filePath, mtimeMs: stat.mtimeMs, size: stat.size, vault: cloneVault(vault) };

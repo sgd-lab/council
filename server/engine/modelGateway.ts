@@ -2576,16 +2576,28 @@ export async function streamUniversalModelCompletion(
             };
           } else {
             // Gemini fallback model in reliability.providerFallbackChain (pre-token only).
+            const fbPii = applyPreEgressPiiGuard({
+              provider: 'gemini',
+              model: fallbackId,
+              systemInstruction: params.systemInstruction,
+              contents: params.contents,
+              messages: params.messages,
+              councilId: params.councilId,
+            });
+            const fbSystemInstruction =
+              fbPii.summary.action === 'redact' ? fbPii.systemInstruction : params.systemInstruction;
+            const fbRawContents = fbPii.summary.action === 'redact' ? fbPii.contents : params.contents;
+            const fbRawMessages = fbPii.summary.action === 'redact' ? fbPii.messages : params.messages;
             const ai = getGeminiClient();
             const fbContents =
-              params.messages && params.messages.length > 0
-                ? normalizeProviderMessages({ contents: params.contents, messages: params.messages }).map((m) => ({
+              fbRawMessages && fbRawMessages.length > 0
+                ? normalizeProviderMessages({ contents: fbRawContents, messages: fbRawMessages }).map((m) => ({
                     role: m.role === 'assistant' ? 'model' : 'user',
                     parts: [{ text: m.content }],
                   }))
-                : params.contents;
+                : fbRawContents;
             const fbConfig: Record<string, unknown> = {
-              ...(params.systemInstruction ? { systemInstruction: params.systemInstruction } : {}),
+              ...(fbSystemInstruction ? { systemInstruction: fbSystemInstruction } : {}),
               ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
               ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
             };

@@ -897,7 +897,7 @@ export async function runScoutStage(
 
       const branchEv = ids
         .map((id) => evidenceById.get(id))
-        .filter((e): e is EvidenceRecord => e !== undefined && !e.isRetracted);
+        .filter((e): e is EvidenceRecord => e !== undefined && !e.isRetracted && !e.tierBlocked);
       const deepCount = branchEv.filter((e) => Boolean(e.fullTextExcerpt)).length;
       const paperCount = branchEv.filter((e) => isAcademicProvider(e.provider) || Boolean(e.doi)).length;
       const fallbackBullets = branchEv

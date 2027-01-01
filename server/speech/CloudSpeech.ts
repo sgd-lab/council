@@ -394,7 +394,7 @@ export class CloudSpeech {
             model,
             wavBytes,
             language,
-            prompt: input.contextPrompt,
+            prompt: typeof input.contextPrompt === 'string' ? input.contextPrompt.trim().slice(0, 1000) : undefined,
           }),
         );
       } else {

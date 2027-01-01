@@ -684,6 +684,7 @@ export class Orchestrator {
   unregisterExternalAbortController(threadId: ThreadId): void {
     this.externalAbortControllers.delete(threadId);
     this.externalSteerHandlers.delete(threadId);
+    this.externalSteerQueues.delete(threadId);
   }
 
   registerExternalSteerHandler(
@@ -1224,7 +1225,7 @@ export class Orchestrator {
   }
 
   private async cancelPendingRequestsForThread(threadId: ThreadId, reason: string): Promise<void> {
-    const allPending = await this.projectionStore.getPendingRuntimeRequests(threadId, false);
+    const allPending = await this.projectionStore.getPendingRuntimeRequests(threadId, true);
     const pending = allPending.filter((r) => r.status === 'pending' && !r.bubbledFromChild);
     if (pending.length === 0) return;
 
@@ -1895,9 +1896,11 @@ export class Orchestrator {
           text: command.text,
         });
       }
-      const steerQueue = this.externalSteerQueues.get(thread.id) ?? [];
-      steerQueue.push(command.text);
-      this.externalSteerQueues.set(thread.id, steerQueue);
+      if (this.externalAbortControllers.has(thread.id) || this.externalSteerHandlers.has(thread.id)) {
+        const steerQueue = this.externalSteerQueues.get(thread.id) ?? [];
+        steerQueue.push(command.text);
+        this.externalSteerQueues.set(thread.id, steerQueue);
+      }
       const extHandler = this.externalSteerHandlers.get(thread.id);
       if (extHandler) {
         await extHandler(command.text);
@@ -2044,7 +2047,10 @@ export class Orchestrator {
 
       let ancId = sourceThread.parentThreadId;
       let firstParent = true;
+      const visitedAncestors = new Set<ThreadId>([sourceThread.id]);
       while (ancId) {
+        if (visitedAncestors.has(ancId)) break;
+        visitedAncestors.add(ancId);
         const anc = await this.projectionStore.getThread(ancId, true);
         if (!anc) break;
         pushReqUpdate(anc.id, true);
@@ -2971,7 +2977,7 @@ export class Orchestrator {
     const seen = new Set<ThreadId>([parentThreadId]);
     while (queue.length > 0) {
       const current = queue.shift()!;
-      const children = await this.projectionStore.getChildThreads(current.id, false);
+      const children = await this.projectionStore.getChildThreads(current.id, true);
       for (const child of children) {
         if (seen.has(child.id)) continue;
         seen.add(child.id);
@@ -3459,9 +3465,12 @@ export class Orchestrator {
       });
     }
 
-    await this.eventSink.write({ events: finalEvents });
-    await this.cancelPendingRequestsForThread(thread.id, `Subagent ${finalStatus}`);
-    lease?.release(finalStatus === 'completed');
+    try {
+      await this.eventSink.write({ events: finalEvents });
+      await this.cancelPendingRequestsForThread(thread.id, `Subagent ${finalStatus}`);
+    } finally {
+      lease?.release(finalStatus === 'completed');
+    }
 
     if (turnError instanceof BudgetExceededError) {
       await this.cancelCouncilRemainingWork(thread.councilId, turnError.message);
@@ -3608,6 +3617,10 @@ export class Orchestrator {
         await loadBoundedSnapshot();
       }
 
+      if (unsubscribed) {
+        bufferedDuringInit.length = 0;
+        return { unsubscribe };
+      }
       if (input.requestCompletionMarker !== false) {
         initial.push({ kind: 'synchronized' });
       }

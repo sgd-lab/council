@@ -1,4 +1,35 @@
 import { sanitizeDownloadSlug, triggerBlobDownload, triggerDataUrlDownload } from '../../../council/downloadHelper';
+
+function sanitizeEchartsSvgString(rawSvg: string, rootStyle?: string): string {
+  if (!rawSvg || typeof DOMParser === 'undefined' || typeof XMLSerializer === 'undefined') return '';
+  const doc = new DOMParser().parseFromString(rawSvg, 'image/svg+xml');
+  const svgEl = doc.documentElement;
+  if (!svgEl || svgEl.tagName.toLowerCase() !== 'svg' || doc.querySelector('parsererror')) {
+    return '';
+  }
+  svgEl
+    .querySelectorAll('script, foreignObject, iframe, object, embed, style, image, feImage, animate, animateTransform, animateMotion, set')
+    .forEach((n) => n.remove());
+  for (const el of [svgEl, ...Array.from(svgEl.querySelectorAll('*'))]) {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      const val = attr.value.trim();
+      if (name.startsWith('on')) {
+        el.removeAttribute(attr.name);
+      } else if (name === 'href' || name === 'xlink:href') {
+        if (!val.startsWith('#')) {
+          el.removeAttribute(attr.name);
+        }
+      } else if (name === 'style' && /url\s*\(|expression\s*\(|@import/i.test(val)) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+  if (rootStyle) {
+    svgEl.setAttribute('style', rootStyle);
+  }
+  return new XMLSerializer().serializeToString(svgEl);
+}
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as echarts from 'echarts/core';
 import {
@@ -210,7 +241,7 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
       height,
     });
     svgChart.setOption({ ...resolvedOption, animation: false }, true);
-    const svgStr = svgChart.renderToSVGString();
+    const svgStr = sanitizeEchartsSvgString(svgChart.renderToSVGString());
     svgChart.dispose();
     if (!svgStr) return;
     const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
@@ -275,11 +306,7 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
       );
       const rawSvg = svgChart.renderToSVGString();
       svgChart.dispose();
-      if (!rawSvg) return '';
-      return rawSvg.replace(
-        '<svg ',
-        '<svg style="width:100%;height:auto;max-height:175mm;display:block" ',
-      );
+      return sanitizeEchartsSvgString(rawSvg, 'width:100%;height:auto;max-height:175mm;display:block');
     } catch {
       return '';
     }

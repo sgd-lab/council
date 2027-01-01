@@ -100,8 +100,24 @@ async function fetchPdfFallbackFromBackground(
   pdfUrl: string,
   title: string,
 ): Promise<ClipperPdfBlobPayload | undefined> {
-  const response = await fetch(pdfUrl, { method: 'GET', credentials: 'include' });
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(pdfUrl);
+  } catch {
+    return undefined;
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') return undefined;
+  const ctrl = new AbortController();
+  const timeout = setTimeout(() => ctrl.abort(), 20_000);
+  let response: Response;
+  try {
+    response = await fetch(parsedUrl.toString(), { method: 'GET', credentials: 'include', signal: ctrl.signal });
+  } finally {
+    clearTimeout(timeout);
+  }
   if (!response.ok) return undefined;
+  const contentLength = Number(response.headers.get('content-length') ?? '0');
+  if (Number.isFinite(contentLength) && contentLength > MAX_PDF_BYTES) return undefined;
   const buffer = await response.arrayBuffer();
   if (buffer.byteLength === 0 || buffer.byteLength > MAX_PDF_BYTES) return undefined;
   const bytes = new Uint8Array(buffer);
@@ -242,7 +258,7 @@ function registerBackgroundListeners(): void {
   if (!chromeApi) return;
 
   chromeApi.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
-    if (sender?.id && chromeApi.runtime.id && sender.id !== chromeApi.runtime.id) {
+    if (chromeApi.runtime.id && sender?.id !== chromeApi.runtime.id) {
       return false;
     }
     const request = rawMessage as BackgroundRequest | null;

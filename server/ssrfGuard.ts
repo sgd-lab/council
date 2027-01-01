@@ -151,6 +151,10 @@ export async function safeFetchWithManualRedirects(
           'cookie',
           'proxy-authorization',
           'x-api-key',
+          'x-goog-api-key',
+          'zotero-api-key',
+          'x-council-token',
+          'private-token',
         ]);
         const filtered: Record<string, string> = {};
         for (const [k, v] of Object.entries(currentHeaders)) {

@@ -3651,6 +3651,7 @@ export class CouncilClient {
 
     es.onerror = () => {
       if (closed) return;
+      handlers.onError?.(new Error('Draft audit stream disconnected unexpectedly.'));
       cleanup();
     };
 
@@ -3750,6 +3751,7 @@ export class CouncilClient {
 
     es.onerror = () => {
       if (closed) return;
+      handlers.onError?.(new Error('Draft audit preflight stream disconnected unexpectedly.'));
       cleanup();
     };
 

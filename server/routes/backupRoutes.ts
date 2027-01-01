@@ -97,7 +97,8 @@ function resolveArchivePath(body: { archivePath?: string; runId?: string }): {
     if (!run) {
       throw new Error(`Backup run "${body.runId}" not found.`);
     }
-    return { archivePath: run.archivePath, runId: run.id };
+    const validated = resolveArchivePath({ archivePath: run.archivePath });
+    return { archivePath: validated.archivePath, runId: run.id };
   }
   if (body.archivePath) {
     const allowedRoots = Array.from(
@@ -302,6 +303,11 @@ export function createBackupRouter(): Router {
           newTitle?: unknown;
           conflictPolicy?: unknown;
         };
+        const MAX_BUNDLE_BASE64_CHARS = Math.ceil((128 * 1024 * 1024 * 4) / 3) + 16;
+        if (bodyObj.bundleBase64.length > MAX_BUNDLE_BASE64_CHARS) {
+          res.status(413).json({ error: 'Project bundle base64 payload exceeds maximum allowed size.' });
+          return;
+        }
         bundleBuffer = Buffer.from(bodyObj.bundleBase64, 'base64');
         if (typeof bodyObj.newTitle === 'string' && bodyObj.newTitle.trim()) {
           newTitle = bodyObj.newTitle.trim();

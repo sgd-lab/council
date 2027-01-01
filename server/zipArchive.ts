@@ -318,12 +318,20 @@ export function extractZipArchive(
       throw new Error(`Invalid ZIP archive: compressed payload out of bounds for "${safeName}".`);
     }
 
+    const remainingBudget = Math.max(0, maxTotalBytes - totalBytes);
+    const entryBudget = Math.min(maxEntryBytes, remainingBudget);
+    if (declaredUncompressed > entryBudget) {
+      throw new Error(`ZIP entry "${safeName}" exceeds remaining archive size budget (${entryBudget} bytes).`);
+    }
     const compressed = zipBuffer.subarray(dataStart, dataEnd);
     let data: Buffer;
     if (method === 0) {
       data = Buffer.from(compressed);
     } else if (method === 8) {
-      data = zlib.inflateRawSync(compressed, { maxOutputLength: maxEntryBytes });
+      data = zlib.inflateRawSync(compressed, { maxOutputLength: entryBudget });
+      if (data.length > 65_536 && compressed.length > 0 && data.length / compressed.length > 100) {
+        throw new Error(`ZIP entry "${safeName}" rejected due to excessive compression ratio.`);
+      }
     } else {
       throw new Error(`Unsupported ZIP compression method (${method}) for "${safeName}".`);
     }

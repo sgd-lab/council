@@ -169,6 +169,10 @@ export default function DraftAuditPanel({
   useEffect(() => {
     activeSessionIdRef.current = session.id;
     const controller = new AbortController();
+    pdfUploadAbortRef.current?.abort();
+    pdfUploadAbortRef.current = null;
+    setUploadingPdfs(false);
+    setPdfUploadProgress(null);
     stopActiveStream();
     stopActivePreflightStream();
     setAudits([]);

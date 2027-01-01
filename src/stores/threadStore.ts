@@ -187,7 +187,17 @@ export const useThreadStore = create<ThreadStoreState>((set) => ({
   setResearchSkills: (next) =>
     set((s) => ({ researchSkills: resolveUpdater(s.researchSkills, next) })),
   setBlockTier4Default: (next) =>
-    set((s) => ({ blockTier4Default: resolveUpdater(s.blockTier4Default, next) })),
+    set((s) => {
+      const resolved = resolveUpdater(s.blockTier4Default, next);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(TIER4_DEFAULT_KEY, String(resolved));
+        } catch {
+          // ignore localStorage quota/privacy errors
+        }
+      }
+      return { blockTier4Default: resolved };
+    }),
 
   setSelectedChannel: (next) =>
     set((s) => ({ selectedChannel: resolveUpdater(s.selectedChannel, next) })),

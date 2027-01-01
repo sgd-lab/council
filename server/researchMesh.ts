@@ -428,7 +428,7 @@ async function fetchWithTimeout(
   const onAbort = () => controller.abort();
   externalSignal?.addEventListener('abort', onAbort, { once: true });
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetch(url, { redirect: 'manual', ...init, signal: controller.signal });
   } finally {
     clearTimeout(timer);
     externalSignal?.removeEventListener('abort', onAbort);
@@ -1827,6 +1827,15 @@ export async function executeUrlExtract(params: {
   }
 
   if (params.provider === 'context_dev') {
+    if (!isSafeExternalUrl(params.url)) {
+      return {
+        url: params.url,
+        usedProvider: 'context_dev',
+        title: params.url,
+        markdown: '',
+        latencyMs: 0,
+      };
+    }
     const readerUrl = `https://r.context.dev/${params.url}`;
     const headers: Record<string, string> = {
       Accept: 'text/markdown, text/plain, application/json;q=0.8',

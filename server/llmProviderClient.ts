@@ -2090,17 +2090,38 @@ export async function streamUniversalLlmCompletion(
 
 function isBlockedCloudMetadataUrl(urlStr: string): boolean {
   try {
-    const host = new URL(urlStr).hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    return (
+    const parsed = new URL(urlStr);
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (
       host === '169.254.169.254' ||
       host === '169.254.170.2' ||
+      host.startsWith('169.254.') ||
+      host.startsWith('::ffff:169.254.') ||
+      host.startsWith('::ffff:a9fe:') ||
       host === 'fd00:ec2::254' ||
       host === 'metadata.google.internal' ||
       host === 'metadata.goog' ||
       host.endsWith('.metadata.google.internal')
-    );
+    ) {
+      return true;
+    }
+    // Reject obfuscated single-integer / hex / octal IPv4 forms (e.g., 2852039166 or 0xa9fea9fe)
+    const rawHostMatch = urlStr.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/(?:[^/@]*@)?([^/:?#]+)/);
+    const rawHost = rawHostMatch?.[1]?.toLowerCase() ?? '';
+    if (/^(?:0x[0-9a-f]+|0[0-7]+|\d+)$/.test(rawHost)) {
+      return true;
+    }
+    return false;
   } catch {
     return true;
+  }
+}
+
+function isSameUrlOrigin(urlA: string, urlB: string): boolean {
+  try {
+    return new URL(urlA).origin === new URL(urlB).origin;
+  } catch {
+    return false;
   }
 }
 
@@ -2688,7 +2709,7 @@ export async function testApiKeyConnection(
     }
     let effectiveKey = candidateKey?.trim() || '';
     if (!effectiveKey && key) {
-      const sameOrigin = !candidateBaseUrl || (storedBaseUrl && new URL(baseUrl).origin === new URL(storedBaseUrl).origin);
+      const sameOrigin = !candidateBaseUrl || (Boolean(storedBaseUrl) && isSameUrlOrigin(baseUrl, storedBaseUrl));
       if (sameOrigin) {
         effectiveKey = key;
       }
@@ -2744,7 +2765,7 @@ export async function testApiKeyConnection(
             message: 'Blocked cloud metadata endpoint.',
           };
         }
-        if (candidateBaseUrl && !candidateKey?.trim() && new URL(targetBase).origin !== new URL(defaultBase).origin) {
+        if (candidateBaseUrl && !candidateKey?.trim() && !isSameUrlOrigin(targetBase, defaultBase)) {
           return {
             ok: false,
             providerId,

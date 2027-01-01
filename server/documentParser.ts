@@ -209,13 +209,18 @@ function buildDoclingPagesFromResponse(data: DoclingConvertResponse, filename: s
 
 async function tryParseWithDoclingSidecar(buffer: Buffer, filename: string, mimeType: string): Promise<{ pages: ParsedPageWithSpans[]; title?: string } | null> {
   const baseUrl = process.env.DOCLING_API_URL?.trim();
-  if (!baseUrl) return null;
+  if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
   try {
     const form = new FormData();
     form.append('files', new Blob([new Uint8Array(buffer)], { type: mimeType }), filename);
-    const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/v1/convert/file`, { method: 'POST', body: form, signal: controller.signal });
+    const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/v1/convert/file`, {
+      method: 'POST',
+      body: form,
+      redirect: 'error',
+      signal: controller.signal,
+    });
     if (!res.ok) return null;
     const data = (await res.json()) as DoclingConvertResponse;
     const pages = buildDoclingPagesFromResponse(data, filename);
@@ -445,7 +450,8 @@ export async function parsePdfBufferLocally(buffer: Buffer, filename: string): P
     } catch { metaTitle = undefined; }
 
     const pages: ParsedPageWithSpans[] = [], scannedPageNumbers: number[] = [];
-    for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum += 1) {
+    const maxPdfPages = Math.min(pdfDoc.numPages, 500);
+    for (let pageNum = 1; pageNum <= maxPdfPages; pageNum += 1) {
       const page = await pdfDoc.getPage(pageNum);
       const viewport = page.getViewport({ scale: 1.0 });
       const pageW = Math.max(1, viewport.width), pageH = Math.max(1, viewport.height);
@@ -527,9 +533,9 @@ export async function parseDocxBufferLocally(buffer: Buffer, fallbackTitle: stri
 
 export function parseXlsxBufferLocally(buffer: Buffer, fallbackTitle: string): { pages: ParsedPageWithSpans[]; tables: VaultExtractedTable[] } {
   const XLSX = getXlsx();
-  const workbook = XLSX.read(buffer, { type: 'buffer' });
+  const workbook = XLSX.read(buffer, { type: 'buffer', sheetRows: 500 });
   const pages: ParsedPageWithSpans[] = [], tables: VaultExtractedTable[] = [];
-  workbook.SheetNames.forEach((sheetName, idx) => {
+  workbook.SheetNames.slice(0, 20).forEach((sheetName, idx) => {
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) return;
     const nonEmptyRows = XLSX.utils

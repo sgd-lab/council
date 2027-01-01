@@ -274,6 +274,8 @@ export default function App() {
       const target = ev.target;
       if (target instanceof Element && target.closest('[data-testid="paste-preview-drawer"]')) return;
       if (target instanceof HTMLInputElement && target.type !== 'file') return;
+      if (target instanceof HTMLTextAreaElement) return;
+      if (target instanceof HTMLElement && target.isContentEditable) return;
       const files = extractClipboardFiles(ev.clipboardData);
       if (files.length === 0) return;
       ev.preventDefault();

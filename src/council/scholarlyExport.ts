@@ -169,7 +169,7 @@ export function exportEvidenceToBibTeX(
     else if (entryType === 'book' && ev.venue) fields.push(['publisher', escapeBibTeXField(ev.venue)]);
     else if (entryType === 'techreport') fields.push(['institution', escapeBibTeXField(ev.venue || extractDomainShort(ev.url).toUpperCase())]);
     else if (ev.venue) fields.push(['howpublished', escapeBibTeXField(ev.venue)]);
-    const sanitizeBibUri = (raw: string) => raw.trim().replace(/[{}\r\n]/g, '');
+    const sanitizeBibUri = (raw: string) => raw.trim().replace(/[{}\\%\r\n]/g, '');
     if (ev.doi) fields.push(['doi', sanitizeBibUri(ev.doi)]);
     if (ev.arxivId) fields.push(['eprint', sanitizeBibUri(ev.arxivId)], ['archivePrefix', 'arXiv']);
     if (ev.pmid) fields.push(['note', `PMID: ${sanitizeBibUri(ev.pmid)}`]);
@@ -179,12 +179,19 @@ export function exportEvidenceToBibTeX(
   return { bibtex: `${header}\n${entries.join('\n\n')}\n`, keyByEvidenceId };
 }
 
+const DANGEROUS_TEX_PRIMITIVE_RE =
+  /\\(?:write18|immediate|input|include|openin|openout|read|catcode|csname|endcsname|special|directlua|luaexec|ShellEscape)\b/gi;
+
+function sanitizeTeXMathContent(raw: string): string {
+  return raw.replace(DANGEROUS_TEX_PRIMITIVE_RE, (m) => `\\text{${m.slice(1)}}`);
+}
+
 function tokenizeInlineMath(line: string, tag: string): { text: string; tokens: string[] } {
   const tokens: string[] = [];
   const push = (val: string) => { tokens.push(val); return `@@${tag}${tokens.length - 1}@@`; };
   const text = line
-    .replace(/\\\((.+?)\\\)/g, (_m, expr: string) => push(`$${expr.trim()}$`))
-    .replace(/(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$/g, (full, expr: string) => (CURRENCY_EXPR_RE.test(expr) ? full : push(`$${expr}$`)));
+    .replace(/\\\((.+?)\\\)/g, (_m, expr: string) => push(`$${sanitizeTeXMathContent(expr.trim())}$`))
+    .replace(/(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$/g, (full, expr: string) => (CURRENCY_EXPR_RE.test(expr) ? full : push(`$${sanitizeTeXMathContent(expr)}$`)));
   return { text, tokens };
 }
 
@@ -366,7 +373,7 @@ export function exportReportToLaTeX(
       while (i < lines.length && !lines[i].trim().startsWith('```')) { fenceLines.push(lines[i]); i += 1; }
       i += 1;
       if (fenceLang === 'math' || fenceLang === 'latex' || fenceLang === 'tex') {
-        bodyBlocks.push(`\\[\n${fenceLines.join('\n').trim()}\n\\]`);
+        bodyBlocks.push(`\\[\n${sanitizeTeXMathContent(fenceLines.join('\n').trim())}\n\\]`);
       } else if (fenceLang.startsWith('council-')) {
         figureCounter += 1;
         const fig = parseVisualFenceForExport(fenceLines.join('\n'), figureCounter);
@@ -392,7 +399,7 @@ export function exportReportToLaTeX(
           ...fallbackLines, '  }', `  \\caption{${escapeTeXText(fig.caption)}${citeSuffix}}`, `  \\label{${fig.slug}}`, '\\end{figure}',
         ].join('\n'));
       } else {
-        const safeVerbatim = fenceLines.join('\n').replace(/\\end\{verbatim\}/g, '\\end{verbat-im}');
+        const safeVerbatim = fenceLines.join('\n').replace(/\\end\s*\{\s*verbatim\s*\}/gi, '\\end{verbat-im}');
         bodyBlocks.push(`\\begin{verbatim}\n${safeVerbatim}\n\\end{verbatim}`);
       }
       continue;

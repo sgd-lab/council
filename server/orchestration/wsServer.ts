@@ -49,6 +49,14 @@ function isLoopbackHostname(hostname: string): boolean {
 }
 
 function isAllowedWsOrigin(req: IncomingMessage): boolean {
+  const hostHeader = String(req.headers.host ?? '').trim().toLowerCase();
+  const requestHostname = hostHeader.startsWith('[')
+    ? hostHeader.slice(1, hostHeader.indexOf(']'))
+    : hostHeader.split(':')[0] ?? '';
+  const allowRemoteBind = process.env.COUNCIL_ALLOW_REMOTE_ORIGIN === '1' || process.env.COUNCIL_ALLOW_REMOTE_ORIGIN === 'true';
+  if (requestHostname && !isLoopbackHostname(requestHostname) && !allowRemoteBind) {
+    return false;
+  }
   const originHeader = req.headers.origin;
   if (!originHeader) return true;
   try {
@@ -57,21 +65,27 @@ function isAllowedWsOrigin(req: IncomingMessage): boolean {
       return false;
     }
     const originHost = parsedOrigin.hostname.toLowerCase();
-    const hostHeader = String(req.headers.host ?? '').trim().toLowerCase();
-    const requestHostname = hostHeader.startsWith('[')
-      ? hostHeader.slice(1, hostHeader.indexOf(']'))
-      : hostHeader.split(':')[0] ?? '';
-    if (requestHostname && originHost === requestHostname) {
-      return true;
+    if (isLoopbackHostname(originHost)) {
+      return !requestHostname || isLoopbackHostname(requestHostname);
     }
-    return isLoopbackHostname(originHost) && (!requestHostname || isLoopbackHostname(requestHostname));
+    return allowRemoteBind && Boolean(requestHostname) && originHost === requestHostname;
   } catch {
     return false;
   }
 }
 
+const MAX_WS_BUFFERED_BYTES = 8 * 1024 * 1024;
+
 function sendJson(ws: WebSocket, payload: unknown): void {
   if (ws.readyState !== 1 /* OPEN */) return;
+  if (ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
+    try {
+      ws.close(1011, 'Backpressure exceeded');
+    } catch {
+      // Socket may have closed concurrently.
+    }
+    return;
+  }
   try {
     ws.send(JSON.stringify(payload));
   } catch {

@@ -422,7 +422,11 @@ export class ExtractionQueueStore {
       }
       db.exec('COMMIT');
     } catch (err) {
-      db.exec('ROLLBACK');
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // already rolled back
+      }
       throw err;
     }
 

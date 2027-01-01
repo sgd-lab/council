@@ -55,6 +55,7 @@ function sleepAsyncMs(ms: number): Promise<void> {
 export interface RenameRetryOptions {
   maxRetries?: number;
   baseDelayMs?: number;
+  mode?: number;
 }
 
 export function renameWithRetrySync(
@@ -121,10 +122,26 @@ export function atomicWriteFileSyncWithRetry(
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   atomicSeq = (atomicSeq + 1) % 1_000_000;
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${atomicSeq}.tmp`;
-  if (typeof content === 'string') {
-    fs.writeFileSync(tmpPath, content, 'utf8');
-  } else {
-    fs.writeFileSync(tmpPath, content);
+  try {
+    if (typeof content === 'string') {
+      fs.writeFileSync(tmpPath, content, options?.mode !== undefined ? { encoding: 'utf8', mode: options.mode } : 'utf8');
+    } else {
+      fs.writeFileSync(tmpPath, content, options?.mode !== undefined ? { mode: options.mode } : undefined);
+    }
+    if (options?.mode !== undefined) {
+      try {
+        fs.chmodSync(tmpPath, options.mode);
+      } catch {
+        // ignore chmod failures on filesystems without POSIX permissions
+      }
+    }
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // best-effort cleanup
+    }
+    throw err;
   }
   renameWithRetrySync(tmpPath, filePath, options);
 }
@@ -137,10 +154,30 @@ export async function atomicWriteFileAsyncWithRetry(
   await fsPromises.mkdir(path.dirname(filePath), { recursive: true });
   atomicSeq = (atomicSeq + 1) % 1_000_000;
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${atomicSeq}.tmp`;
-  if (typeof content === 'string') {
-    await fsPromises.writeFile(tmpPath, content, 'utf8');
-  } else {
-    await fsPromises.writeFile(tmpPath, content);
+  try {
+    if (typeof content === 'string') {
+      await fsPromises.writeFile(
+        tmpPath,
+        content,
+        options?.mode !== undefined ? { encoding: 'utf8', mode: options.mode } : 'utf8',
+      );
+    } else {
+      await fsPromises.writeFile(
+        tmpPath,
+        content,
+        options?.mode !== undefined ? { mode: options.mode } : undefined,
+      );
+    }
+    if (options?.mode !== undefined) {
+      try {
+        await fsPromises.chmod(tmpPath, options.mode);
+      } catch {
+        // ignore chmod failures on filesystems without POSIX permissions
+      }
+    }
+  } catch (err) {
+    await fsPromises.unlink(tmpPath).catch(() => undefined);
+    throw err;
   }
   await renameWithRetryAsync(tmpPath, filePath, options);
 }

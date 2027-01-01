@@ -259,16 +259,23 @@ export function normalizeCustomWordEntries(
   raw: ReadonlyArray<string | SpeechCustomWordEntry> | undefined,
 ): SpeechCustomWordEntry[] {
   if (!Array.isArray(raw) || raw.length === 0) return [];
+  const MAX_ENTRIES = 100;
+  const MAX_ALIASES = 8;
+  const MAX_LEN = 64;
   const out: SpeechCustomWordEntry[] = [];
   for (const item of raw) {
+    if (out.length >= MAX_ENTRIES) break;
     if (typeof item === 'string') {
-      const term = item.replace(/\s+/g, ' ').trim();
+      const term = item.replace(/\s+/g, ' ').trim().slice(0, MAX_LEN);
       if (term) out.push({ term, aliases: [] });
     } else if (item && typeof item.term === 'string') {
-      const term = item.term.replace(/\s+/g, ' ').trim();
+      const term = item.term.replace(/\s+/g, ' ').trim().slice(0, MAX_LEN);
       if (!term) continue;
       const aliases = Array.isArray(item.aliases)
-        ? item.aliases.filter((a: unknown): a is string => typeof a === 'string' && a.trim().length > 0)
+        ? item.aliases
+            .filter((a: unknown): a is string => typeof a === 'string' && a.trim().length > 0)
+            .slice(0, MAX_ALIASES)
+            .map((a: string) => a.replace(/\s+/g, ' ').trim().slice(0, MAX_LEN))
         : [];
       out.push({ term, aliases });
     }

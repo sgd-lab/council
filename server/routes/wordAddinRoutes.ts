@@ -132,6 +132,7 @@ function isAllowedLoopbackOrigin(origin: string | undefined): boolean {
   if (!origin) return false;
   try {
     const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
     const host = parsed.hostname.toLowerCase();
     return host === '127.0.0.1' || host === 'localhost' || host === '[::1]';
   } catch {

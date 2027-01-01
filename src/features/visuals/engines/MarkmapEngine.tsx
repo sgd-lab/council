@@ -64,7 +64,11 @@ function sanitizeMarkmapNodeHtml(html: string): string {
             child.setAttribute('target', '_blank');
           }
         } else if (name === 'style') {
-          if (/url\s*\(|expression\s*\(|javascript:/i.test(val)) {
+          if (
+            /url\s*\(|expression\s*\(|javascript:|(?:^|;)\s*(?:position|z-index|inset|top|left|right|bottom|fixed|clip-path)\s*:/i.test(
+              val,
+            )
+          ) {
             child.removeAttribute(attr.name);
           }
         } else if (

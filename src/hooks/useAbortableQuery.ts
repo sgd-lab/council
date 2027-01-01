@@ -139,18 +139,28 @@ function isAbortLikeError(err: unknown): boolean {
   return candidate.name === 'AbortError' || candidate.code === 'ABORT_ERR';
 }
 
+function isSameOriginRequestUrl(url: string): boolean {
+  if (typeof window === 'undefined') return url.startsWith('/');
+  try {
+    return new URL(url, window.location.origin).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
 export function createAbortableJsonFetcher<T>(
   url: string,
   init?: Omit<RequestInit, 'signal'>,
 ): (signal: AbortSignal) => Promise<T> {
   return async (signal: AbortSignal): Promise<T> => {
+    const baseHeaders = {
+      Accept: 'application/json',
+      ...(init?.headers ?? {}),
+    };
     const res = await fetch(url, {
       ...init,
       signal,
-      headers: buildAuthHeaders({
-        Accept: 'application/json',
-        ...(init?.headers ?? {}),
-      }),
+      headers: isSameOriginRequestUrl(url) ? buildAuthHeaders(baseHeaders) : baseHeaders,
     });
     if (!res.ok) {
       let msg = `Request failed with status ${res.status}`;

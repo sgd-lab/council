@@ -968,7 +968,7 @@ function restoreFullBackupInner(
       } else if (entryPath === 'secrets/provider_keys.json') {
         if (options.restoreKeys === true) {
           fs.mkdirSync(path.dirname(keyVaultPath), { recursive: true });
-          atomicWriteFileSyncWithRetry(keyVaultPath, data);
+          atomicWriteFileSyncWithRetry(keyVaultPath, data, { mode: 0o600 });
           keysRestored = true;
           restoredFiles += 1;
         }

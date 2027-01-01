@@ -1,5 +1,15 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { isSafeExternalUrl } from '../../council/protocol';
+function isSafeLinkHref(rawUrl: string | undefined): boolean {
+  const trimmed = (rawUrl ?? '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
 import {
   ArrowUpRight,
   ChevronRight,
@@ -519,7 +529,7 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
                         {ev.sources && ev.sources.length > 0 && (
                           <div className="flex flex-wrap items-center gap-1 pl-4">
                             {ev.sources.slice(0, 4).map((src, idx) =>
-                              isSafeExternalUrl(src.url) ? (
+                              isSafeLinkHref(src.url) ? (
                                 <a
                                   key={`${ev.id}-src-${idx}`}
                                   href={src.url}

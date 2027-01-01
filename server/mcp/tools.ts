@@ -973,8 +973,14 @@ export function createCouncilMcpTools(context: CouncilMcpToolContext = {}): McpT
 
       const targetModel = model || context.defaultModel || 'gemini-2.5-flash';
       const targetProvider = getProviderFromModelId(targetModel);
-      const isLocalTarget =
-        providerModeRaw === 'local_only' || isStrictlyLocalLlmTarget(targetProvider);
+      const targetIsStrictlyLocal = isStrictlyLocalLlmTarget(targetProvider);
+      if (providerModeRaw === 'local_only' && model && !targetIsStrictlyLocal) {
+        throw new McpRpcError(
+          JsonRpcErrorCode.INVALID_PARAMS,
+          `providerMode="local_only" cannot be combined with cloud model "${targetModel}" (${targetProvider}).`,
+        );
+      }
+      const isLocalTarget = targetIsStrictlyLocal;
 
       if (isAirGapEnabled() && !isLocalTarget) {
         throw new McpRpcError(

@@ -900,10 +900,16 @@ export function syncOverleafGitFolder(options: OverleafGitSyncOptions): Overleaf
   const bibPath = resolveSafeChildPath(repoDir, bibFilename);
 
   if (options.initGitIfMissing && !fs.existsSync(path.join(repoDir, '.git'))) {
-    execFileSync('git', ['init'], {
-      cwd: repoDir,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    execFileSync(
+      'git',
+      ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', 'init'],
+      {
+        cwd: repoDir,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 15_000,
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: '' },
+      },
+    );
   }
 
   let importedManuscript: OverleafImportedManuscript | null = null;
@@ -1056,7 +1062,15 @@ export async function syncOverleafGitFolderAsync(
       hasGit = false;
     }
     if (!hasGit) {
-      await execFileAsync('git', ['init'], { cwd: repoDir });
+      await execFileAsync(
+        'git',
+        ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', 'init'],
+        {
+          cwd: repoDir,
+          timeout: 15_000,
+          env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: '' },
+        },
+      );
     }
   }
 

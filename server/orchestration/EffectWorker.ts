@@ -307,7 +307,22 @@ export class EffectWorker {
         continue;
       }
 
-      if (signal.aborted) return;
+      if (signal.aborted) {
+        for (const effect of claimed) {
+          try {
+            await this.outbox.retry({
+              effectId: effect.id,
+              workerId: this.workerId,
+              error: 'Worker aborted before dispatch; requeued immediately.',
+              delayMs: 0,
+              lane,
+            });
+          } catch {
+            // best-effort release on shutdown
+          }
+        }
+        return;
+      }
 
       for (const effect of claimed) {
         activeSlots += 1;

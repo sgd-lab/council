@@ -1747,6 +1747,7 @@ export function getLibraryDb(): DatabaseSync {
       store.materializeToFile(workingPath, { fsync: false });
     }
     const db = new DatabaseSync(workingPath);
+    dbInstance = db;
     if (isFreshStore) {
       db.exec(`PRAGMA page_size = ${store.getPageSize()};`);
     }
@@ -1765,6 +1766,18 @@ export function getLibraryDb(): DatabaseSync {
     }
     return db;
   } catch (err) {
+    if (dbInstance) {
+      try {
+        dbInstance.close();
+      } catch {
+        void 0;
+      }
+      dbInstance = null;
+      dbInstancePath = null;
+      encryptedPageStore = null;
+      encryptedWorkingFilePath = null;
+      activeEncryptionMode = 'plaintext';
+    }
     try {
       store.close();
     } catch {
@@ -2389,9 +2402,10 @@ function buildDocumentsWhereClause(filter: {
   }
   const searchRaw = (filter.search ?? filter.q ?? '').trim();
   if (searchRaw) {
-    const q = `%${searchRaw.toLowerCase()}%`;
+    const escapedSearch = searchRaw.toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`);
+    const q = `%${escapedSearch}%`;
     where.push(
-      "(LOWER(d.title) LIKE ? OR LOWER(d.filename) LIKE ? OR LOWER(COALESCE(d.doi, '')) LIKE ? OR LOWER(COALESCE(d.venue, '')) LIKE ? OR LOWER(d.authors_json) LIKE ? OR LOWER(d.tags_json) LIKE ?)",
+      "(LOWER(d.title) LIKE ? ESCAPE '\\' OR LOWER(d.filename) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(d.doi, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(d.venue, '')) LIKE ? ESCAPE '\\' OR LOWER(d.authors_json) LIKE ? ESCAPE '\\' OR LOWER(d.tags_json) LIKE ? ESCAPE '\\')",
     );
     params.push(q, q, q, q, q, q);
   }
@@ -3683,10 +3697,11 @@ export function hybridSearchLibrary(params: HybridSearchLibraryParams): HybridSe
   }
 
   if (ftsOrder.length === 0) {
-    const likePattern = `%${queryLower.slice(0, 64)}%`;
+    const escapedLike = queryLower.slice(0, 64).replace(/[\\%_]/g, (ch) => `\\${ch}`);
+    const likePattern = `%${escapedLike}%`;
     const likeSql = allowedDocIds
-      ? `SELECT id FROM document_chunks WHERE LOWER(text) LIKE ? AND doc_id IN (${allowedDocIds.map(() => '?').join(',')}) LIMIT 40`
-      : `SELECT id FROM document_chunks WHERE LOWER(text) LIKE ? LIMIT 40`;
+      ? `SELECT id FROM document_chunks WHERE LOWER(text) LIKE ? ESCAPE '\\' AND doc_id IN (${allowedDocIds.map(() => '?').join(',')}) LIMIT 40`
+      : `SELECT id FROM document_chunks WHERE LOWER(text) LIKE ? ESCAPE '\\' LIMIT 40`;
     const likeRows = (allowedDocIds ? db.prepare(likeSql) : prepareCached(db, likeSql)).all(
       likePattern,
       ...(allowedDocIds ?? []),

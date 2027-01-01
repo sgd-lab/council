@@ -45,7 +45,20 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), BLOB_REVOKE_DELAY_MS);
 }
 
+function isSameOriginUrl(url: string): boolean {
+  if (typeof window === 'undefined') return url.startsWith('/');
+  try {
+    const parsed = new URL(url, window.location.origin);
+    return parsed.origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
 export function triggerDataUrlDownload(dataUrl: string, filename: string): void {
+  if (!/^data:/i.test(String(dataUrl ?? '').trim())) {
+    throw new Error('triggerDataUrlDownload only accepts data: URLs.');
+  }
   const link = document.createElement('a');
   link.href = dataUrl;
   link.download = filename;
@@ -61,14 +74,12 @@ export async function downloadFromUrl(
   fallbackFilename: string,
   init?: RequestInit,
 ): Promise<{ filename: string; bytes: number }> {
-  const res = await fetch(
-    url,
-    withAuthFetchInit({
-      cache: 'no-store',
-      credentials: 'same-origin',
-      ...init,
-    }),
-  );
+  const baseInit: RequestInit = {
+    cache: 'no-store',
+    credentials: 'same-origin',
+    ...init,
+  };
+  const res = await fetch(url, isSameOriginUrl(url) ? withAuthFetchInit(baseInit) : baseInit);
 
   if (!res.ok) {
     let detail = `Export failed (${res.status})`;

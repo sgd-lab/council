@@ -466,7 +466,7 @@ export async function runSynthesisStage(
         for (const rec of vaultEvidence) branchEvMap.set(rec.id, rec);
         for (const id of branchIds) {
           const rec = chapterEvidenceById.get(id);
-          if (rec && !rec.isRetracted) branchEvMap.set(rec.id, rec);
+          if (rec && !rec.isRetracted && !rec.tierBlocked) branchEvMap.set(rec.id, rec);
         }
         if (branchEvMap.size < 6) {
           for (const rec of synthesisEvidence) {

@@ -415,7 +415,8 @@ export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set
       });
 
       if (!socket || socket.readyState !== 1) {
-        if (get().status === 'idle') {
+        const status = get().status;
+        if (status === 'idle' || status === 'closed') {
           get().connect();
         }
         return;

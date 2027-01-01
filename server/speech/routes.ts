@@ -330,7 +330,9 @@ export function createSpeechRouter(options?: SpeechRouterOptions): Router {
         if (typeof body.contextPrompt === 'string') contextPrompt = body.contextPrompt;
         if (typeof body.correctionCue === 'string') correctionCue = body.correctionCue;
         if (typeof body.councilId === 'string') councilId = body.councilId;
-        if (typeof body.budgetCapUsd === 'number') budgetCapUsd = body.budgetCapUsd;
+        if (typeof body.budgetCapUsd === 'number' && Number.isFinite(body.budgetCapUsd) && body.budgetCapUsd >= 0) {
+          budgetCapUsd = body.budgetCapUsd;
+        }
       }
 
       const abortController = new AbortController();

@@ -498,10 +498,11 @@ export function estimateCallCostUsd(params: {
   if (pricing.pricingSource === 'local_free') {
     return { estimatedCostUsd: 0, pricingSource: 'local_free' };
   }
-  const prompt = Math.max(0, params.promptTokens);
-  const cached = Math.min(prompt, Math.max(0, params.cachedTokens ?? 0));
+  const prompt = Number.isFinite(params.promptTokens) ? Math.max(0, params.promptTokens) : 0;
+  const rawCached = Number.isFinite(params.cachedTokens) ? Math.max(0, params.cachedTokens!) : 0;
+  const cached = Math.min(prompt, rawCached);
   const uncachedPrompt = Math.max(0, prompt - cached);
-  const completion = Math.max(0, params.completionTokens);
+  const completion = Number.isFinite(params.completionTokens) ? Math.max(0, params.completionTokens) : 0;
 
   const rawCost =
     (uncachedPrompt * pricing.inputPer1M +
@@ -520,7 +521,7 @@ export function estimateProviderPrefixSavingsUsd(params: {
   model: string;
   cachedTokens: number;
 }): number {
-  const cached = Math.max(0, params.cachedTokens);
+  const cached = Number.isFinite(params.cachedTokens) ? Math.max(0, params.cachedTokens) : 0;
   if (cached <= 0) return 0;
   const pricing = lookupModelPricing(params.provider, params.model);
   if (pricing.pricingSource === 'local_free') return 0;
@@ -1383,8 +1384,8 @@ export function recordSessionLlmUsage(params: {
 
   const cachedTokens = Math.min(promptTokens, rawCachedTokens);
   const totalTokens =
-    params.usage?.totalTokens && params.usage.totalTokens >= promptTokens + completionTokens
-      ? params.usage.totalTokens
+    Number.isFinite(params.usage?.totalTokens) && params.usage!.totalTokens! >= promptTokens + completionTokens
+      ? params.usage!.totalTokens!
       : promptTokens + completionTokens;
 
   const { estimatedCostUsd, pricingSource } = estimateCallCostUsd({

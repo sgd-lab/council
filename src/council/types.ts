@@ -2402,7 +2402,7 @@ export interface McpServerStatusResponse {
   airGapActive: boolean;
   endpointPath: string;
   stdioCommand: string;
-  rateLimiterStats: {
+  rateLimiterStats?: {
     maxRpm: number;
     maxConcurrency: number;
     windowMs: number;

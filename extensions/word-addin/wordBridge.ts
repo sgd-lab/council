@@ -116,6 +116,9 @@ export interface CouncilWordBridgeConfig {
 
 export function assertLoopbackBaseUrl(rawBaseUrl: string): string {
   const parsed = new URL(rawBaseUrl);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Council Word Add-in only allows http/https baseUrl, received "${rawBaseUrl}".`);
+  }
   const host = parsed.hostname.toLowerCase();
   if (host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]') {
     throw new Error(`Council Word Add-in only allows loopback baseUrl, received "${rawBaseUrl}".`);

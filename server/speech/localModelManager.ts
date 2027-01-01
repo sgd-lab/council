@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline as streamPipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
 import { AirGapViolationError, isAirGapEnabled } from '../airGapGuard';
@@ -531,13 +531,25 @@ export class LocalSpeechModelManager {
         },
       });
 
+      const MAX_DECOMPRESSED_MODEL_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB safety ceiling
+      let writtenBytes = 0;
+      const byteLimiter = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          writtenBytes += chunk.length;
+          if (writtenBytes > MAX_DECOMPRESSED_MODEL_BYTES) {
+            callback(new Error(`Downloaded file exceeded maximum allowed size (${MAX_DECOMPRESSED_MODEL_BYTES} bytes).`));
+            return;
+          }
+          callback(null, chunk);
+        },
+      });
       const writeStream = fs.createWriteStream(partPath);
       if (params.gunzip) {
-        await streamPipeline(progressReadable, createGunzip(), writeStream, {
+        await streamPipeline(progressReadable, createGunzip(), byteLimiter, writeStream, {
           signal: requestController.signal,
         });
       } else {
-        await streamPipeline(progressReadable, writeStream, {
+        await streamPipeline(progressReadable, byteLimiter, writeStream, {
           signal: requestController.signal,
         });
       }

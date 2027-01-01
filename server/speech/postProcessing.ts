@@ -13,6 +13,7 @@ import { isProviderConfiguredInStore } from '../providerKeyStore';
 import { applySpeechAliases } from './customWords';
 import {
   CloudSpeechError,
+  isLocalSpeechProviderId,
   normalizeCustomWordEntries,
   type SpeechCustomWordEntry,
   type SpeechProviderId,
@@ -143,6 +144,13 @@ export class SpeechPostProcessing {
       return { text: applySpeechAliases(input.transcript, customWords) };
     }
 
+    const llmProvider = getProviderFromModelId(selectedModel);
+    const isLocalLlm = llmProvider === 'ollama' || llmProvider === 'lmstudio';
+    if (input.provider && isLocalSpeechProviderId(input.provider) && !isLocalLlm) {
+      // Preserve offline/local privacy: never silently ship local STT transcripts to cloud LLMs.
+      return { text: applySpeechAliases(input.transcript, customWords) };
+    }
+
     const instructions = input.instructions?.trim() || DEFAULT_SPEECH_POST_PROCESSING_PROMPT;
     const prompt = buildTranscriptionPostProcessingPrompt(
       instructions,
@@ -150,8 +158,6 @@ export class SpeechPostProcessing {
       input.draft,
       input.correctionCue,
     );
-
-    const llmProvider = getProviderFromModelId(selectedModel);
     try {
       const result = await this.callModelFn({
         model: selectedModel,

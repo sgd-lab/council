@@ -49,6 +49,8 @@ export const DEFAULT_CUSTOM_CSL_RULES: CustomCslParsedRules = {
   bibliographyHeading: 'References',
 };
 
+const SAFE_CUSTOM_CSL_STYLE_ID_RE = /^custom:[a-z0-9][a-z0-9._-]{0,63}$/;
+
 export function isCustomCslStyleId(styleId: string): boolean {
-  return typeof styleId === 'string' && styleId.trim().toLowerCase().startsWith('custom:');
+  return typeof styleId === 'string' && SAFE_CUSTOM_CSL_STYLE_ID_RE.test(styleId.trim().toLowerCase());
 }

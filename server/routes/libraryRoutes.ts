@@ -549,6 +549,10 @@ export function createLibraryRouter(): express.Router {
         res.status(400).json({ error: 'Provide at least one document id to delete.' });
         return;
       }
+      if (ids.length > 500) {
+        res.status(400).json({ error: 'Batch delete is limited to at most 500 document ids per request.' });
+        return;
+      }
       const existingIds = Array.from(new Set(ids.filter(Boolean))).filter((id) => hasLibraryDocument(id));
       const deleted = batchDeleteLibraryDocuments(ids);
       if (deleted > 0 && existingIds.length > 0) {
@@ -617,6 +621,7 @@ export function createLibraryRouter(): express.Router {
         return;
       }
       const safeName = exported.filename.replace(/["\\\r\n]/g, '_');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Type', exported.contentType);
       res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
       res.status(200).send(exported.content);

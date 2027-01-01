@@ -333,6 +333,14 @@ export class StdioFrameDecoder {
           this.discardBytes(headerInfo.separatorLength);
           this.resetFrameScanState();
 
+          const clMatches = headerText.match(/content-length\s*:\s*\d+/gi);
+          if (clMatches && clMatches.length > 1) {
+            this.reset();
+            throw new McpRpcError(
+              JsonRpcErrorCode.INVALID_REQUEST,
+              'Duplicate Content-Length headers in MCP frame.',
+            );
+          }
           const match = headerText.match(/content-length\s*:\s*(\d+)/i);
           if (!match) {
             frames.push({ raw: headerText, mode: 'content-length' });
@@ -991,6 +999,13 @@ export class CouncilMcpServer {
       );
     }
 
-    return handler.read();
+    const lease = this.rateLimiter
+      ? this.rateLimiter.acquire(this.defaultClientId, 'resources/read')
+      : null;
+    try {
+      return await handler.read();
+    } finally {
+      lease?.release();
+    }
   }
 }

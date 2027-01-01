@@ -195,6 +195,9 @@ export function toFloat32Pcm16k(
   encoding: 'pcm_s16le' | 'wav' | 'float32' = 'pcm_s16le',
   sampleRate: number = SPEECH_SAMPLE_RATE,
 ): Float32Array {
+  if (!Number.isFinite(sampleRate) || sampleRate < 8_000 || sampleRate > 192_000) {
+    throw new Error(`Unsupported audio sampleRate (${sampleRate}); expected 8000..192000 Hz.`);
+  }
   if (encoding === 'wav') {
     const parsed = parseUncompressedWavToFloat32(audio);
     if (!parsed) {

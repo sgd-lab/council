@@ -50,6 +50,7 @@ export function useCopyFeedback(
   const [copied, setCopied] = useState(false);
   const [liveMessage, setLiveMessage] = useState('');
   const timerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -67,11 +68,12 @@ export function useCopyFeedback(
   const copy = useCallback(
     async (text: string, label?: string) => {
       const ok = await writeTextToClipboard(text);
-      if (!ok) return false;
+      if (!ok || !mountedRef.current) return ok;
       clearTimer();
       setCopied(true);
       setLiveMessage(label ? `${label} copied to clipboard` : 'Copied to clipboard');
       timerRef.current = window.setTimeout(() => {
+        if (!mountedRef.current) return;
         setCopied(false);
         setLiveMessage('');
         timerRef.current = null;
@@ -81,7 +83,13 @@ export function useCopyFeedback(
     [clearTimer, resetMs],
   );
 
-  useEffect(() => () => clearTimer(), [clearTimer]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearTimer();
+    };
+  }, [clearTimer]);
 
   return { copied, liveMessage, copy, reset };
 }

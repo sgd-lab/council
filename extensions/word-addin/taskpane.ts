@@ -60,6 +60,7 @@ export class WordTaskpaneController {
   private readonly elements: TaskpaneElements;
   private readonly selectedIds = new Set<string>();
   private lastItems: WordAddinLibraryItem[] = [];
+  private searchSeq = 0;
 
   constructor(bridge: CouncilWordBridge, elements: TaskpaneElements) {
     this.bridge = bridge;
@@ -126,13 +127,16 @@ export class WordTaskpaneController {
   }
 
   async handleSearch(): Promise<void> {
+    const seq = ++this.searchSeq;
     try {
       this.setStatus('Searching local Council library...');
       const result = await this.bridge.searchLibrary(this.elements.searchInput.value);
+      if (seq !== this.searchSeq) return;
       this.lastItems = result.items;
       this.renderResults();
       this.setStatus(`Loaded ${result.items.length} source(s) from Council.`);
     } catch (err) {
+      if (seq !== this.searchSeq) return;
       this.setStatus(err instanceof Error ? err.message : 'Search failed.');
     }
   }

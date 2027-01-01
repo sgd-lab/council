@@ -981,8 +981,9 @@ export function listWritingRecordTimeline(
     params.push(origin);
   }
   if (search) {
-    clauses.push('(section_heading LIKE ? OR model_id LIKE ? OR prompt_summary LIKE ?)');
-    const pattern = `%${search}%`;
+    clauses.push("(section_heading LIKE ? ESCAPE '\\' OR model_id LIKE ? ESCAPE '\\' OR prompt_summary LIKE ? ESCAPE '\\')");
+    const escapedSearch = search.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+    const pattern = `%${escapedSearch}%`;
     params.push(pattern, pattern, pattern);
   }
 

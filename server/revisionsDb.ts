@@ -104,17 +104,26 @@ export function getRevisionsDb(): DatabaseSync {
   closeRevisionsDb();
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   const db = new DatabaseSync(targetPath);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = NORMAL;
-    PRAGMA foreign_keys = ON;
-    PRAGMA busy_timeout = 5000;
-    PRAGMA temp_store = MEMORY;
-    PRAGMA cache_size = -16384;
-    PRAGMA mmap_size = 67108864;
-  `);
-  runMigrations(db, REVISIONS_DB_MIGRATIONS);
-  ensureRevisionsPerfIndexes(db);
+  try {
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA foreign_keys = ON;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA temp_store = MEMORY;
+      PRAGMA cache_size = -16384;
+      PRAGMA mmap_size = 67108864;
+    `);
+    runMigrations(db, REVISIONS_DB_MIGRATIONS);
+    ensureRevisionsPerfIndexes(db);
+  } catch (err) {
+    try {
+      db.close();
+    } catch {
+      void 0;
+    }
+    throw err;
+  }
 
   dbInstance = db;
   dbInstancePath = targetPath;

@@ -45,7 +45,13 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = mem
         return;
       }
       const prev = document.activeElement as HTMLElement | null;
-      requestAnimationFrame(() => searchInputRef.current?.focus() ?? dialogRef.current?.focus());
+      const rafId = requestAnimationFrame(() => {
+        if (searchInputRef.current) {
+          searchInputRef.current.focus();
+        } else {
+          dialogRef.current?.focus();
+        }
+      });
 
       const handleKeyDown = (e: KeyboardEvent) => {
         if (e.key === 'Escape' && !e.defaultPrevented) {
@@ -75,6 +81,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = mem
       };
       window.addEventListener('keydown', handleKeyDown, true);
       return () => {
+        cancelAnimationFrame(rafId);
         window.removeEventListener('keydown', handleKeyDown, true);
         prev?.focus?.();
       };

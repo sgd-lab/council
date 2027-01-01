@@ -578,8 +578,18 @@ export class EncryptedPageStore {
 
     if (!exists || !stat || stat.size === 0) {
       this.fd = fs.openSync(this.filePath, 'w+', 0o600);
-      this.writeHeaderToDisk();
-      fs.fsyncSync(this.fd);
+      try {
+        this.writeHeaderToDisk();
+        fs.fsyncSync(this.fd);
+      } catch (err) {
+        try {
+          fs.closeSync(this.fd);
+        } catch {
+          void 0;
+        }
+        this.closed = true;
+        throw err;
+      }
       return;
     }
 

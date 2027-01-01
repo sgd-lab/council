@@ -123,8 +123,9 @@ export function createExportRouter(): Router {
         'Content-Type',
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       );
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Content-Disposition', `attachment; filename="${slug}-${style}.docx"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${slug}-${safeFileSlug(style)}.docx"`);
       res.send(buffer);
     } catch (err) {
       res.status(500).json({
@@ -154,8 +155,9 @@ export function createExportRouter(): Router {
       });
       const slug = safeFileSlug(session.report?.title || session.title || session.id);
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Content-Disposition', `attachment; filename="${slug}-${style}.typ"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${slug}-${safeFileSlug(style)}.typ"`);
       res.send(typst);
     } catch (err) {
       res.status(500).json({
@@ -331,8 +333,9 @@ export function createExportRouter(): Router {
           protocol: protocolEntry,
         });
         res.setHeader('Content-Type', 'application/x-tex; charset=utf-8');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Cache-Control', 'no-store');
-        res.setHeader('Content-Disposition', `attachment; filename="${slug}-${style}.tex"`);
+        res.setHeader('Content-Disposition', `attachment; filename="${slug}-${safeFileSlug(style)}.tex"`);
         res.send(tex);
         return;
       }
@@ -343,6 +346,7 @@ export function createExportRouter(): Router {
           session.report?.title || session.title,
         );
         res.setHeader('Content-Type', 'application/x-bibtex; charset=utf-8');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader('Content-Disposition', `attachment; filename="${slug}.bib"`);
         res.send(bibtex);
@@ -357,8 +361,9 @@ export function createExportRouter(): Router {
         ? `${baseMarkdown.trimEnd()}\n\n${formatProtocolSummaryMarkdown(protocolRecord)}`
         : baseMarkdown;
       res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Content-Disposition', `attachment; filename="${slug}-${style}.md"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${slug}-${safeFileSlug(style)}.md"`);
       res.send(markdown);
     } catch (err) {
       res.status(500).json({

@@ -773,7 +773,10 @@ export function importProjectBundle(
     }
   }
   for (const entryPath of entries.keys()) {
-    if (entryPath !== PROJECT_BUNDLE_MANIFEST_FILE && !manifest.files[entryPath]) {
+    if (
+      entryPath !== PROJECT_BUNDLE_MANIFEST_FILE &&
+      !Object.prototype.hasOwnProperty.call(manifest.files, entryPath)
+    ) {
       throw new Error(`Project bundle contains unmanifested file: ${entryPath}`);
     }
   }
