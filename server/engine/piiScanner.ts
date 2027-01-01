@@ -334,7 +334,7 @@ const BUILTIN_RULES: readonly BuiltInRule[] = [
     ruleId: 'bearer_token',
     category: 'api_key',
     label: 'Bearer Token',
-    regex: /\bBearer\s+[A-Za-z0-9._~+/-]{20,}={0,2}/g,
+    regex: /\bBearer\s+[A-Za-z0-9._~+/-]{20,}={0,2}/gi,
   },
   {
     ruleId: 'iban',

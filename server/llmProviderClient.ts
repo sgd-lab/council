@@ -2088,16 +2088,36 @@ export async function streamUniversalLlmCompletion(
   }
 }
 
+function isBlockedCloudMetadataUrl(urlStr: string): boolean {
+  try {
+    const host = new URL(urlStr).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return (
+      host === '169.254.169.254' ||
+      host === '169.254.170.2' ||
+      host === 'fd00:ec2::254' ||
+      host === 'metadata.google.internal' ||
+      host === 'metadata.goog' ||
+      host.endsWith('.metadata.google.internal')
+    );
+  } catch {
+    return true;
+  }
+}
+
 export async function discoverOllamaModels(
   baseUrlOverride?: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<OllamaDiscoveryResult> {
   const baseUrl = getOllamaNativeBaseUrl(baseUrlOverride);
+  if (isBlockedCloudMetadataUrl(baseUrl)) {
+    return { reachable: false, baseUrl, models: [], error: 'Blocked cloud metadata endpoint.' };
+  }
   try {
     return await withTimeoutSignal(5_000, undefined, async (signal) => {
       const res = await fetchImpl(`${baseUrl}/api/tags`, {
         method: 'GET',
         headers: { Accept: 'application/json' },
+        redirect: 'manual',
         signal,
       });
       if (!res.ok) {
@@ -2156,12 +2176,21 @@ export async function testCustomOpenAiEndpoint(params: {
       message: 'Invalid base URL: must start with http:// or https://.',
     };
   }
+  if (isBlockedCloudMetadataUrl(cleanUrl)) {
+    return {
+      ok: false,
+      baseUrl: cleanUrl,
+      latencyMs: Date.now() - startedAt,
+      models: [],
+      message: 'Invalid base URL: cloud metadata endpoints are blocked.',
+    };
+  }
   const fetchFn = params.fetchImpl ?? fetch;
   const headers = buildOpenAiCompatHeaders('custom', params.apiKey?.trim(), { Accept: 'application/json' });
 
   try {
     return await withTimeoutSignal(10_000, undefined, async (signal) => {
-      const res = await fetchFn(`${cleanUrl}/models`, { method: 'GET', headers, signal });
+      const res = await fetchFn(`${cleanUrl}/models`, { method: 'GET', headers, redirect: 'manual', signal });
       const latencyMs = Date.now() - startedAt;
       if (res.ok) {
         const models = extractOpenAiModelRows(await res.json().catch(() => ({})))
@@ -2182,6 +2211,7 @@ export async function testCustomOpenAiEndpoint(params: {
           method: 'POST',
           headers: { ...headers, 'Content-Type': 'application/json' },
           body: JSON.stringify({ model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 }),
+          redirect: 'manual',
           signal,
         });
         const pingLatency = Date.now() - startedAt;
@@ -2651,11 +2681,19 @@ export async function testApiKeyConnection(
   }
 
   if (providerId === 'lmstudio' || providerId === 'custom') {
-    const baseUrl = sanitizeBaseUrl(candidateBaseUrl) ?? getResolvedProviderBaseUrl(providerId) ?? '';
+    const storedBaseUrl = getResolvedProviderBaseUrl(providerId) ?? '';
+    const baseUrl = sanitizeBaseUrl(candidateBaseUrl) ?? storedBaseUrl;
     if (!baseUrl) {
       return { ok: false, providerId, latencyMs: Date.now() - startedAt, message: `No base URL configured for ${def.name}.` };
     }
-    const res = await testCustomOpenAiEndpoint({ baseUrl, apiKey: key || undefined, fetchImpl });
+    let effectiveKey = candidateKey?.trim() || '';
+    if (!effectiveKey && key) {
+      const sameOrigin = !candidateBaseUrl || (storedBaseUrl && new URL(baseUrl).origin === new URL(storedBaseUrl).origin);
+      if (sameOrigin) {
+        effectiveKey = key;
+      }
+    }
+    const res = await testCustomOpenAiEndpoint({ baseUrl, apiKey: effectiveKey || undefined, fetchImpl });
     llmRateScheduler.recordOutcome(providerId, res.latencyMs, res.ok ? undefined : res.message);
     return {
       ok: res.ok,
@@ -2696,13 +2734,31 @@ export async function testApiKeyConnection(
 
       if (providerId === 'anthropic' || OPENAI_COMPAT_TEST_PROVIDERS.has(providerId)) {
         const isAnthropic = providerId === 'anthropic';
+        const defaultBase = isAnthropic ? getAnthropicBaseUrl() : getOpenAiProviderBaseUrl(providerId as LlmProviderId);
+        const targetBase = sanitizeBaseUrl(candidateBaseUrl) ?? defaultBase;
+        if (isBlockedCloudMetadataUrl(targetBase)) {
+          return {
+            ok: false,
+            providerId,
+            latencyMs: Date.now() - startedAt,
+            message: 'Blocked cloud metadata endpoint.',
+          };
+        }
+        if (candidateBaseUrl && !candidateKey?.trim() && new URL(targetBase).origin !== new URL(defaultBase).origin) {
+          return {
+            ok: false,
+            providerId,
+            latencyMs: Date.now() - startedAt,
+            message: 'Refusing to send stored API key to a different custom base URL origin. Provide an explicit API key to test a custom origin.',
+          };
+        }
         const url = isAnthropic
-          ? `${stripTrailingV1(sanitizeBaseUrl(candidateBaseUrl) ?? getAnthropicBaseUrl())}/v1/models`
-          : `${sanitizeBaseUrl(candidateBaseUrl) ?? getOpenAiProviderBaseUrl(providerId as LlmProviderId)}/models`;
+          ? `${stripTrailingV1(targetBase)}/v1/models`
+          : `${targetBase}/models`;
         const headers = isAnthropic
           ? { 'x-api-key': key, 'anthropic-version': ANTHROPIC_API_VERSION, Accept: 'application/json' }
           : buildOpenAiCompatHeaders(providerId as LlmProviderId, key, { Accept: 'application/json' });
-        const res = await fetchImpl(url, { method: 'GET', headers, signal });
+        const res = await fetchImpl(url, { method: 'GET', headers, redirect: 'manual', signal });
         const headerStats = llmRateScheduler.recordHeaders(providerId as LlmProviderId, res.headers);
         const latencyMs = Date.now() - startedAt;
         if (!res.ok) {

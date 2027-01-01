@@ -835,6 +835,11 @@ export function enableAirGapMode(source: AirGapSource = 'runtime'): AirGapStatus
 }
 
 export function disableAirGapMode(): AirGapStatus {
+  if (airGapEnabled && (airGapSource === 'cli' || airGapSource === 'env')) {
+    throw new Error(
+      `Cannot disable air-gap mode at runtime while locked by ${airGapSource.toUpperCase()} configuration.`,
+    );
+  }
   airGapEnabled = false;
   airGapSource = 'none';
   airGapEnabledAt = null;

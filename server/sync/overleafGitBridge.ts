@@ -199,7 +199,14 @@ export function markdownToLatexBody(markdown: string): string {
     if (imgMatch) {
       closeListIfOpen();
       const caption = escapeLatexText(imgMatch[1].trim() || 'Figure');
-      const imgPath = imgMatch[2].trim().replace(/[\\{}%#$\r\n]/g, '');
+      const rawImgPath = imgMatch[2].trim().replace(/[\\{}%#$\r\n]/g, '');
+      const imgPath = rawImgPath
+        .split('/')
+        .filter((seg) => seg && seg !== '.' && seg !== '..')
+        .join('/');
+      if (!imgPath) {
+        continue;
+      }
       output.push('\\begin{figure}[htbp]');
       output.push('  \\centering');
       output.push(`  \\includegraphics[width=0.85\\linewidth]{${imgPath}}`);
@@ -441,8 +448,9 @@ export function buildBibtexFile(references: OverleafReferenceRecord[]): {
     }
     fields.push(['annote', `council_canonical_key=${canonicalKey}`]);
 
+    const safeCitekey = citekey.replace(/[^A-Za-z0-9_.:-]/g, '_') || 'ref_unknown';
     const bodyLines = fields.map(([k, v]) => `  ${k} = {${v}}`);
-    blocks.push(`@article{${citekey},\n${bodyLines.join(',\n')}\n}`);
+    blocks.push(`@article{${safeCitekey},\n${bodyLines.join(',\n')}\n}`);
   }
 
   return {
@@ -768,12 +776,25 @@ export function getOverleafGitStatus(repoDir: string): OverleafGitStatusSummary 
     };
   }
 
+  const safeGitFlags = [
+    '-c', 'core.hooksPath=/dev/null',
+    '-c', 'core.fsmonitor=false',
+    '-c', 'diff.external=',
+    '-c', 'core.pager=cat',
+  ];
+  const safeGitEnv = {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_ALLOW_PROTOCOL: '',
+  };
   const runGit = (args: string[]): string => {
     try {
-      return execFileSync('git', args, {
+      return execFileSync('git', [...safeGitFlags, ...args], {
         cwd: repoDir,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 15_000,
+        env: safeGitEnv,
       }).trimEnd();
     } catch {
       return '';
@@ -784,7 +805,7 @@ export function getOverleafGitStatus(repoDir: string): OverleafGitStatusSummary 
   const porcelain = runGit(['status', '--porcelain=v1', '-b']);
   const { branch, modifiedFiles, untrackedFiles, stagedFiles } = parsePorcelainWithBranch(porcelain);
   // Skip `git diff --stat` spawn when there are no unstaged tracked modifications.
-  const diffStat = modifiedFiles.length > 0 ? runGit(['diff', '--stat']) : '';
+  const diffStat = modifiedFiles.length > 0 ? runGit(['diff', '--no-ext-diff', '--no-textconv', '--stat']) : '';
 
   return {
     isGitRepo: true,
@@ -813,11 +834,24 @@ export async function getOverleafGitStatusAsync(repoDir: string): Promise<Overle
     };
   }
 
+  const safeGitFlags = [
+    '-c', 'core.hooksPath=/dev/null',
+    '-c', 'core.fsmonitor=false',
+    '-c', 'diff.external=',
+    '-c', 'core.pager=cat',
+  ];
+  const safeGitEnv = {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_ALLOW_PROTOCOL: '',
+  };
   const runGit = async (args: string[]): Promise<string> => {
     try {
-      const { stdout } = await execFileAsync('git', args, {
+      const { stdout } = await execFileAsync('git', [...safeGitFlags, ...args], {
         cwd: repoDir,
         encoding: 'utf8',
+        timeout: 15_000,
+        env: safeGitEnv,
       });
       return stdout.trimEnd();
     } catch {
@@ -827,7 +861,7 @@ export async function getOverleafGitStatusAsync(repoDir: string): Promise<Overle
 
   const porcelain = await runGit(['status', '--porcelain=v1', '-b']);
   const { branch, modifiedFiles, untrackedFiles, stagedFiles } = parsePorcelainWithBranch(porcelain);
-  const diffStat = modifiedFiles.length > 0 ? await runGit(['diff', '--stat']) : '';
+  const diffStat = modifiedFiles.length > 0 ? await runGit(['diff', '--no-ext-diff', '--no-textconv', '--stat']) : '';
 
   return {
     isGitRepo: true,

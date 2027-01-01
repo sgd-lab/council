@@ -114,6 +114,14 @@ export function escapeTeXText(text: string): string {
   return text.replace(/[\\&%$#_{}~^]/g, (ch) => TEX_ESCAPE_MAP[ch] ?? ch);
 }
 
+function escapeTeXUriSafe(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[\r\n]/g, '')
+    .replace(/\\/g, '%5C')
+    .replace(/([%#{}])/g, '\\$1');
+}
+
 const BIBTEX_ESCAPE_MAP: Record<string, string> = {
   '\\': '\\textbackslash{}',
   '{': '\\{',
@@ -193,7 +201,7 @@ export function convertInlineMarkdownToLaTeX(line: string, keyByEvidenceId: Reco
       return `@@CITE${citeTokens.length - 1}@@`;
     })
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, label: string, url: string) => {
-      linkTokens.push(`\\href{${url.replace(/%/g, '\\%').replace(/#/g, '\\#')}}{${escapeTeXText(label)}}`);
+      linkTokens.push(`\\href{${escapeTeXUriSafe(url)}}{${escapeTeXText(label)}}`);
       return `@@LINK${linkTokens.length - 1}@@`;
     });
 
@@ -376,7 +384,7 @@ export function exportReportToLaTeX(
           : fig.nodeSummary?.length
             ? [`  \\parbox{0.88\\linewidth}{\\small\\textbf{${escapeTeXText(fig.title)}:} ${fig.nodeSummary.map(escapeTeXText).join(' $\\rightarrow$ ')}}`]
             : [`  \\parbox{0.88\\linewidth}{\\centering\\small\\textbf{${escapeTeXText(fig.title)}} (${escapeTeXText(fig.kind)})}`];
-        const citeSuffix = fig.sourceIds.length ? ` \\cite{${fig.sourceIds.map((id) => keyByEvidenceId[id] || id).join(',')}}` : '';
+        const citeSuffix = fig.sourceIds.length ? ` \\cite{${fig.sourceIds.map((id) => (keyByEvidenceId[id] || id).replace(/[^A-Za-z0-9_.:-]/g, '_')).join(',')}}` : '';
         bodyBlocks.push([
           '\\begin{figure}[htbp]', '  \\centering', `  \\IfFileExists{${svgPath}}{%`,
           `    \\includesvg[width=0.92\\linewidth]{${svgPath}}%`,
@@ -384,7 +392,8 @@ export function exportReportToLaTeX(
           ...fallbackLines, '  }', `  \\caption{${escapeTeXText(fig.caption)}${citeSuffix}}`, `  \\label{${fig.slug}}`, '\\end{figure}',
         ].join('\n'));
       } else {
-        bodyBlocks.push(`\\begin{verbatim}\n${fenceLines.join('\n')}\n\\end{verbatim}`);
+        const safeVerbatim = fenceLines.join('\n').replace(/\\end\{verbatim\}/g, '\\end{verbat-im}');
+        bodyBlocks.push(`\\begin{verbatim}\n${safeVerbatim}\n\\end{verbatim}`);
       }
       continue;
     }
@@ -460,10 +469,8 @@ export function exportReportToLaTeX(
     .map((ev) => {
       const auth = ev.authors?.length ? `${escapeTeXText(ev.authors.slice(0, 4).join(', '))}${ev.authors.length > 4 ? ' et al.' : ''}. ` : '';
       const venue = ev.venue ? `\\textit{${escapeTeXText(ev.venue)}}. ` : '';
-      const escapeTeXUri = (raw: string) =>
-        raw.trim().replace(/([%#{}])/g, '\\$1');
-      const doi = ev.doi ? `DOI: \\href{https://doi.org/${escapeTeXUri(ev.doi)}}{${escapeTeXText(ev.doi)}}. ` : '';
-      const url = ev.url && /^https?:\/\//i.test(ev.url) ? `\\url{${escapeTeXUri(ev.url)}}` : '';
+      const doi = ev.doi ? `DOI: \\href{https://doi.org/${escapeTeXUriSafe(ev.doi)}}{${escapeTeXText(ev.doi)}}. ` : '';
+      const url = ev.url && /^https?:\/\//i.test(ev.url) ? `\\url{${escapeTeXUriSafe(ev.url)}}` : '';
       return `\\bibitem{${keyByEvidenceId[ev.id]}} ${auth}(${extractYearFromEvidence(ev)}). ${escapeTeXText(ev.title)}. ${venue}${doi}${url}`;
     })
     .join('\n');
@@ -537,7 +544,7 @@ export function exportReportToLaTeX(
 
 function escapeCsvCell(raw: string): string {
   const cleaned = String(raw ?? '').replace(/\r?\n/g, ' ').trim();
-  const formulaSafe = /^[=+@]/.test(cleaned) || (/^-/.test(cleaned) && !/^-\d/.test(cleaned)) ? `'${cleaned}` : cleaned;
+  const formulaSafe = /^[=+@]/.test(cleaned) || (/^-/.test(cleaned) && !/^-\d+(?:\.\d+)?$/.test(cleaned)) ? `'${cleaned}` : cleaned;
   return /[",]/.test(formulaSafe) ? `"${formulaSafe.replace(/"/g, '""')}"` : formulaSafe;
 }
 
@@ -1041,13 +1048,19 @@ export function exportAuditProofBundleHtml(
     ['contradicted', 'Contradicted', s.contradicted], ['unsupported', 'Unsupported', s.unsupported],
     ['unaudited', 'Unaudited', s.unaudited],
   ];
-  const manifestJsonSafe = JSON.stringify(manifest, null, 2).replace(/<\/script>/gi, '<\\/script>');
+  const manifestJsonSafe = JSON.stringify(manifest, null, 2)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;" />
   <title>Verifiable Research Dossier — ${escapeHtml(manifest.title)}</title>
   <style>
     :root{--paper:#FAF9F6;--card:#FFFFFF;--ink:#12171D;--muted:#5A6472;--border:#E2DDD2;--accent:#164E63;--ok:#15803D;--warn:#B45309;--bad:#B91C1C}

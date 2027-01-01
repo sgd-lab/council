@@ -1786,7 +1786,7 @@ export class CouncilClient {
     const path = `/api/councils/${encodeURIComponent(councilId)}/vault/upload`;
     const guard = createAbortWithTimeout(opts?.timeoutMs ?? this.defaultMutateTimeoutMs);
     try {
-      const res = await this.fetchImpl(`${this.base}${path}`, {
+      const res = await this.authFetch(`${this.base}${path}`, {
         method: 'POST',
         body: form,
         signal: guard.signal,
@@ -3172,7 +3172,7 @@ export class CouncilClient {
       onEvent?: (event: NoveltyProgressEvent) => void;
     },
   ): Promise<NoveltyReport> {
-    const res = await this.fetchImpl(`${this.base}/api/novelty/analyze`, {
+    const res = await this.authFetch(`${this.base}/api/novelty/analyze`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -3310,7 +3310,7 @@ export class CouncilClient {
       onEvent?: (event: DisagreementProgressEvent) => void;
     },
   ): Promise<DisagreementAnalysis> {
-    const res = await this.fetchImpl(`${this.base}/api/disagreement/analyze`, {
+    const res = await this.authFetch(`${this.base}/api/disagreement/analyze`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -3537,7 +3537,7 @@ export class CouncilClient {
     if (options?.offlineOnly) formData.append('offlineOnly', 'true');
     if (options?.runImmediately) formData.append('runImmediately', 'true');
 
-    const res = await this.fetchImpl(`${this.base}/api/draft-audit/start`, {
+    const res = await this.authFetch(`${this.base}/api/draft-audit/start`, {
       method: 'POST',
       body: formData,
       signal: options?.signal,
@@ -3774,7 +3774,7 @@ export class CouncilClient {
       formData.append('targetSourceId', options.targetSourceId);
     }
 
-    const res = await this.fetchImpl(
+    const res = await this.authFetch(
       `${this.base}/api/draft-audit/${encodeURIComponent(auditId)}/sources/match-pdfs`,
       {
         method: 'POST',

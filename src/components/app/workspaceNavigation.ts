@@ -125,8 +125,15 @@ export function parseHashRoute(hashOverride?: string): ParsedHashRoute {
       settingsSection: VALID_SETTINGS_SECTIONS.has(sec) ? sec : 'preferences',
     };
   }
+  const safeDecode = (segment: string): string => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return segment;
+    }
+  };
   if (parts.length >= 2) {
-    const cid = decodeURIComponent(parts[0]);
+    const cid = safeDecode(parts[0]);
     const mode = normalizeStudioMode(parts[1]);
     return {
       kind: mode === 'library' ? 'library' : 'session',
@@ -147,7 +154,7 @@ export function parseHashRoute(hashOverride?: string): ParsedHashRoute {
     }
     return {
       kind: 'session',
-      councilId: decodeURIComponent(parts[0]),
+      councilId: safeDecode(parts[0]),
       mode: null,
       settingsSection: null,
     };

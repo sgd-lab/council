@@ -459,7 +459,11 @@ export function buildDataInventory(): DataInventoryReport {
 }
 
 function escapeCsvCell(value: string | number | boolean | null | undefined): string {
-  const str = value === null || value === undefined ? '' : String(value);
+  let str = value === null || value === undefined ? '' : String(value);
+  const trimmed = str.trimStart();
+  if (/^[=+\-@\t\r]/.test(trimmed) && !/^-\d+(?:\.\d+)?$/.test(trimmed)) {
+    str = `'${str}`;
+  }
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }

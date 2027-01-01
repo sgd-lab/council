@@ -683,15 +683,20 @@ export function createProjectsRouter(): Router {
     chapters?: Array<{ chapterId?: string; sessionId: string; title?: string }>;
   }): ThesisChapterInput[] {
     let entries: Array<{ chapterId?: string; sessionId: string; title?: string }> = [];
-    if (Array.isArray(params.chapters) && params.chapters.length > 0) {
-      entries = params.chapters;
-    } else if (params.projectId) {
+    if (params.projectId) {
       const projectChapters = listProjectChapters(params.projectId);
-      entries = projectChapters.map((c) => ({
-        chapterId: c.id,
-        sessionId: c.sessionId,
-        title: c.title,
-      }));
+      if (Array.isArray(params.chapters) && params.chapters.length > 0) {
+        const allowedSessionIds = new Set(projectChapters.map((c) => c.sessionId));
+        entries = params.chapters.filter((entry) => allowedSessionIds.has(entry.sessionId));
+      } else {
+        entries = projectChapters.map((c) => ({
+          chapterId: c.id,
+          sessionId: c.sessionId,
+          title: c.title,
+        }));
+      }
+    } else if (Array.isArray(params.chapters) && params.chapters.length > 0) {
+      entries = params.chapters;
     }
 
     const resolved: ThesisChapterInput[] = [];

@@ -49,10 +49,19 @@ function readInitialFonts(): AppearanceFontPreferences {
       ...DEFAULT_APPEARANCE_FONT_PREFERENCES,
       ...(typeof parsed.sans === 'string' ? { sans: parsed.sans } : {}),
       ...(typeof parsed.serif === 'string' ? { serif: parsed.serif } : {}),
-      ...(typeof parsed.mono === 'string' ? { mono: parsed.mono } : {}),
-      ...(typeof parsed.uiFontSize === 'number' && Number.isFinite(parsed.uiFontSize) ? { uiFontSize: parsed.uiFontSize } : {}),
-      ...(typeof parsed.codeFontSize === 'number' && Number.isFinite(parsed.codeFontSize) ? { codeFontSize: parsed.codeFontSize } : {}),
-      ...(typeof parsed.proseFontSize === 'number' && Number.isFinite(parsed.proseFontSize) ? { proseFontSize: parsed.proseFontSize } : {}),
+      ...(typeof parsed.code === 'string' ? { code: parsed.code } : {}),
+      ...(typeof parsed.composer === 'string' ? { composer: parsed.composer } : {}),
+      ...(typeof parsed.sizeInterface === 'number' && Number.isFinite(parsed.sizeInterface)
+        ? { sizeInterface: parsed.sizeInterface }
+        : {}),
+      ...(typeof parsed.sizePrompt === 'number' && Number.isFinite(parsed.sizePrompt)
+        ? { sizePrompt: parsed.sizePrompt }
+        : {}),
+      ...(typeof parsed.sizeCode === 'number' && Number.isFinite(parsed.sizeCode)
+        ? { sizeCode: parsed.sizeCode }
+        : {}),
+      ...(typeof parsed.smoothing === 'boolean' ? { smoothing: parsed.smoothing } : {}),
+      ...(typeof parsed.separate === 'boolean' ? { separate: parsed.separate } : {}),
     };
   } catch {
     return DEFAULT_APPEARANCE_FONT_PREFERENCES;

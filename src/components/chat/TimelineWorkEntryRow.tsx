@@ -37,6 +37,7 @@ import {
   TopologyStarIcon,
 } from '../icons';
 import { cn } from '../../lib/utils';
+import { isSafeExternalUrl } from '../../council/protocol';
 import { Button, Input, Spinner } from '../ui';
 import { parseParentDelegationPrompt } from './SideThreadPane.logic';
 import { formatDisplayModelName } from './SubagentsPanel.logic';
@@ -603,7 +604,7 @@ export const QuestionAnswerHistory = memo(function QuestionAnswerHistory({
       {payload.attachments && payload.attachments.length > 0 && (
         <div className="flex flex-wrap gap-1.5 pt-0.5">
           {payload.attachments.map((att) =>
-            att.url ? (
+            att.url && isSafeExternalUrl(att.url) ? (
               <a
                 key={att.id}
                 href={att.url}
@@ -891,7 +892,7 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow({
               <span>{entry.resourcePage ? `Open p.${entry.resourcePage}` : 'Open PDF'}</span>
               <ExternalLink className="size-2.5" aria-hidden="true" />
             </Button>
-          ) : entry.resourceUrl ? (
+          ) : entry.resourceUrl && isSafeExternalUrl(entry.resourceUrl) ? (
             <a
               href={entry.resourceUrl}
               target="_blank"
@@ -979,18 +980,28 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow({
 
           {entry.sources && entry.sources.length > 0 && (
             <div className="ml-5 flex flex-wrap gap-1.5">
-              {entry.sources.map((src, i) => (
-                <a
-                  key={`${entry.id}-src-${i}`}
-                  href={src.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-0.5 text-[11px] text-ink-secondary hover:text-accent hover:border-hairline-strong max-w-[260px]"
-                >
-                  <Globe className="size-2.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{src.domain || src.title}</span>
-                </a>
-              ))}
+              {entry.sources.map((src, i) =>
+                isSafeExternalUrl(src.url) ? (
+                  <a
+                    key={`${entry.id}-src-${i}`}
+                    href={src.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-0.5 text-[11px] text-ink-secondary hover:text-accent hover:border-hairline-strong max-w-[260px]"
+                  >
+                    <Globe className="size-2.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{src.domain || src.title}</span>
+                  </a>
+                ) : (
+                  <span
+                    key={`${entry.id}-src-${i}`}
+                    className="inline-flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-0.5 text-[11px] text-ink-secondary max-w-[260px]"
+                  >
+                    <Globe className="size-2.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{src.domain || src.title}</span>
+                  </span>
+                ),
+              )}
             </div>
           )}
 

@@ -11,7 +11,7 @@ import {
   invalidateDatabaseDiagnosticsCache,
 } from './server/systemDiagnostics';
 import { featureRuntime } from './server/engine/featureRuntime';
-import { structuredLogger, type StructuredLogLevel } from './server/structuredLogger';
+import { redactSecrets, structuredLogger, type StructuredLogLevel } from './server/structuredLogger';
 import {
   cleanupUploadedFiles,
   createDiskUploadMiddleware,
@@ -183,10 +183,20 @@ function isLoopbackHost(host: string): boolean {
 }
 
 function timingSafeTokenMatch(provided: string, expected: string): boolean {
-  const a = Buffer.from(provided, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  const hashA = crypto.createHash('sha256').update(provided, 'utf8').digest();
+  const hashB = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function extractHostHeaderHostname(hostHeader: string | undefined): string {
+  const raw = (hostHeader ?? '').trim().toLowerCase();
+  if (!raw) return '';
+  if (raw.startsWith('[')) {
+    const closeIdx = raw.indexOf(']');
+    return closeIdx > 1 ? raw.slice(1, closeIdx) : '';
+  }
+  const colonIdx = raw.indexOf(':');
+  return colonIdx >= 0 ? raw.slice(0, colonIdx) : raw;
 }
 interface FaviconCacheEntry {
   buf: Buffer;
@@ -373,12 +383,35 @@ async function startServer() {
   }
 
   const app = express();
+  app.disable('x-powered-by');
   app.set('etag', 'weak');
   const configuredToken = process.env.COUNCIL_API_TOKEN?.trim() || '';
   const isExposedHost = !isLoopbackHost(HOST);
   const isManagedPreviewProxy = Boolean(process.env.K_SERVICE && process.env.APP_URL);
   const enforceApiAuth = Boolean(configuredToken) || (isExposedHost && !isManagedPreviewProxy);
   const activeApiToken = configuredToken || (enforceApiAuth ? crypto.randomBytes(32).toString('hex') : '');
+
+  // Baseline HTTP security headers and DNS-rebinding Host validation on loopback binds
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=()');
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+      );
+    }
+    if (!isExposedHost && !isManagedPreviewProxy && req.path !== '/health' && req.path !== '/api/health') {
+      const reqHost = extractHostHeaderHostname(req.headers.host);
+      if (reqHost && !isLoopbackHost(reqHost)) {
+        res.status(403).json({ error: 'Forbidden: invalid Host header for loopback server.' });
+        return;
+      }
+    }
+    next();
+  });
 
   app.use(createAsyncCompressionMiddleware());
   // Mount Web Clipper router BEFORE global 2mb JSON limit & Bearer auth (clipperRoutes.ts mounts its own 40mb JSON limit, CORS preflight & X-Council-Token; A-09)
@@ -1558,7 +1591,8 @@ async function startServer() {
       const exported = exportSessionScholarly(session, format);
       res.setHeader('Content-Type', exported.contentType);
       res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+      const safeExportFilename = exported.filename.replace(/[\r\n"\\]/g, '_');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeExportFilename}"`);
       res.send(exported.content);
     } catch (err) {
       res.status(500).json({
@@ -1791,6 +1825,7 @@ app.use(createBackupRouter());
 
     vaultUpload.array('files', MAX_VAULT_BATCH_FILES)(req, res, async (uploadErr) => {
       if (uploadErr) {
+        await cleanupUploadedFiles(req.files as Express.Multer.File[] | undefined);
         const status = (uploadErr as { code?: string })?.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
         res.status(status).json({
           error:
@@ -2100,8 +2135,8 @@ app.use(createBackupRouter());
       typeof (err as { status?: unknown })?.status === 'number'
         ? (err as { status: number }).status
         : 500;
-    const message = err instanceof Error ? err.message : 'Internal server error.';
-    res.status(status).json({ error: message });
+    const rawMessage = err instanceof Error ? err.message : 'Internal server error.';
+    res.status(status).json({ error: redactSecrets(rawMessage) });
   });
 
   const httpServer = app.listen(PORT, HOST, () => {

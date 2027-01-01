@@ -189,7 +189,8 @@ export const InteractiveForestPlot = forwardRef<
     // Compute symmetric/padded X bounds across all CIs + prediction interval + null line
     const domainPoints: number[] = [0];
     for (const r of rows) {
-      domainPoints.push(r.ciLow, r.ciHigh);
+      if (Number.isFinite(r.ciLow)) domainPoints.push(r.ciLow);
+      if (Number.isFinite(r.ciHigh)) domainPoints.push(r.ciHigh);
       if (typeof r.piLow === 'number' && Number.isFinite(r.piLow)) domainPoints.push(r.piLow);
       if (typeof r.piHigh === 'number' && Number.isFinite(r.piHigh)) domainPoints.push(r.piHigh);
     }
@@ -230,7 +231,7 @@ export const InteractiveForestPlot = forwardRef<
               typeof row.piHigh === 'number' &&
               Number.isFinite(row.piLow) &&
               Number.isFinite(row.piHigh)
-                ? `<br/>95% PI: ${(isRatio ? Math.exp(row.piLow) : row.piLow).toFixed(2)} to ${(isRatio ? Math.exp(row.piHigh) : row.piHigh).toFixed(2)}`
+                ? `<br/>95% PI: ${(isRatio ? Math.exp(Math.max(-20, Math.min(20, row.piLow))) : row.piLow).toFixed(2)} to ${(isRatio ? Math.exp(Math.max(-20, Math.min(20, row.piHigh))) : row.piHigh).toFixed(2)}`
                 : '';
             return `<strong>${escapeTooltipHtml(row.label)}</strong><br/>Pooled: ${escapeTooltipHtml(effStr)}${piLine}`;
           }
@@ -252,8 +253,10 @@ export const InteractiveForestPlot = forwardRef<
         nameLocation: 'middle',
         nameGap: 24,
         axisLabel: {
-          formatter: (val: number) =>
-            isRatio ? Math.exp(val).toFixed(2) : Number(val).toFixed(2),
+          formatter: (val: number) => {
+            if (!Number.isFinite(val)) return '—';
+            return isRatio ? Math.exp(Math.max(-20, Math.min(20, val))).toFixed(2) : Number(val).toFixed(2);
+          },
         },
       },
       yAxis: {

@@ -299,6 +299,8 @@ export function diffValues(prev: unknown, next: unknown): DeltaOp | null {
   return { k: 'r', v: next };
 }
 
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function deepClone<T>(value: T): T {
   if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
@@ -306,6 +308,7 @@ function deepClone<T>(value: T): T {
   }
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(k)) continue;
     if (v !== undefined) {
       out[k] = deepClone(v);
     }
@@ -457,6 +460,7 @@ export function applyDeltaOp(prev: unknown, op: DeltaOp): unknown {
           throw new DeltaApplyError('o', 'expected deletion key array "d"');
         }
         for (const key of op.d) {
+          if (FORBIDDEN_OBJECT_KEYS.has(key)) continue;
           delete base[key];
         }
       }
@@ -465,6 +469,7 @@ export function applyDeltaOp(prev: unknown, op: DeltaOp): unknown {
           throw new DeltaApplyError('o', 'expected object map "s"');
         }
         for (const [key, childOp] of Object.entries(op.s)) {
+          if (FORBIDDEN_OBJECT_KEYS.has(key)) continue;
           base[key] = applyDeltaOp(base[key], childOp);
         }
       }

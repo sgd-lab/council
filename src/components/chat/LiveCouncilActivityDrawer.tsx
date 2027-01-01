@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { isSafeExternalUrl } from '../../council/protocol';
 import {
   ArrowUpRight,
   ChevronRight,
@@ -517,18 +518,28 @@ export const LiveCouncilActivityDrawer = memo(function LiveCouncilActivityDrawer
 
                         {ev.sources && ev.sources.length > 0 && (
                           <div className="flex flex-wrap items-center gap-1 pl-4">
-                            {ev.sources.slice(0, 4).map((src, idx) => (
-                              <a
-                                key={`${ev.id}-src-${idx}`}
-                                href={src.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 rounded-md bg-desk px-2 py-0.5 font-mono text-[10px] text-ink-secondary hover:text-accent transition-colors max-w-[175px] truncate"
-                              >
-                                <Globe className="size-2.5 shrink-0 text-ink-faint" aria-hidden="true" />
-                                <span className="truncate">{src.domain}</span>
-                              </a>
-                            ))}
+                            {ev.sources.slice(0, 4).map((src, idx) =>
+                              isSafeExternalUrl(src.url) ? (
+                                <a
+                                  key={`${ev.id}-src-${idx}`}
+                                  href={src.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-md bg-desk px-2 py-0.5 font-mono text-[10px] text-ink-secondary hover:text-accent transition-colors max-w-[175px] truncate"
+                                >
+                                  <Globe className="size-2.5 shrink-0 text-ink-faint" aria-hidden="true" />
+                                  <span className="truncate">{src.domain}</span>
+                                </a>
+                              ) : (
+                                <span
+                                  key={`${ev.id}-src-${idx}`}
+                                  className="inline-flex items-center gap-1 rounded-md bg-desk px-2 py-0.5 font-mono text-[10px] text-ink-secondary max-w-[175px] truncate"
+                                >
+                                  <Globe className="size-2.5 shrink-0 text-ink-faint" aria-hidden="true" />
+                                  <span className="truncate">{src.domain}</span>
+                                </span>
+                              ),
+                            )}
                           </div>
                         )}
 

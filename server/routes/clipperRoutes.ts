@@ -32,7 +32,14 @@ export const ClipperPdfBlobSchema = z.object({
 
 export const ClipperIngestPayloadSchema = z.object({
   mode: z.enum(['article', 'pdf', 'highlight']).default('article'),
-  url: z.string().url(),
+  url: z.string().url().refine((value) => {
+    try {
+      const parsed = new URL(value);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'URL must use http or https protocol.'),
   title: z.string().trim().min(1).max(1000),
   authors: z.array(z.string().trim().min(1)).max(200).default([]),
   year: z.number().int().min(1800).max(2100).optional(),
@@ -68,10 +75,9 @@ export function hasPdfMagicBytes(buffer: Buffer): boolean {
 }
 
 function timingSafeTokenEquals(provided: string, expected: string): boolean {
-  const a = Buffer.from(provided, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  const hashA = crypto.createHash('sha256').update(provided, 'utf8').digest();
+  const hashB = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(hashA, hashB);
 }
 
 function isAllowedClipperOrigin(origin: string | undefined): boolean {

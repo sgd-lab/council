@@ -167,11 +167,12 @@ export function updatePrivacySettings(patch: z.infer<typeof PrivacySettingsPatch
     setAppSetting(PRIVACY_SETTING_KEYS.customPiiPatterns, validatedPatterns);
   }
   if (patch.airGapEnabled !== undefined) {
-    setAppSetting(PRIVACY_SETTING_KEYS.airGapEnabled, patch.airGapEnabled);
     if (patch.airGapEnabled) {
       enableAirGapMode('runtime');
+      setAppSetting(PRIVACY_SETTING_KEYS.airGapEnabled, true);
     } else {
       disableAirGapMode();
+      setAppSetting(PRIVACY_SETTING_KEYS.airGapEnabled, false);
     }
   }
 
