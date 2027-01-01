@@ -411,9 +411,14 @@ export function useStudioDraftState({
 
   const handleAcceptChatPatch = useCallback((proposal: InlineDiffProposal) => {
     const sectionHeading = pendingChatPatchRef.current?.sectionHeading;
-    setDraftMarkdown((prev) =>
-      applyManuscriptPatch(prev, proposal.originalText, proposal.proposedText, sectionHeading),
+    const next = applyManuscriptPatch(
+      draftMarkdownRef.current,
+      proposal.originalText,
+      proposal.proposedText,
+      sectionHeading,
     );
+    draftMarkdownRef.current = next;
+    setDraftMarkdown(next);
     const addedWords = countWordsFast(proposal.proposedText);
     const deletedWords = countWordsFast(proposal.originalText);
     if (addedWords > 0 || deletedWords > 0) {
@@ -432,13 +437,14 @@ export function useStudioDraftState({
   }, []);
 
   const handleApplyStormPatch = useCallback((originalText: string, proposedText: string) => {
-    setDraftMarkdown((prev) => {
-      const trimmedOrig = originalText.trim();
-      if (trimmedOrig && prev.includes(trimmedOrig)) {
-        return prev.replace(trimmedOrig, () => proposedText.trim());
-      }
-      return `${prev.trimEnd()}\n\n${proposedText.trim()}\n`;
-    });
+    const prev = draftMarkdownRef.current;
+    const trimmedOrig = originalText.trim();
+    const next =
+      trimmedOrig && prev.includes(trimmedOrig)
+        ? prev.replace(trimmedOrig, () => proposedText.trim())
+        : `${prev.trimEnd()}\n\n${proposedText.trim()}\n`;
+    draftMarkdownRef.current = next;
+    setDraftMarkdown(next);
     const addedWords = countWordsFast(proposedText);
     const deletedWords = countWordsFast(originalText);
     if (addedWords > 0 || deletedWords > 0) {

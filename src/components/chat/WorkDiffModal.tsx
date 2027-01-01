@@ -164,7 +164,7 @@ export const WorkDiffModal = memo(function WorkDiffModal({
       aria-label={`Diff viewer: ${entry.title}`}
       data-testid="work-diff-modal"
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-[var(--c-backdrop)] backdrop-blur-[2px] flex items-center justify-center p-4 sm:p-6"
+      className="fixed inset-0 z-[80] bg-[var(--c-backdrop)] backdrop-blur-[2px] flex items-center justify-center p-4 sm:p-6"
     >
       <div
         onClick={(e) => e.stopPropagation()}

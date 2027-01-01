@@ -279,7 +279,7 @@ export const ResponseLetterModal = memo(function ResponseLetterModal({
 
   const modal = (
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/45 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-[90] flex items-center justify-center bg-black/45 p-4 backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"
       aria-label="Point-by-Point Response Letter"
