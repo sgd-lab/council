@@ -722,16 +722,37 @@ export function installAirGapGuard(options: InstallAirGapGuardOptions = {}): Air
             bufferedRequestBody = await bodyClone.arrayBuffer();
             bodyClone = null;
           }
-          if (nextUrl.origin !== new URL(baseHref).origin) {
+          const prevUrl = new URL(baseHref);
+          if (
+            nextUrl.origin !== prevUrl.origin ||
+            (prevUrl.protocol === 'https:' && nextUrl.protocol === 'http:')
+          ) {
             nextHeaders.delete('authorization');
             nextHeaders.delete('proxy-authorization');
             nextHeaders.delete('cookie');
             nextHeaders.delete('x-api-key');
+            nextHeaders.delete('x-goog-api-key');
+            nextHeaders.delete('zotero-api-key');
+            nextHeaders.delete('x-council-token');
+            nextHeaders.delete('private-token');
           }
           const preservedSignal: AbortSignal | null | undefined =
             currentInit?.signal ?? (currentInput instanceof Request ? currentInput.signal : undefined);
+          const preservedRequestFields: Partial<RequestInit> =
+            currentInput instanceof Request
+              ? {
+                  ...(currentInit?.cache === undefined ? { cache: currentInput.cache } : {}),
+                  ...(currentInit?.credentials === undefined ? { credentials: currentInput.credentials } : {}),
+                  ...(currentInit?.integrity === undefined ? { integrity: currentInput.integrity } : {}),
+                  ...(currentInit?.keepalive === undefined ? { keepalive: currentInput.keepalive } : {}),
+                  ...(currentInit?.mode === undefined ? { mode: currentInput.mode } : {}),
+                  ...(currentInit?.referrer === undefined ? { referrer: currentInput.referrer } : {}),
+                  ...(currentInit?.referrerPolicy === undefined ? { referrerPolicy: currentInput.referrerPolicy } : {}),
+                }
+              : {};
           currentInput = nextUrl;
           currentInit = {
+            ...preservedRequestFields,
             ...currentInit,
             ...(preservedSignal ? { signal: preservedSignal } : {}),
             headers: nextHeaders,
