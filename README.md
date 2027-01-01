@@ -58,7 +58,7 @@ Built for PhD scholars, clinical & technical researchers, policy analysts, and i
 - **Verified Hierarchical Compaction & Hybrid Recall:** Raw messages are never deleted; Zod-verified rollups preserve citations/anchors/numbers while FTS5 (`chat_fts_map`) + Float32 vector hybrid recall, incremental delta session saves, and content-addressed artifact offloading (>1.5 KB DB, >512 KB `.artifacts/<sha256>.blob`) keep memory bounded.
 - **Non-Destructive Branching & Streaming Durability:** Edit or retry any past turn on a new `chat_branches` branch; coalesced SSE token deltas and throttled SQLite `partial_text` flushing preserve streamed output across aborts or restarts; `ContextMeter`, `CompactedMarker`, and `PinnedMemoryDrawer` expose context state transparently.
 
-### 4. Global Library, Universal Reader & Citation Graph (`library.db` v3)
+### 4. Global Library, Universal Reader & Citation Graph (`library.db` v4)
 - **High-Scale SQLite Library:** FTS5 (`porter unicode61` + rowid map) + Int8 scalar-quantized vector cache with exact Float32 rescoring (~4× smaller cache, 1.0000 recall@10, SQL-paginated API, virtualized lists).
 - **Multi-Source Ingestion:** Local PDFs (normalized `[x, y, w, h]` bounding boxes via `pdfjs-dist`), DOCX, XLSX, CSV, Markdown, JSON, images (optional self-hosted Docling + vision OCR), batch **DOI / arXiv / PMID / URL / BibTeX / RIS / Unpaywall / Europe PMC**, **Zotero** (local `zotero.sqlite` or Web API v3), and universal `Ctrl+V` clipboard paste.
 - **Universal Document Reader:** Interactive PDF viewer with fast indexed Find, amber bounding-box passage jumps, and persistent annotations (`json` / `markdown` / `zotero` export), Markdown reader (`Formatted | Raw | Chunks` + Find + select-to-ask), image preview, and stay-in-chat Library Scope popover + `@filename`/`@folder` mentions.
@@ -118,7 +118,7 @@ council/
 ├── server/
 │   ├── councilEngine.ts              # Multi-agent orchestration runtime & session lifecycle
 │   ├── llmProviderClient.ts          # 10-provider LLM router, streaming & embeddings
-│   ├── chatsDb.ts & libraryDb.ts     # SQLite WAL stores (chats.db v8, library.db v3)
+│   ├── chatsDb.ts & libraryDb.ts     # SQLite WAL stores (chats.db v8, library.db v4)
 │   ├── projectsDb.ts                 # Multi-chapter projects & scholarly intelligence store (projects.db v10)
 │   ├── *Engine.ts & *Db.ts           # Novelty, Disagreement, Term Drift, Draft Audit, Quote Guard, Coherence, Round Trip, Writing Record, Meta-Analysis
 │   ├── epistemicEngine.ts            # Tier 1–4 gating, retractions & NLI auditing
@@ -136,7 +136,7 @@ council/
 │   ├── mcp/                          # Hardened JSON-RPC 2.0 MCP server (stdio + HTTP)
 │   ├── eval/                         # Golden evaluation metrics, diffing & CLI
 │   ├── sync/                         # Obsidian, Overleaf Git & Zotero two-way bridges
-│   └── routes/                       # 26 modular Express API routers
+│   └── routes/                       # 28 modular Express API routers
 ├── src/
 │   ├── App.tsx                       # Tabbed workspace shell, split panes & global shortcuts
 │   ├── stores/                       # Zustand stores (composer, thread, orchestration, layout, theme)

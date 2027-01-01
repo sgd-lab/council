@@ -25,7 +25,7 @@ All notable changes to **Council** are documented in this file.
 - **Runtime Theme & Typography Engine (`src/theme/`):** Added canonical `themePalette.ts` with WCAG 2.1 AA `light` / `sepia` / `dark` palettes, custom user themes, sanitized custom CSS (`themeCss.ts` blocking remote fetches/`@import`), OKLCH >=5:1 chip contrast solver, configurable UI/serif/code/composer font stacks & sizes (`appearanceFonts.ts`), and centralized keybinding matching (`src/lib/keybindings.ts`).
 - **6-Tab Providers & Models Workspace:** Expanded Providers navigation (`src/components/providers/types.ts`) to 6 unified sub-tabs (`API Vault & Providers`, `Model Registry & Reasoning`, `Rate Limits & Pool`, `Cost & Routing`, `Health & Fallbacks`, `Search Mesh & Sandbox`).
 
-### Performance & Reliability Wave (PRs #15–#26)
+### Performance & Reliability Wave (PRs #15–#26, #28–#33)
 - **Startup, Catalog & Bundle Split (PR #16):** Eliminated synchronous catalog I/O, health DB thrash, migrator N+1 queries, boot waterfall, and a 700 KB bundle leak.
 - **Two-Tier Cache L2 Overhaul (PR #17):** Upgraded `TwoTierCache` to disk-indexed append-only L2 storage with debounced flushes, plus tombstone resurrection and `SIGINT` shutdown race fixes.
 - **SSE Streaming & Network Perf (PR #18):** Coalesced token deltas, shared SSE snapshots across subscribers, eliminated reconnect resync storms, added memory-first routes, and tuned compression.
@@ -37,8 +37,12 @@ All notable changes to **Council** are documented in this file.
 - **Sync, Cost Ledger, ZIP & Speech Perf (PR #24):** Removed $O(n^2)$ bottlenecks in `costLedger`, `zipArchive`, sync bridges, active-learning screener, research alerts, and speech pipelines.
 - **Scholarly Analysis Engines Perf (PR #25):** Optimized Draft Audit, Quote Guard shingle matching, Writing Record ingestion, and Argument Coherence rules.
 - **PDF, Citation Graph, Revisions & Boot (PR #26):** Optimized PDF Find and document open latency, indexed citation subgraph queries, added covering revisions indexes, lazy-loaded heavy imports, and parallelized favicon discovery.
+- **10WH Perf Wave Part 2 (PRs #28–#33):** Startup/esbuild production cold boot (`-10.7s`), WAL-guided `EncryptedPageStore` dirty-page sync & opt-in flat-file mirror, compact revision/mutation HTTP payloads, $O(N \log N)$ disagreement splits & $O(L)$ SSE parser, `projects.db` covering L2 cache & `GET /api/councils` summary cache, $O(N)$ MCP framing, algebraic meta-analysis LOO / cached BM25 / Myers diff, async Air-Gap fonts, lazy KaTeX/panels (`-855 kB`), and virtualized DOM.
 
 ### Changed & Fixed
+- **Loops 1–4 Security Hardening & CI Fixes (PR #34, `7941b62`, `57aa387`, `4051710`):** Comprehensive defensive hardening across 92 files (strict CSP, timing-safe Bearer auth & URL token scrubbing, symlink-safe `resolveSafeChildPath`, atomic `0o600` vault/key writes, `zipArchive.ts` decompression caps, `audioDecode.ts` ffmpeg/WAV bounds, clipper sender validation, font CSS quoting, prototype-pollution guards, and `withSessionLock` report concurrency locks), plus CI `ffmpeg` and p95 test fixes.
+- **Overleaf, Speech, Export & Theme Fixes (2026-12-30 to 2027-01-01):** Nested Overleaf parent directories, speech cancel-restart race & temp-file isolation, DOCX/LaTeX escaped-pipe & URI sanitization, fence-aware H2/audit chunking, run checkpoint `referencedWorkIdsByEvId`, PubMed PubType XML normalization, and print/theme fixes.
+- **Audit Fixes (PR #27):** P0/P1/P2 fixes across API routes, Studio UI, visuals, alerts, and the API key vault.
 - **DOCX Multi-Citation Bookmarks & Test Runner GC:** Fixed IEEE/Vancouver multi-citation bookmark splitting in `server/docxExporter.ts` so every citation retains its `council-cite:` bookmark round-trip link, and enabled `--expose-gc` in `package.json` `"test"` for deterministic soak-test heap checks.
 - **UI Concurrency, Escape Guards & Shingle Cleanup:** Added Escape-key propagation guards across modals/drawers/menus, session-switch race guards across Studio/Matrix/PDF/Chat/Vault/FeatureHost, and automatic Quote Guard shingle cleanup when library documents are deleted.
 - **CI & TypeScript Fixes (PR #15):** Resolved TypeScript strictness and CI workflow issues across components and stores.
