@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -460,7 +461,7 @@ export class LocalSpeechModelManager {
     readonly onBytes: (deltaBytes: number, contentLength: number | null) => void;
   }): Promise<void> {
     fs.mkdirSync(path.dirname(params.destPath), { recursive: true });
-    const partPath = `${params.destPath}.${process.pid}.part`;
+    const partPath = `${params.destPath}.${process.pid}.${crypto.randomUUID()}.part`;
     safeUnlink(partPath);
 
     const requestController = new AbortController();
@@ -497,6 +498,7 @@ export class LocalSpeechModelManager {
         },
       });
       if (!response.ok || !response.body) {
+        await response.body?.cancel().catch(() => {});
         throw new Error(`HTTP ${response.status} downloading ${path.basename(params.destPath)}`);
       }
       resetIdleTimer();
@@ -659,7 +661,9 @@ export class LocalSpeechModelManager {
         ...(error ? { error } : {}),
         updatedAt: Date.now(),
       };
-      this.emitProgress(state);
+      if (this.activeControllers.get('local-tinyasr') === controller) {
+        this.emitProgress(state);
+      }
       return state;
     };
 
@@ -730,7 +734,9 @@ export class LocalSpeechModelManager {
       const message = formatSpeechDownloadError(err, 'Failed to download Telegram TinyASR.');
       return publish('error', '', message, message);
     } finally {
-      this.activeControllers.delete('local-tinyasr');
+      if (this.activeControllers.get('local-tinyasr') === controller) {
+        this.activeControllers.delete('local-tinyasr');
+      }
     }
   }
 
@@ -791,7 +797,9 @@ export class LocalSpeechModelManager {
         ...(error ? { error } : {}),
         updatedAt: Date.now(),
       };
-      this.emitProgress(state);
+      if (this.activeControllers.get('local-cohere-nano') === controller) {
+        this.emitProgress(state);
+      }
       return state;
     };
 
@@ -873,7 +881,7 @@ export class LocalSpeechModelManager {
         totalBytes,
       };
       const manifestPath = this.getCohereManifestPath();
-      const tmpPath = `${manifestPath}.${process.pid}.tmp`;
+      const tmpPath = `${manifestPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
       fs.writeFileSync(tmpPath, JSON.stringify(manifest, null, 2), 'utf8');
       fs.renameSync(tmpPath, manifestPath);
 
@@ -897,7 +905,9 @@ export class LocalSpeechModelManager {
       );
       return emitSnapshot('error', '', message, message);
     } finally {
-      this.activeControllers.delete('local-cohere-nano');
+      if (this.activeControllers.get('local-cohere-nano') === controller) {
+        this.activeControllers.delete('local-cohere-nano');
+      }
     }
   }
 }
