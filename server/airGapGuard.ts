@@ -659,70 +659,97 @@ export function installAirGapGuard(options: InstallAirGapGuardOptions = {}): Air
       }
       let currentInput: RequestInfo | URL = input;
       let currentInit: RequestInit | undefined = { ...init, redirect: 'manual' };
-      for (let hop = 0; hop <= MAX_AIRGAP_REDIRECTS; hop += 1) {
-        const response: Response = await capturedFetch(currentInput, currentInit);
-        const isRedirect =
-          response.status === 301 ||
-          response.status === 302 ||
-          response.status === 303 ||
-          response.status === 307 ||
-          response.status === 308;
-        const location = isRedirect ? response.headers.get('location') : null;
-        if (!isRedirect || !location) {
-          return response;
-        }
-        if (hop === MAX_AIRGAP_REDIRECTS) {
-          void response.body?.cancel().catch(() => {});
-          throw new Error(`Air-gap fetch exceeded maximum redirect hops (${MAX_AIRGAP_REDIRECTS}).`);
-        }
-        const baseHref =
-          typeof currentInput === 'string'
-            ? currentInput
-            : currentInput instanceof URL
-              ? currentInput.href
-              : currentInput.url;
-        let nextUrl: URL;
-        try {
-          nextUrl = new URL(location, baseHref);
-        } catch (err) {
-          void response.body?.cancel().catch(() => {});
-          throw err;
-        }
-        const redirectCheck = extractFetchTarget(nextUrl);
-        if (!redirectCheck.local) {
+      let bodyClone: Request | null =
+        input instanceof Request && input.body !== null && init?.body === undefined
+          ? input.clone()
+          : null;
+      let bufferedRequestBody: ArrayBuffer | undefined;
+      try {
+        for (let hop = 0; hop <= MAX_AIRGAP_REDIRECTS; hop += 1) {
+          const response: Response = await capturedFetch(currentInput, currentInit);
+          const isRedirect =
+            response.status === 301 ||
+            response.status === 302 ||
+            response.status === 303 ||
+            response.status === 307 ||
+            response.status === 308;
+          const location = isRedirect ? response.headers.get('location') : null;
+          if (!isRedirect || !location) {
+            return response;
+          }
+          if (hop === MAX_AIRGAP_REDIRECTS) {
+            void response.body?.cancel().catch(() => {});
+            throw new Error(`Air-gap fetch exceeded maximum redirect hops (${MAX_AIRGAP_REDIRECTS}).`);
+          }
+          const baseHref =
+            typeof currentInput === 'string'
+              ? currentInput
+              : currentInput instanceof URL
+                ? currentInput.href
+                : currentInput.url;
+          let nextUrl: URL;
           try {
-            assertAllowedHost('fetch', redirectCheck.host, redirectCheck.target, redirectCheck.port, redirectCheck.protocol);
+            nextUrl = new URL(location, baseHref);
           } catch (err) {
             void response.body?.cancel().catch(() => {});
             throw err;
           }
+          const redirectCheck = extractFetchTarget(nextUrl);
+          if (!redirectCheck.local) {
+            try {
+              assertAllowedHost('fetch', redirectCheck.host, redirectCheck.target, redirectCheck.port, redirectCheck.protocol);
+            } catch (err) {
+              void response.body?.cancel().catch(() => {});
+              throw err;
+            }
+          }
+          void response.body?.cancel().catch(() => {});
+          const currentMethod = (currentInit?.method ?? (currentInput instanceof Request ? currentInput.method : 'GET')).toUpperCase();
+          const switchToGet: boolean = response.status === 303 || ((response.status === 301 || response.status === 302) && currentMethod === 'POST');
+          const nextHeaders = new Headers(
+            currentInit?.headers ?? (currentInput instanceof Request ? currentInput.headers : undefined),
+          );
+          if (switchToGet) {
+            nextHeaders.delete('content-length');
+            nextHeaders.delete('content-type');
+            nextHeaders.delete('transfer-encoding');
+            if (bodyClone) {
+              void bodyClone.body?.cancel().catch(() => {});
+              bodyClone = null;
+            }
+            bufferedRequestBody = undefined;
+          } else if (bufferedRequestBody === undefined && bodyClone) {
+            bufferedRequestBody = await bodyClone.arrayBuffer();
+            bodyClone = null;
+          }
+          if (nextUrl.origin !== new URL(baseHref).origin) {
+            nextHeaders.delete('authorization');
+            nextHeaders.delete('proxy-authorization');
+            nextHeaders.delete('cookie');
+            nextHeaders.delete('x-api-key');
+          }
+          const preservedSignal: AbortSignal | null | undefined =
+            currentInit?.signal ?? (currentInput instanceof Request ? currentInput.signal : undefined);
+          currentInput = nextUrl;
+          currentInit = {
+            ...currentInit,
+            ...(preservedSignal ? { signal: preservedSignal } : {}),
+            headers: nextHeaders,
+            redirect: 'manual',
+            ...(switchToGet
+              ? { method: 'GET', body: undefined }
+              : {
+                  method: currentMethod,
+                  ...(bufferedRequestBody !== undefined ? { body: bufferedRequestBody } : {}),
+                }),
+          };
         }
-        void response.body?.cancel().catch(() => {});
-        const currentMethod = (currentInit?.method ?? (currentInput instanceof Request ? currentInput.method : 'GET')).toUpperCase();
-        const switchToGet: boolean = response.status === 303 || ((response.status === 301 || response.status === 302) && currentMethod === 'POST');
-        const nextHeaders = new Headers(
-          currentInit?.headers ?? (currentInput instanceof Request ? currentInput.headers : undefined),
-        );
-        if (switchToGet) {
-          nextHeaders.delete('content-length');
-          nextHeaders.delete('content-type');
-          nextHeaders.delete('transfer-encoding');
+        throw new Error('Air-gap fetch redirect loop terminated unexpectedly.');
+      } finally {
+        if (bodyClone) {
+          void bodyClone.body?.cancel().catch(() => {});
         }
-        if (nextUrl.origin !== new URL(baseHref).origin) {
-          nextHeaders.delete('authorization');
-          nextHeaders.delete('proxy-authorization');
-          nextHeaders.delete('cookie');
-          nextHeaders.delete('x-api-key');
-        }
-        currentInput = nextUrl;
-        currentInit = {
-          ...currentInit,
-          headers: nextHeaders,
-          redirect: 'manual',
-          ...(switchToGet ? { method: 'GET', body: undefined } : {}),
-        };
       }
-      throw new Error('Air-gap fetch redirect loop terminated unexpectedly.');
     }) as typeof globalThis.fetch;
 
     const capturedHttpRequest = origHttpRequest;
