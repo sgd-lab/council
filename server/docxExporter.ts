@@ -7,7 +7,11 @@ import type {
 
 type DocxModule = typeof import('docx');
 let docxModulePromise: Promise<DocxModule> | null = null;
-const getDocxModule = (): Promise<DocxModule> => (docxModulePromise ??= import('docx'));
+const getDocxModule = (): Promise<DocxModule> =>
+  (docxModulePromise ??= import('docx').catch((err) => {
+    docxModulePromise = null;
+    throw err;
+  }));
 import type {
   CouncilSession,
   CslStyleId,

@@ -118,7 +118,16 @@ function resolveArchivePath(body: { archivePath?: string; runId?: string }): {
     // Resolve symlinks on existing target (or nearest existing ancestor) so a symlink inside the backups directory cannot escape allowedRoots
     let realCandidate = candidate;
     try {
-      if (fs.existsSync(candidate)) {
+      let lstat: fs.Stats | null = null;
+      try {
+        lstat = fs.lstatSync(candidate);
+      } catch {
+        lstat = null;
+      }
+      if (lstat?.isSymbolicLink()) {
+        // Reject dangling symlinks and resolve live symlinks via realpathSync so targets outside allowedRoots cannot escape
+        realCandidate = fs.realpathSync(candidate);
+      } else if (fs.existsSync(candidate)) {
         realCandidate = fs.realpathSync(candidate);
       } else {
         const parentDir = path.dirname(candidate);
