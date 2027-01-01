@@ -231,6 +231,9 @@ function isPureVisualOrEditRequest(prompt: string): boolean {
     return true;
   }
   if (REPORT_EDIT_ACTION_RE.test(prompt) && REPORT_EDIT_TARGET_RE.test(prompt)) {
+    if (VISUAL_EXTERNAL_DATA_CUE_RE.test(prompt)) {
+      return false;
+    }
     return true;
   }
   return false;

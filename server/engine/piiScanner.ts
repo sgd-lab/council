@@ -135,7 +135,7 @@ export function validateCustomPiiPattern(
     return { ok: false, reason: `Pattern exceeds max length (${MAX_CUSTOM_PATTERN_LENGTH} chars).` };
   }
   // Reject numeric and named backreferences which can trigger exponential backtracking.
-  if (/\\[1-9]|\\k<[^>]+>/.test(trimmed)) {
+  if (/\\[1-9]|\\k<[^>]+>/.test(trimmed.replace(/\\\\/g, ''))) {
     return { ok: false, reason: 'Backreferences (\\1..\\9, \\k<...>) are disallowed for ReDoS safety.' };
   }
   // Reject nested quantifiers such as (a+)+, (\w*)+, (a|aa)+, ([^x]+){2,}.
