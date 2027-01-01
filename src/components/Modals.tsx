@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { X } from 'lucide-react';
 import type { CouncilSession, MemberRole } from '../council/types';
@@ -40,18 +40,50 @@ export function SpawnPieceModal({ open, session, onClose, onSpawn }: SpawnPieceM
   const [shardCount, setShardCount] = useState(1);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    const prevActive = document.activeElement as HTMLElement | null;
+    const focusTimer = window.requestAnimationFrame(() => {
+      const container = dialogRef.current;
+      if (!container) return;
+      const focusables = container.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      (focusables[0] ?? container).focus();
+    });
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
         e.stopImmediatePropagation();
         onClose();
+        return;
+      }
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    return () => {
+      window.cancelAnimationFrame(focusTimer);
+      window.removeEventListener('keydown', onKey, true);
+      prevActive?.focus?.();
+    };
   }, [open, onClose]);
 
   const channelOptions = useMemo<Array<SelectOption<string>>>(
@@ -120,11 +152,13 @@ export function SpawnPieceModal({ open, session, onClose, onSpawn }: SpawnPieceM
           aria-labelledby="spawn-piece-title"
         >
           <motion.div
+            ref={dialogRef}
+            tabIndex={-1}
             initial={{ opacity: 0, scale: 0.96, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 6 }}
             transition={COUNCIL_MOTION.springSnappy}
-            className="w-full max-w-lg popover-surface rounded-2xl overflow-hidden"
+            className="w-full max-w-lg popover-surface rounded-2xl overflow-hidden outline-none"
           >
             <div className="px-6 py-4 border-b border-hairline flex items-center justify-between">
               <div className="flex items-center gap-2.5">

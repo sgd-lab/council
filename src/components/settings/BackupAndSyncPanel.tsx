@@ -615,6 +615,8 @@ export const BackupAndSyncPanel = memo(function BackupAndSyncPanel({
                 <span className={LABEL_CLS}>Archive Passphrase</span>
                 <Input
                   type="password"
+                  autoComplete="off"
+                  spellCheck={false}
                   required
                   value={actionPassphrase}
                   onChange={(e) => setActionPassphrase(e.target.value)}

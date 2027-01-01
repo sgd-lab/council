@@ -196,14 +196,29 @@ export async function computeElkGraphLayout(spec: ReactFlowVisualSpec): Promise<
     });
 
     const positions: Record<string, PositionedReactFlowNode> = {};
+    let hasInvalidCoord = false;
     for (const child of laidOut.children ?? []) {
+      const rawX = child.x ?? 0;
+      const rawY = child.y ?? 0;
+      if (
+        !Number.isFinite(rawX) ||
+        !Number.isFinite(rawY) ||
+        (child.width !== undefined && !Number.isFinite(child.width)) ||
+        (child.height !== undefined && !Number.isFinite(child.height))
+      ) {
+        hasInvalidCoord = true;
+        break;
+      }
       positions[child.id] = {
         id: child.id,
-        x: Math.round(child.x ?? 0),
-        y: Math.round(child.y ?? 0),
+        x: Math.round(rawX),
+        y: Math.round(rawY),
         width: child.width,
         height: child.height,
       };
+    }
+    if (hasInvalidCoord) {
+      throw new Error('ELK layout returned non-finite coordinates');
     }
 
     if (Object.keys(positions).length === spec.nodes.length) {

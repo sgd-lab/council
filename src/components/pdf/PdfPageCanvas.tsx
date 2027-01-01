@@ -53,6 +53,7 @@ export function PdfPageCanvas({
 }: PdfPageCanvasProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const activeRenderPromiseRef = useRef<Promise<void> | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const [visible, setVisible] = useState(false);
   const [cropRect, setCropRect] = useState<{ startX: number; startY: number; curX: number; curY: number } | null>(null);
@@ -159,7 +160,16 @@ export function PdfPageCanvas({
     let renderTask: PdfRenderTask | null = null;
     let textLayerTask: PdfTextLayerTask | null = null;
 
-    (async () => {
+    const prevRender = activeRenderPromiseRef.current;
+    const currentRender = (async () => {
+      if (prevRender) {
+        try {
+          await prevRender;
+        } catch {
+          // Prior render cancelled or failed; safe to reuse canvas now.
+        }
+      }
+      if (cancelled) return;
       try {
         const [lib, page] = await Promise.all([loadPdfjs(), pdf.getPage(pageNumber)]);
         if (cancelled) return;
@@ -192,9 +202,14 @@ export function PdfPageCanvas({
 
         await Promise.all([renderTask.promise, textRenderPromise]);
       } catch {
+        try {
+          renderTask?.cancel();
+        } catch {
+        }
         return;
       }
     })();
+    activeRenderPromiseRef.current = currentRender;
 
     return () => {
       cancelled = true;
@@ -234,7 +249,7 @@ export function PdfPageCanvas({
         {annotations.map((ann) => {
           const colorMeta = getHighlightColorMeta(ann.color);
           const isActive = activeAnnotationId === ann.id;
-          return ann.rects.map((rect, idx) => (
+          return (ann.rects ?? []).map((rect, idx) => (
             <div
               key={`${ann.id}:${idx}`}
               data-pdf-annotation-id={ann.id}
@@ -290,7 +305,7 @@ export function PdfPageCanvas({
       {annotations.length > 0 && (
         <div className="absolute inset-y-0 right-1 z-[3] pointer-events-none">
           {annotations.map((ann) => {
-            const anchorRect = ann.rects[0];
+            const anchorRect = ann.rects?.[0];
             if (!anchorRect) return null;
             const colorMeta = getHighlightColorMeta(ann.color);
             const isActive = activeAnnotationId === ann.id;
@@ -300,7 +315,7 @@ export function PdfPageCanvas({
                 type="button"
                 data-testid={`pdf-annotation-marker-${ann.id}`}
                 onClick={() => onSelectAnnotation?.(ann)}
-                title={ann.note ? `Note: ${ann.note}` : `Highlight: ${ann.quote.slice(0, 80)}`}
+                title={ann.note ? `Note: ${ann.note}` : `Highlight: ${(ann.quote ?? '').slice(0, 80)}`}
                 aria-label={`Jump to annotation on page ${pageNumber}`}
                 style={{ top: `${anchorRect.y * 100}%` }}
                 className={`pointer-events-auto absolute right-0 w-3 h-3 rounded-full border shadow-xs transition-transform ${

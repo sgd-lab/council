@@ -209,7 +209,13 @@ export function EditLibraryDetailsDrawer({
             type="submit"
             form="edit-library-details-form"
             size="sm"
-            disabled={saving || (touched.title && hasAnyError)}
+            disabled={
+              saving ||
+              (touched.title && Boolean(errors.title)) ||
+              (touched.year && Boolean(errors.year)) ||
+              (touched.doi && Boolean(errors.doi)) ||
+              (touched.sourceUrl && Boolean(errors.sourceUrl))
+            }
             data-testid="edit-library-details-save-btn"
           >
             {saving ? <Spinner size="xs" /> : <Check className="size-3.5" aria-hidden="true" />}

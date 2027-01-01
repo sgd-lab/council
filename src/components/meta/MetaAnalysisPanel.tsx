@@ -54,6 +54,14 @@ function fmtPValue(p: number): string {
   return p.toFixed(4);
 }
 
+function fmtStat(v: number | null | undefined, digits: number): string {
+  return typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) : '—';
+}
+
+function roundFinite(v: number | null | undefined, digits: number): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? Number(v.toFixed(digits)) : null;
+}
+
 function parseOptionalNumber(val: string): number | null {
   const trimmed = val.trim();
   if (!trimmed) return null;
@@ -82,47 +90,47 @@ function buildForestPlotReportVisualMarkdown(
   ];
 
   const pointData = [
-    ...(pooled ? [[Number(pooled.displayEffect.toFixed(3)), 0]] : []),
+    ...(pooled ? [[roundFinite(pooled.displayEffect, 3), 0]] : []),
     ...[...included].reverse().map((s, idx) => [
-      Number(s.displayEffect.toFixed(3)),
+      roundFinite(s.displayEffect, 3),
       idx + (pooled ? 1 : 0),
     ]),
   ];
 
   const ciLowData = [
-    ...(pooled ? [[Number(pooled.displayCiLow.toFixed(3)), 0]] : []),
+    ...(pooled ? [[roundFinite(pooled.displayCiLow, 3), 0]] : []),
     ...[...included].reverse().map((s, idx) => [
-      Number(s.displayCiLow.toFixed(3)),
+      roundFinite(s.displayCiLow, 3),
       idx + (pooled ? 1 : 0),
     ]),
   ];
 
   const ciHighData = [
-    ...(pooled ? [[Number(pooled.displayCiHigh.toFixed(3)), 0]] : []),
+    ...(pooled ? [[roundFinite(pooled.displayCiHigh, 3), 0]] : []),
     ...[...included].reverse().map((s, idx) => [
-      Number(s.displayCiHigh.toFixed(3)),
+      roundFinite(s.displayCiHigh, 3),
       idx + (pooled ? 1 : 0),
     ]),
   ];
 
   const tabularRows: Array<Array<string | number>> = included.map((s) => [
     s.year ? `${s.studyLabel} (${s.year})` : s.studyLabel,
-    Number(s.displayEffect.toFixed(3)),
-    `${s.displayCiLow.toFixed(2)} to ${s.displayCiHigh.toFixed(2)}`,
-    `${(model === 'fixed' ? s.fixedWeightPct : s.randomWeightPct).toFixed(1)}%`,
+    roundFinite(s.displayEffect, 3) ?? '—',
+    `${fmtStat(s.displayCiLow, 2)} to ${fmtStat(s.displayCiHigh, 2)}`,
+    `${fmtStat(model === 'fixed' ? s.fixedWeightPct : s.randomWeightPct, 1)}%`,
   ]);
   if (pooled) {
     tabularRows.push([
       `Pooled (${model === 'fixed' ? 'Fixed-Effect IV' : 'Random-Effects DL'})`,
-      Number(pooled.displayEffect.toFixed(3)),
-      `${pooled.displayCiLow.toFixed(2)} to ${pooled.displayCiHigh.toFixed(2)}`,
+      roundFinite(pooled.displayEffect, 3) ?? '—',
+      `${fmtStat(pooled.displayCiLow, 2)} to ${fmtStat(pooled.displayCiHigh, 2)}`,
       '100.0%',
     ]);
   }
 
   const h = comp.heterogeneity;
   const subtitle = pooled && h
-    ? `${model === 'fixed' ? 'Fixed-Effect IV' : 'Random-Effects DL'} · k = ${comp.includedStudiesCount} confirmed studies · Pooled = ${pooled.displayEffect.toFixed(2)} [${pooled.displayCiLow.toFixed(2)}, ${pooled.displayCiHigh.toFixed(2)}], p = ${fmtPValue(pooled.pValue)} · I² = ${h.iSquared.toFixed(1)}%, Q = ${h.q.toFixed(2)}, τ² = ${h.tauSquared.toFixed(3)}`
+    ? `${model === 'fixed' ? 'Fixed-Effect IV' : 'Random-Effects DL'} · k = ${comp.includedStudiesCount} confirmed studies · Pooled = ${fmtStat(pooled.displayEffect, 2)} [${fmtStat(pooled.displayCiLow, 2)}, ${fmtStat(pooled.displayCiHigh, 2)}], p = ${fmtPValue(pooled.pValue)} · I² = ${fmtStat(h.iSquared, 1)}%, Q = ${fmtStat(h.q, 2)}, τ² = ${fmtStat(h.tauSquared, 3)}`
     : `${comp.includedStudiesCount} confirmed studies`;
 
   const spec = {
@@ -519,17 +527,26 @@ export default function MetaAnalysisPanel({
     }
   };
 
+  const activeSessionIdRef = useRef(session.id);
+  activeSessionIdRef.current = session.id;
+
   const handleDeleteStudy = async (study: MetaStudyRecord) => {
+    const targetSessionId = session.id;
     setBusyStudyId(study.id);
     setError(null);
     try {
       await councilClient.deleteMetaStudy(study.id);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       await loadAnalysis(analysisName);
+      if (activeSessionIdRef.current !== targetSessionId) return;
       onShowToast?.(`Removed ${study.studyLabel}.`, 2200);
     } catch (err) {
+      if (activeSessionIdRef.current !== targetSessionId) return;
       setError(err instanceof Error ? err.message : 'Failed to remove study.');
     } finally {
-      setBusyStudyId(null);
+      if (activeSessionIdRef.current === targetSessionId) {
+        setBusyStudyId(null);
+      }
     }
   };
 
@@ -822,9 +839,9 @@ export default function MetaAnalysisPanel({
             >
               {pooled ? (
                 <>
-                  <span>{pooled.displayEffect.toFixed(2)}</span>
+                  <span>{fmtStat(pooled.displayEffect, 2)}</span>
                   <span className="block text-[10.5px] font-medium text-ink-secondary">
-                    [{pooled.displayCiLow.toFixed(2)}, {pooled.displayCiHigh.toFixed(2)}]
+                    [{fmtStat(pooled.displayCiLow, 2)}, {fmtStat(pooled.displayCiHigh, 2)}]
                   </span>
                 </>
               ) : (
@@ -832,7 +849,7 @@ export default function MetaAnalysisPanel({
               )}
             </div>
             <div className="text-[10px] font-mono text-ink-muted tabular-nums mt-0.5">
-              {pooled ? `Z = ${pooled.zScore.toFixed(2)} · p ${fmtPValue(pooled.pValue)}` : 'Confirm studies'}
+              {pooled ? `Z = ${fmtStat(pooled.zScore, 2)} · p ${fmtPValue(pooled.pValue)}` : 'Confirm studies'}
             </div>
           </div>
 
@@ -844,7 +861,7 @@ export default function MetaAnalysisPanel({
                 het && het.iSquared >= 50 ? 'text-signal-warn' : 'text-signal-done'
               }`}
             >
-              {het ? `${het.iSquared.toFixed(1)}%` : '—'}
+              {het ? `${fmtStat(het.iSquared, 1)}%` : '—'}
             </div>
             <div className="text-[10px] font-mono text-ink-muted tabular-nums">
               {het
@@ -865,7 +882,7 @@ export default function MetaAnalysisPanel({
               data-testid="meta-stat-q"
               className="text-xs font-semibold font-mono text-ink tabular-nums mt-0.5"
             >
-              {het ? `${het.q.toFixed(2)} (df=${het.df})` : '—'}
+              {het ? `${fmtStat(het.q, 2)} (df=${het.df})` : '—'}
             </div>
             <div className="text-[10px] font-mono text-ink-muted tabular-nums">
               {het ? `p_Q = ${fmtPValue(het.pQ)}` : '—'}
@@ -878,11 +895,11 @@ export default function MetaAnalysisPanel({
               data-testid="meta-stat-tau2"
               className="text-xs font-semibold font-mono text-ink tabular-nums mt-0.5"
             >
-              {het ? het.tauSquared.toFixed(4) : '—'}
+              {het ? fmtStat(het.tauSquared, 4) : '—'}
             </div>
             <div className="text-[10px] font-mono text-ink-muted tabular-nums truncate">
               {het?.predictionInterval
-                ? `PI [${het.predictionInterval.displayLow.toFixed(2)}, ${het.predictionInterval.displayHigh.toFixed(2)}]`
+                ? `PI [${fmtStat(het.predictionInterval.displayLow, 2)}, ${fmtStat(het.predictionInterval.displayHigh, 2)}]`
                 : 'PI requires k >= 3'}
             </div>
           </div>
@@ -896,7 +913,7 @@ export default function MetaAnalysisPanel({
               }`}
             >
               {computation?.egger
-                ? `b₀ = ${computation.egger.intercept.toFixed(2)}`
+                ? `b₀ = ${fmtStat(computation.egger.intercept, 2)}`
                 : 'k >= 3 req.'}
             </div>
             <div className="text-[10px] font-mono text-ink-muted tabular-nums">

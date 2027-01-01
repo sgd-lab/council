@@ -198,8 +198,8 @@ const CitationNodeCard = memo(function CitationNodeCard({ data }: NodeProps<Cita
       </div>
       <div className="mt-1.5 pt-1 border-t border-hairline flex items-center justify-between gap-2 font-mono tabular-nums text-[10px] text-ink-muted">
         <span>{node.year ?? 'n.d.'}</span>
-        <span>{node.citationCount.toLocaleString('en-US')} cites</span>
-        <span>{node.influentialScore.toFixed(0)}</span>
+        <span>{(Number.isFinite(node.citationCount) ? Math.max(0, node.citationCount) : 0).toLocaleString('en-US')} cites</span>
+        <span>{(Number.isFinite(node.influentialScore) ? node.influentialScore : 0).toFixed(0)}</span>
       </div>
       <Handle
         type="source"
@@ -513,7 +513,14 @@ export const CitationGraphView = memo(function CitationGraphView({
   }, [visibleNodesRaw, layoutEdgesRaw]);
 
   const maxCitations = useMemo(
-    () => Math.max(1, ...visibleNodesRaw.map((n) => Math.log10((n.citationCount ?? 0) + 1))),
+    () =>
+      Math.max(
+        1,
+        ...visibleNodesRaw.map((n) => {
+          const c = Number.isFinite(n.citationCount) ? Math.max(0, n.citationCount) : 0;
+          return Math.log10(c + 1);
+        }),
+      ),
     [visibleNodesRaw],
   );
 
@@ -538,7 +545,8 @@ export const CitationGraphView = memo(function CitationGraphView({
         };
         const cid = typeof node.clusterId === 'number' ? node.clusterId : 0;
         const cluster = clusterById.get(cid);
-        const scale = Math.log10((node.citationCount ?? 0) + 1) / maxCitations;
+        const safeCites = Number.isFinite(node.citationCount) ? Math.max(0, node.citationCount) : 0;
+        const scale = Math.log10(safeCites + 1) / maxCitations;
         const dimmed = Boolean(egoNeighborSet && !egoNeighborSet.has(node.paperKey));
         return {
           id: node.paperKey,
@@ -885,12 +893,14 @@ export const CitationGraphView = memo(function CitationGraphView({
                   <div className="p-1.5 rounded bg-desk border border-hairline">
                     <div className="text-ink-muted">Cites</div>
                     <div className="text-ink font-semibold">
-                      {selectedNode.citationCount.toLocaleString('en-US')}
+                      {(Number.isFinite(selectedNode.citationCount) ? Math.max(0, selectedNode.citationCount) : 0).toLocaleString('en-US')}
                     </div>
                   </div>
                   <div className="p-1.5 rounded bg-desk border border-hairline">
                     <div className="text-ink-muted">Score</div>
-                    <div className="text-ink font-semibold">{selectedNode.influentialScore.toFixed(1)}</div>
+                    <div className="text-ink font-semibold">
+                      {(Number.isFinite(selectedNode.influentialScore) ? selectedNode.influentialScore : 0).toFixed(1)}
+                    </div>
                   </div>
                   <div className="p-1.5 rounded bg-desk border border-hairline">
                     <div className="text-ink-muted">In/Out</div>
@@ -907,17 +917,22 @@ export const CitationGraphView = memo(function CitationGraphView({
                     {(selectedNode.inEvidenceIds?.length ?? 0) > 0 ? `In Council (${selectedNode.inEvidenceIds!.length})` : 'Not in Council'}
                   </span>
                 </div>
-                {selectedNode.doi && (
-                  <a
-                    href={`https://doi.org/${selectedNode.doi}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 font-mono text-[10.5px] text-accent hover:underline break-all"
-                  >
-                    <span>DOI: {selectedNode.doi}</span>
-                    <ExternalLink className="w-3 h-3 shrink-0" />
-                  </a>
-                )}
+                {(() => {
+                  const rawDoi = selectedNode.doi?.trim().replace(/^(https?:\/\/(dx\.)?doi\.org\/|doi:\s*)/i, '');
+                  if (!rawDoi || !/^10\.\d{4,9}\/\S+$/i.test(rawDoi)) return null;
+                  const safeDoiHref = `https://doi.org/${rawDoi.split('/').map(encodeURIComponent).join('/')}`;
+                  return (
+                    <a
+                      href={safeDoiHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-mono text-[10.5px] text-accent hover:underline break-all"
+                    >
+                      <span>DOI: {rawDoi}</span>
+                      <ExternalLink className="w-3 h-3 shrink-0" />
+                    </a>
+                  );
+                })()}
                 <div className="flex items-center gap-1.5 pt-1">
                   <button
                     type="button"

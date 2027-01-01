@@ -25,6 +25,9 @@ const sharedRenderer = createMarkdownRenderer({
           </a>
         );
       }
+      if (!href) {
+        return <span className="break-words">{children}</span>;
+      }
       return (
         <a
           href={href}

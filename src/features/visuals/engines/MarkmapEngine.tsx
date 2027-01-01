@@ -190,7 +190,8 @@ export function MarkmapEngine({ spec }: VisualEngineProps<MarkmapVisualSpec>) {
     const ro = new ResizeObserver(() => {
       cancelAnimationFrame(resizeRaf);
       resizeRaf = requestAnimationFrame(() => {
-        if (svgEl.isConnected) {
+        const rect = svgEl.getBoundingClientRect();
+        if (svgEl.isConnected && rect.width > 0 && rect.height > 0) {
           void mm.fit();
         }
       });

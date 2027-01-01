@@ -131,13 +131,25 @@ export const RunTimelineView = memo(function RunTimelineView({
   const timelineReqIdRef = useRef(0);
   const activeCouncilIdRef = useRef(councilId);
   activeCouncilIdRef.current = councilId;
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const copyPayload = useCallback(async (key: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
-      window.setTimeout(() => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
         setCopiedKey((curr) => (curr === key ? null : curr));
+        copyTimerRef.current = null;
       }, 1500);
     } catch {
       setBanner({ kind: 'err', text: 'Clipboard copy failed.' });

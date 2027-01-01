@@ -391,8 +391,15 @@ export function useVoiceInputSession(
       }
 
       // If failure happened at WS start before any audio chunks were captured, switch and start fresh.
+      const previousProvider = providerRef.current;
       providerRef.current = targetProvider;
-      await controller.start();
+      try {
+        await controller.start();
+      } finally {
+        if (mode === 'once') {
+          providerRef.current = previousProvider;
+        }
+      }
     },
     [setGlobalProvider],
   );

@@ -103,10 +103,13 @@ export const RiskOfBiasPanel = memo(function RiskOfBiasPanel({
         setAssessments(res.assessments ?? []);
         setSummary(res.summary ?? null);
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
         setAssessments([]);
         setSummary(null);
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Failed to load Risk of Bias assessments.',
+        );
       })
       .finally(() => {
         if (!cancelled) setLoading(false);

@@ -28,7 +28,7 @@ export function isDictationChord(
   );
   const modPressed = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   if (!modPressed || !event.shiftKey || event.altKey) return false;
-  return event.code === 'KeyD' || event.key.toLowerCase() === 'd';
+  return event.code === 'KeyD' || (event.key ?? '').toLowerCase() === 'd';
 }
 
 export function loadSavedVoiceShortcutMode(): VoiceShortcutMode {

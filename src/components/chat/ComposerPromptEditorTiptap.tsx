@@ -276,6 +276,7 @@ export const ComposerPromptEditorTiptap = forwardRef<
         return false;
       },
       handleKeyDown: (view, event) => {
+        if (event.isComposing || event.keyCode === 229) return false;
         if (menuOpenRef.current) {
           const list = menuItemsRef.current;
           if (event.key === 'ArrowDown') {

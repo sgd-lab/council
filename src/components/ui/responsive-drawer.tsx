@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, type PanInfo } from 'motion/react';
 import { X } from 'lucide-react';
@@ -77,18 +77,50 @@ export function ResponsiveDrawer({
 }: ResponsiveDrawerProps) {
   const presentation = useDrawerPresentation();
   const isSheet = presentation === 'sheet';
+  const panelRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    const prevActive = document.activeElement as HTMLElement | null;
+    const focusRaf = window.requestAnimationFrame(() => {
+      const container = panelRef.current;
+      if (!container) return;
+      const focusables = container.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      (focusables[0] ?? container).focus();
+    });
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
         e.stopImmediatePropagation();
         onClose();
+        return;
+      }
+      if (e.key === 'Tab' && panelRef.current) {
+        const focusables = Array.from(
+          panelRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(focusRaf);
+      window.removeEventListener('keydown', onKeyDown);
+      prevActive?.focus?.();
+    };
   }, [open, onClose]);
 
   const handleSheetDragEnd = (_: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
@@ -116,6 +148,8 @@ export function ResponsiveDrawer({
           }}
         >
           <motion.aside
+            ref={panelRef}
+            tabIndex={-1}
             key="responsive-drawer-panel"
             role="dialog"
             aria-modal="true"

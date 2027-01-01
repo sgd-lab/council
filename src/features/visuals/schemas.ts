@@ -568,7 +568,7 @@ export function adaptLegacyChartToECharts(legacy: LegacyChartSpec): EChartsVisua
             itemStyle: { borderRadius: 4, borderColor: '#FFFFFF', borderWidth: 2 },
             data: legacy.data.map((row, idx) => ({
               name: String(row[legacy.xKey] ?? `Item ${idx + 1}`),
-              value: Number(row[primaryKey] ?? 0),
+              value: Number.isFinite(Number(row[primaryKey] ?? 0)) ? Number(row[primaryKey] ?? 0) : 0,
               itemStyle: { color: EDITORIAL_CHART_PALETTE[idx % EDITORIAL_CHART_PALETTE.length] },
             })),
           },
@@ -578,9 +578,13 @@ export function adaptLegacyChartToECharts(legacy: LegacyChartSpec): EChartsVisua
   }
 
   if (legacy.type === 'radar') {
+    const toFinite = (v: unknown): number => {
+      const n = Number(v ?? 0);
+      return Number.isFinite(n) ? n : 0;
+    };
     const maxVal = Math.max(
       1,
-      ...legacy.data.flatMap((row) => legacy.series.map((s) => Number(row[s.key] ?? 0))),
+      ...legacy.data.flatMap((row) => legacy.series.map((s) => toFinite(row[s.key]))),
     );
     return {
       kind: 'echarts',
@@ -602,7 +606,7 @@ export function adaptLegacyChartToECharts(legacy: LegacyChartSpec): EChartsVisua
             type: 'radar',
             data: legacy.series.map((s, idx) => ({
               name: s.label,
-              value: legacy.data.map((row) => Number(row[s.key] ?? 0)),
+              value: legacy.data.map((row) => toFinite(row[s.key])),
               lineStyle: { color: s.color || EDITORIAL_CHART_PALETTE[idx % EDITORIAL_CHART_PALETTE.length], width: 2 },
               itemStyle: { color: s.color || EDITORIAL_CHART_PALETTE[idx % EDITORIAL_CHART_PALETTE.length] },
               areaStyle: { opacity: 0.12 },
@@ -633,7 +637,11 @@ export function adaptLegacyChartToECharts(legacy: LegacyChartSpec): EChartsVisua
             name: legacy.series[0]?.label ?? legacy.title,
             type: 'scatter',
             symbolSize: 11,
-            data: legacy.data.map((row) => [Number(row[legacy.xKey] ?? 0), Number(row[yKey] ?? 0)]),
+            data: legacy.data.map((row) => {
+              const x = Number(row[legacy.xKey] ?? 0);
+              const y = Number(row[yKey] ?? 0);
+              return [Number.isFinite(x) ? x : 0, Number.isFinite(y) ? y : 0];
+            }),
             itemStyle: { color: EDITORIAL_CHART_PALETTE[1] },
           },
         ],

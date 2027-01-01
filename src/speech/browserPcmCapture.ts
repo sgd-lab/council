@@ -24,6 +24,8 @@ export function createBrowserPcmCapture(
   callbacks: BrowserPcmCaptureCallbacks,
 ): BrowserPcmCaptureController {
   let stream: MediaStream | undefined;
+  let sourceNode: MediaStreamAudioSourceNode | undefined;
+  let trackCleanups: Array<() => void> = [];
   let audioContext: AudioContext | undefined;
   let worklet: AudioWorkletNode | undefined;
   let activeSignal: AbortSignal | undefined;
@@ -42,6 +44,20 @@ export function createBrowserPcmCapture(
       // ignore
     }
     worklet = undefined;
+    for (const detach of trackCleanups) {
+      try {
+        detach();
+      } catch {
+      }
+    }
+    trackCleanups = [];
+    if (sourceNode) {
+      try {
+        sourceNode.disconnect();
+      } catch {
+      }
+      sourceNode = undefined;
+    }
     stream?.getTracks().forEach((track) => track.stop());
     stream = undefined;
     if (audioContext) {
@@ -92,20 +108,34 @@ export function createBrowserPcmCapture(
           if (signal.aborted) return;
           muteTimeout ??= setTimeout(onTrackSilenced, MUTE_GRACE_MS);
         };
+        const onTrackUnmuted = () => {
+          if (muteTimeout !== undefined) {
+            clearTimeout(muteTimeout);
+            muteTimeout = undefined;
+          }
+        };
         for (const track of captured.getTracks()) {
           track.addEventListener('ended', onTrackSilenced, { once: true });
           track.addEventListener('mute', onTrackMuted);
-          track.addEventListener('unmute', () => {
-            if (muteTimeout !== undefined) {
-              clearTimeout(muteTimeout);
-              muteTimeout = undefined;
-            }
+          track.addEventListener('unmute', onTrackUnmuted);
+          trackCleanups.push(() => {
+            track.removeEventListener('ended', onTrackSilenced);
+            track.removeEventListener('mute', onTrackMuted);
+            track.removeEventListener('unmute', onTrackUnmuted);
           });
           if (track.readyState === 'ended') onTrackSilenced();
           else if (track.muted) onTrackMuted();
         }
 
-        const context = new AudioContext();
+        const AudioCtx =
+          globalThis.AudioContext ??
+          (globalThis as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) {
+          const err = new Error('AudioContext is not supported in this browser.');
+          err.name = 'NotSupportedError';
+          throw err;
+        }
+        const context = new AudioCtx();
         audioContext = context;
         const { default: workletUrl } = await import('./pcmWorklet.ts?worker&url');
         await context.audioWorklet.addModule(workletUrl);
@@ -132,6 +162,7 @@ export function createBrowserPcmCapture(
         };
 
         const source = context.createMediaStreamSource(captured);
+        sourceNode = source;
         source.connect(node);
         node.connect(context.destination);
         await context.resume();

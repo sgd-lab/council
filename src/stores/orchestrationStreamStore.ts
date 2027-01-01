@@ -120,15 +120,25 @@ export interface OrchestrationStreamState {
   reset: () => void;
 }
 
-function defaultWsUrl(token?: string): string {
+function defaultWsUrl(): string {
   if (typeof window === 'undefined') return `ws://127.0.0.1:3000${ORCHESTRATION_WS_PATH}`;
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const base = `${proto}//${window.location.host}${ORCHESTRATION_WS_PATH}`;
-  if (!token) return base;
-  return `${base}?token=${encodeURIComponent(token)}`;
+  return `${proto}//${window.location.host}${ORCHESTRATION_WS_PATH}`;
+}
+
+function stripTokenQueryParam(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl, typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:3000');
+    if (!parsed.searchParams.has('token')) return rawUrl;
+    parsed.searchParams.delete('token');
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
 }
 
 let socket: WebSocketLike | null = null;
+let explicitConnectToken: string | undefined;
 let socketFactory: ((url: string) => WebSocketLike) | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let manualClose = false;
@@ -241,7 +251,8 @@ export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set
     clearReconnectTimer();
     const factory =
       socketFactory ?? ((targetUrl: string) => new WebSocket(targetUrl) as unknown as WebSocketLike);
-    const authedUrl = appendAuthTokenToUrl(url);
+    const cleanUrl = stripTokenQueryParam(url);
+    const authedUrl = appendAuthTokenToUrl(cleanUrl, explicitConnectToken);
     let nextSocket: WebSocketLike;
     try {
       nextSocket = factory(authedUrl);
@@ -255,7 +266,7 @@ export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set
 
     socket = nextSocket;
     const isReconnect = get().reconnectAttempts > 0;
-    set({ status: isReconnect ? 'reconnecting' : 'connecting', wsUrl: url });
+    set({ status: isReconnect ? 'reconnecting' : 'connecting', wsUrl: cleanUrl });
 
     nextSocket.onopen = () => {
       if (socket !== nextSocket) return;
@@ -363,7 +374,8 @@ export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set
       if (typeof WebSocket === 'undefined' && !options?.wsFactory) return;
       manualClose = false;
       socketFactory = options?.wsFactory ?? socketFactory;
-      const targetUrl = options?.url ?? defaultWsUrl(options?.token);
+      explicitConnectToken = options?.token;
+      const targetUrl = stripTokenQueryParam(options?.url ?? defaultWsUrl());
       if (socket && (socket.readyState === 0 || socket.readyState === 1) && get().wsUrl === targetUrl) {
         return;
       }
@@ -750,6 +762,7 @@ export const useOrchestrationStreamStore = create<OrchestrationStreamState>((set
         }
       }
       socketFactory = null;
+      explicitConnectToken = undefined;
       rejectAllPendingRpcs('Store reset.');
       set({
         status: 'idle',

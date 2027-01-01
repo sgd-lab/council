@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Copy, X } from 'lucide-react';
 import {
   mapActionableError,
@@ -27,6 +27,17 @@ export function ActionableErrorBanner({
   testId = 'actionable-error-banner',
 }: ActionableErrorBannerProps) {
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
   if (!error) return null;
 
   const descriptor: ActionableErrorDescriptor = mapActionableError(error, fallbackMessage);
@@ -99,8 +110,12 @@ export function ActionableErrorBanner({
             const payload = `[${descriptor.code}] ${descriptor.title}: ${descriptor.message}`;
             void navigator.clipboard?.writeText(payload).then(() => {
               setCopied(true);
-              window.setTimeout(() => setCopied(false), 1500);
-            });
+              if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+              copyTimerRef.current = window.setTimeout(() => {
+                setCopied(false);
+                copyTimerRef.current = null;
+              }, 1500);
+            }).catch(() => {});
           }}
           aria-label={copied ? 'Copied error details' : 'Copy error details'}
           title={copied ? 'Copied' : 'Copy error details'}

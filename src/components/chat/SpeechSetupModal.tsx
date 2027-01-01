@@ -471,6 +471,7 @@ export const SpeechSetupModal = memo(function SpeechSetupModal({
                       data-testid="speech-modal-cloud-key-input"
                       className="pl-8 font-mono text-[12.5px]"
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         if (e.key === 'Enter') {
                           e.preventDefault();
                           void handleSaveCloud();

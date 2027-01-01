@@ -120,7 +120,13 @@ export function CustomCslStylesDrawer({
       setError('CSL file exceeds the 512 KB size limit.');
       return;
     }
-    const text = await file.text();
+    let text: string;
+    try {
+      text = await file.text();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to read CSL file.');
+      return;
+    }
     await submitXml(text, file.name);
   };
 

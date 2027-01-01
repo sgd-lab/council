@@ -19,8 +19,14 @@ export function loadPdfViewportMemory(docId: string): PdfViewportMemory | null {
     const parsed = JSON.parse(raw) as Partial<PdfViewportMemory>;
     if (
       typeof parsed.page === 'number' &&
+      Number.isFinite(parsed.page) &&
+      parsed.page >= 1 &&
       typeof parsed.scrollTop === 'number' &&
-      typeof parsed.zoom === 'number'
+      Number.isFinite(parsed.scrollTop) &&
+      parsed.scrollTop >= 0 &&
+      typeof parsed.zoom === 'number' &&
+      Number.isFinite(parsed.zoom) &&
+      parsed.zoom > 0
     ) {
       return {
         page: parsed.page,

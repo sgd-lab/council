@@ -46,6 +46,7 @@ export function useChatAutocomplete({
 }: UseChatAutocompleteParams) {
   const [skillActiveIndex, setSkillActiveIndex] = useState(0);
   const [mentionActiveIndex, setMentionActiveIndex] = useState(0);
+  const [skillsDismissed, setSkillsDismissed] = useState(false);
 
   const allSkills = useMemo<ResearchSkill[]>(
     () => normalizeResearchSkills(researchSkills),
@@ -62,10 +63,11 @@ export function useChatAutocomplete({
     () => (slashQuery !== null ? filterResearchSkills(slashQuery, allSkills) : []),
     [slashQuery, allSkills],
   );
-  const skillsPopoverOpen = slashQuery !== null && matchedSkills.length > 0;
+  const skillsPopoverOpen = !skillsDismissed && slashQuery !== null && matchedSkills.length > 0;
 
   useEffect(() => {
     setSkillActiveIndex(0);
+    setSkillsDismissed(false);
   }, [slashQuery]);
 
   const collectionNameById = useMemo(
@@ -157,6 +159,7 @@ export function useChatAutocomplete({
   };
 
   const handleAutocompleteKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return false;
     if (mentionPopoverOpen) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -200,7 +203,7 @@ export function useChatAutocomplete({
       }
       if (e.key === 'Escape') {
         e.preventDefault();
-        setDraft('');
+        setSkillsDismissed(true);
         return true;
       }
     }

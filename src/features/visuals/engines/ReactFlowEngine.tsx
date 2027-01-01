@@ -432,12 +432,17 @@ function ReactFlowInner({ spec, onInspectEvidence }: VisualEngineProps<ReactFlow
     const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(svgBlob);
     img.onload = () => {
+      if (!img.width || !img.height) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      const scale = Math.min(2, 4096 / Math.max(img.width, img.height));
       const canvas = document.createElement('canvas');
-      canvas.width = img.width * 2;
-      canvas.height = img.height * 2;
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
       const ctx = canvas.getContext('2d');
       if (ctx) {
-        ctx.scale(2, 2);
+        ctx.scale(scale, scale);
         ctx.drawImage(img, 0, 0);
         canvas.toBlob((pngBlob) => {
           if (pngBlob) {

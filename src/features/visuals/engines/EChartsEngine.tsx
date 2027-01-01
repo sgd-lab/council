@@ -160,6 +160,7 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
       tooltip: {
         confine: true,
         ...baseTooltip,
+        renderMode: 'richText',
       },
       ...(raw.xAxis ? { xAxis: enhanceAxis(raw.xAxis) } : {}),
       ...(raw.yAxis ? { yAxis: enhanceAxis(raw.yAxis) } : {}),
@@ -189,7 +190,9 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
       debounceTimer = window.setTimeout(() => {
         cancelAnimationFrame(rafResize);
         rafResize = requestAnimationFrame(() => {
-          instanceRef.current?.resize();
+          if (el.clientWidth > 0 && el.clientHeight > 0 && instanceRef.current && !instanceRef.current.isDisposed()) {
+            instanceRef.current.resize();
+          }
         });
       }, 60);
     });
@@ -217,7 +220,8 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
 
   const handleExportPng = useCallback(() => {
     const chart = instanceRef.current;
-    if (!chart) return;
+    const el = containerRef.current;
+    if (!chart || chart.isDisposed() || !el?.clientWidth || !el?.clientHeight) return;
     const dataUrl = chart.getDataURL({
       type: 'png',
       pixelRatio: 2,
@@ -240,9 +244,13 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
       width,
       height,
     });
-    svgChart.setOption({ ...resolvedOption, animation: false }, true);
-    const svgStr = sanitizeEchartsSvgString(svgChart.renderToSVGString());
-    svgChart.dispose();
+    let svgStr = '';
+    try {
+      svgChart.setOption({ ...resolvedOption, animation: false }, true);
+      svgStr = sanitizeEchartsSvgString(svgChart.renderToSVGString());
+    } finally {
+      svgChart.dispose();
+    }
     if (!svgStr) return;
     const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
     triggerBlobDownload(blob, `${sanitizeDownloadSlug(spec.title, 'chart')}.svg`);
@@ -285,27 +293,31 @@ export function EChartsEngine({ spec }: VisualEngineProps<EChartsVisualSpec>) {
         width,
         height,
       });
-      const baseGrid =
-        resolvedOption.grid && typeof resolvedOption.grid === 'object' && !Array.isArray(resolvedOption.grid)
-          ? (resolvedOption.grid as Record<string, unknown>)
-          : {};
-      svgChart.setOption(
-        {
-          ...resolvedOption,
-          backgroundColor: '#FFFFFF',
-          animation: false,
-          grid: {
-            outerBoundsMode: 'same',
-            ...baseGrid,
-            left: typeof baseGrid.left === 'number' ? Math.max(baseGrid.left, 56) : 56,
-            right: typeof baseGrid.right === 'number' ? Math.max(baseGrid.right, 44) : 44,
-            bottom: typeof baseGrid.bottom === 'number' ? Math.max(baseGrid.bottom, 48) : 48,
+      let rawSvg = '';
+      try {
+        const baseGrid =
+          resolvedOption.grid && typeof resolvedOption.grid === 'object' && !Array.isArray(resolvedOption.grid)
+            ? (resolvedOption.grid as Record<string, unknown>)
+            : {};
+        svgChart.setOption(
+          {
+            ...resolvedOption,
+            backgroundColor: '#FFFFFF',
+            animation: false,
+            grid: {
+              outerBoundsMode: 'same',
+              ...baseGrid,
+              left: typeof baseGrid.left === 'number' ? Math.max(baseGrid.left, 56) : 56,
+              right: typeof baseGrid.right === 'number' ? Math.max(baseGrid.right, 44) : 44,
+              bottom: typeof baseGrid.bottom === 'number' ? Math.max(baseGrid.bottom, 48) : 48,
+            },
           },
-        },
-        true,
-      );
-      const rawSvg = svgChart.renderToSVGString();
-      svgChart.dispose();
+          true,
+        );
+        rawSvg = svgChart.renderToSVGString();
+      } finally {
+        svgChart.dispose();
+      }
       return sanitizeEchartsSvgString(rawSvg, 'width:100%;height:auto;max-height:175mm;display:block');
     } catch {
       return '';

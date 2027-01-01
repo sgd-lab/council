@@ -25,6 +25,20 @@ export const PdfZoomLightbox = memo(function PdfZoomLightbox({
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null,
   );
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const el = viewportRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.15 : -0.15;
+      setScale((s) => Math.max(0.75, Math.min(4, Number((s + delta).toFixed(2)))));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [open, imageSrc]);
 
   useEffect(() => {
     if (!open) return;
@@ -116,13 +130,9 @@ export const PdfZoomLightbox = memo(function PdfZoomLightbox({
       </div>
 
       <div
+        ref={viewportRef}
         className="flex-1 overflow-hidden flex items-center justify-center cursor-grab active:cursor-grabbing select-none"
         onClick={(e) => e.stopPropagation()}
-        onWheel={(e) => {
-          e.preventDefault();
-          const delta = e.deltaY < 0 ? 0.15 : -0.15;
-          setScale((s) => Math.max(0.75, Math.min(4, Number((s + delta).toFixed(2)))));
-        }}
         onPointerDown={(e) => {
           dragRef.current = {
             startX: e.clientX,
@@ -139,8 +149,17 @@ export const PdfZoomLightbox = memo(function PdfZoomLightbox({
             y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
           });
         }}
-        onPointerUp={() => {
+        onPointerUp={(e) => {
           dragRef.current = null;
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        }}
+        onPointerCancel={(e) => {
+          dragRef.current = null;
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
         }}
       >
         <img

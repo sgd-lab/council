@@ -293,21 +293,49 @@ export function useStudioDraftState({
     }
   }, []);
 
+  const activeSavePromiseRef = useRef<Promise<void> | null>(null);
+
   const ensureSavedBeforeAction = useCallback(async () => {
+    if (activeSavePromiseRef.current) {
+      try {
+        await activeSavePromiseRef.current;
+      } catch {
+        // Previous save error was already surfaced; re-evaluate current dirtiness below.
+      }
+    }
     const markdownToSave = draftMarkdownRef.current;
     const dirtyNow =
       normalizeManuscriptForCompare(markdownToSave) !==
       normalizeManuscriptForCompare(baseMarkdownRef.current);
     if (!dirtyNow) return;
     const targetSessionId = sessionIdRef.current;
-    await onSaveReportRef.current(markdownToSave);
-    if (draftOwnerSessionIdRef.current !== targetSessionId) return;
-    baseMarkdownRef.current = markdownToSave;
-    setBaseMarkdown(markdownToSave);
-    if (draftMarkdownRef.current === markdownToSave) {
-      clearManuscriptDraft(targetSessionId);
-      setPendingRemoteUpdate(null);
-      clearLocalAutosave(targetSessionId);
+    savingRef.current = true;
+    setSaving(true);
+    const saveOp = (async () => {
+      try {
+        await onSaveReportRef.current(markdownToSave);
+        if (draftOwnerSessionIdRef.current !== targetSessionId) return;
+        baseMarkdownRef.current = markdownToSave;
+        setBaseMarkdown(markdownToSave);
+        if (draftMarkdownRef.current === markdownToSave) {
+          clearManuscriptDraft(targetSessionId);
+          setPendingRemoteUpdate(null);
+          clearLocalAutosave(targetSessionId);
+        }
+      } finally {
+        if (draftOwnerSessionIdRef.current === targetSessionId) {
+          savingRef.current = false;
+          setSaving(false);
+        }
+      }
+    })();
+    activeSavePromiseRef.current = saveOp;
+    try {
+      await saveOp;
+    } finally {
+      if (activeSavePromiseRef.current === saveOp) {
+        activeSavePromiseRef.current = null;
+      }
     }
   }, [clearLocalAutosave]);
 
@@ -320,30 +348,40 @@ export function useStudioDraftState({
     const targetSessionId = sessionIdRef.current;
     savingRef.current = true;
     setSaving(true);
-    try {
-      await onSaveReportRef.current(markdownToSave);
-      if (draftOwnerSessionIdRef.current !== targetSessionId) return;
-      baseMarkdownRef.current = markdownToSave;
-      setBaseMarkdown(markdownToSave);
-      if (draftMarkdownRef.current === markdownToSave) {
-        clearManuscriptDraft(targetSessionId);
-        setPendingRemoteUpdate(null);
-        clearLocalAutosave(targetSessionId);
+    const saveOp = (async () => {
+      try {
+        await onSaveReportRef.current(markdownToSave);
+        if (draftOwnerSessionIdRef.current !== targetSessionId) return;
+        baseMarkdownRef.current = markdownToSave;
+        setBaseMarkdown(markdownToSave);
+        if (draftMarkdownRef.current === markdownToSave) {
+          clearManuscriptDraft(targetSessionId);
+          setPendingRemoteUpdate(null);
+          clearLocalAutosave(targetSessionId);
+        }
+        setSavedToast(true);
+        if (savedToastTimerRef.current !== null) window.clearTimeout(savedToastTimerRef.current);
+        savedToastTimerRef.current = window.setTimeout(() => {
+          setSavedToast(false);
+          savedToastTimerRef.current = null;
+        }, 2200);
+      } catch (err) {
+        if (draftOwnerSessionIdRef.current !== targetSessionId) return;
+        const msg = err instanceof Error ? err.message : 'Unable to save report changes.';
+        showToastRef.current(`Save failed: ${msg}`, 4000);
+      } finally {
+        if (draftOwnerSessionIdRef.current === targetSessionId) {
+          savingRef.current = false;
+          setSaving(false);
+        }
       }
-      setSavedToast(true);
-      if (savedToastTimerRef.current !== null) window.clearTimeout(savedToastTimerRef.current);
-      savedToastTimerRef.current = window.setTimeout(() => {
-        setSavedToast(false);
-        savedToastTimerRef.current = null;
-      }, 2200);
-    } catch (err) {
-      if (draftOwnerSessionIdRef.current !== targetSessionId) return;
-      const msg = err instanceof Error ? err.message : 'Unable to save report changes.';
-      showToastRef.current(`Save failed: ${msg}`, 4000);
+    })();
+    activeSavePromiseRef.current = saveOp;
+    try {
+      await saveOp;
     } finally {
-      if (draftOwnerSessionIdRef.current === targetSessionId) {
-        savingRef.current = false;
-        setSaving(false);
+      if (activeSavePromiseRef.current === saveOp) {
+        activeSavePromiseRef.current = null;
       }
     }
   }, [clearLocalAutosave]);
@@ -417,7 +455,9 @@ export function useStudioDraftState({
   }, []);
 
   const handleInsertTableIntoManuscript = useCallback((markdownTable: string) => {
-    setDraftMarkdown((prev) => `${prev.trimEnd()}\n${markdownTable}`);
+    const next = `${draftMarkdownRef.current.trimEnd()}\n${markdownTable}`;
+    draftMarkdownRef.current = next;
+    setDraftMarkdown(next);
     setSurfaceModeRef.current('document');
     showToastRef.current('Inserted Extraction Matrix table into active manuscript draft.', 3000);
   }, []);
@@ -429,7 +469,8 @@ export function useStudioDraftState({
     setBaseMarkdown(markdown);
     setSyncedRevision(nextSession.report.revision);
     setPendingRemoteUpdate(null);
-  }, []);
+    clearLocalAutosave();
+  }, [clearLocalAutosave]);
 
   return {
     draftMarkdown,

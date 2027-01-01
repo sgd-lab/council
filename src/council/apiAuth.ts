@@ -179,6 +179,31 @@ export function appendAuthTokenToUrl(
   const token = getCouncilApiToken(explicitToken);
   if (!token) return url;
 
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    try {
+      const parsed = new URL(url, window.location.origin);
+      const isHttp = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+      const isWs = parsed.protocol === 'ws:' || parsed.protocol === 'wss:';
+      if (!isHttp && !isWs) return url;
+      if (parsed.host !== window.location.host) return url;
+    } catch {
+      return url;
+    }
+  } else if (!url.startsWith('/') || url.startsWith('//')) {
+    try {
+      const parsed = new URL(url);
+      const isLoopback = ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname.toLowerCase());
+      const isAllowedProto =
+        parsed.protocol === 'http:' ||
+        parsed.protocol === 'https:' ||
+        parsed.protocol === 'ws:' ||
+        parsed.protocol === 'wss:';
+      if (!isLoopback || !isAllowedProto) return url;
+    } catch {
+      return url;
+    }
+  }
+
   const hashIdx = url.indexOf('#');
   const withoutHash = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
   const hashPart = hashIdx >= 0 ? url.slice(hashIdx) : '';

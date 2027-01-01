@@ -96,12 +96,17 @@ export function useNavigationChords({
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       clearArmedTimer();
+    };
+  }, [armed, disabled, timeoutMs]);
+
+  useEffect(() => {
+    return () => {
       if (matchedTimerRef.current !== null) {
         window.clearTimeout(matchedTimerRef.current);
         matchedTimerRef.current = null;
       }
     };
-  }, [armed, disabled, timeoutMs]);
+  }, []);
 
   return { armed, lastMatched };
 }

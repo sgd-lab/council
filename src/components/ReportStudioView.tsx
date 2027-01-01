@@ -320,7 +320,10 @@ export const ReportStudioView = memo(function ReportStudioView({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 't') {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('[role="dialog"]')) return;
         e.preventDefault();
         togglePinnedFormatBar();
       }
@@ -623,6 +626,9 @@ export const ReportStudioView = memo(function ReportStudioView({
   // Phase 4 keyboard shortcuts: ⌘F (Find), ⌘H (Replace), ⌘⇧F (Focus Writing Mode)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[role="dialog"]')) return;
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
       const lower = e.key.toLowerCase();

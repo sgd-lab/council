@@ -1024,6 +1024,8 @@ export const SpeechSettingsPanel = memo(function SpeechSettingsPanel() {
                     />
                     <Input
                       type="password"
+                      autoComplete="off"
+                      spellCheck={false}
                       value={draftVal}
                       onChange={(e) =>
                         setKeyDrafts((prev) => ({ ...prev, [meta.id]: e.target.value }))

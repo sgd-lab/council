@@ -55,6 +55,7 @@ export const PdfBesideDraftPane = memo(function PdfBesideDraftPane({
 
   useEffect(() => {
     setStatusOverride(null);
+    setDetail(null);
     let active = true;
     void councilClient
       .getLibraryDocument(doc.id)

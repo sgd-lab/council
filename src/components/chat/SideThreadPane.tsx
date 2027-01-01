@@ -934,6 +934,7 @@ export const SideThreadPane = memo(function SideThreadPane({
                 value={approvalReply}
                 onChange={(e) => setApprovalReply(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === 'Enter' && approvalReply.trim()) {
                     e.preventDefault();
                     void handleRespondInline(

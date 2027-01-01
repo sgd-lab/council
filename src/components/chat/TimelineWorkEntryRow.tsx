@@ -587,6 +587,7 @@ export const QuestionAnswerHistory = memo(function QuestionAnswerHistory({
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === 'Enter' && replyText.trim()) {
                         e.preventDefault();
                         void sendResponse('answered', replyText.trim());
@@ -673,6 +674,16 @@ function ToolPayloadInspector({
   toolOutput?: unknown;
 }) {
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const formatted = [
     toolInput !== undefined
@@ -689,7 +700,11 @@ function ToolPayloadInspector({
     try {
       await navigator.clipboard.writeText(formatted);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1600);
     } catch {
       // Clipboard unavailable in restricted contexts.
     }

@@ -52,8 +52,10 @@ export class PcmResampler {
         this.phases[row + tap] = coeff;
         sum += coeff;
       }
-      for (let tap = 0; tap < HISTORY_SIZE; tap += 1) {
-        this.phases[row + tap] = (this.phases[row + tap] ?? 0) / sum;
+      if (sum !== 0) {
+        for (let tap = 0; tap < HISTORY_SIZE; tap += 1) {
+          this.phases[row + tap] = (this.phases[row + tap] ?? 0) / sum;
+        }
       }
     }
   }

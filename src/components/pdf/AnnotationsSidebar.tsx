@@ -126,9 +126,9 @@ export function AnnotationsSidebar({
       if (provenanceFilter !== 'all' && prov !== provenanceFilter) return false;
       if (!q) return true;
       return (
-        ann.quote.toLowerCase().includes(q) ||
-        ann.note.toLowerCase().includes(q) ||
-        ann.tags.some((t: string) => t.toLowerCase().includes(q)) ||
+        (ann.quote ?? '').toLowerCase().includes(q) ||
+        (ann.note ?? '').toLowerCase().includes(q) ||
+        (ann.tags ?? []).some((t: string) => t.toLowerCase().includes(q)) ||
         `p. ${ann.page}`.includes(q)
       );
     });
@@ -168,9 +168,12 @@ export function AnnotationsSidebar({
 
   const commitEdit = async (ann: PdfAnnotationRecord) => {
     setSavingId(ann.id);
+    setSaveError(null);
     try {
       await onUpdateAnnotation(ann.id, { note: editingNote.trim() });
       setEditingId(null);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Unable to save note edit.');
     } finally {
       setSavingId(null);
     }
@@ -178,9 +181,12 @@ export function AnnotationsSidebar({
 
   const handleProvenanceChange = async (ann: PdfAnnotationRecord, nextTag: LibraryNoteTag) => {
     setSavingId(ann.id);
+    setSaveError(null);
     try {
-      const nextTags = replaceProvenanceTag(ann.tags, nextTag);
+      const nextTags = replaceProvenanceTag(ann.tags ?? [], nextTag);
       await onUpdateAnnotation(ann.id, { tags: nextTags });
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Unable to update provenance tag.');
     } finally {
       setSavingId(null);
     }
@@ -238,8 +244,11 @@ export function AnnotationsSidebar({
 
   const triggerExport = async (format: 'markdown' | 'zotero') => {
     setExporting(format);
+    setSaveError(null);
     try {
       await onExport(format);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Unable to export annotations.');
     } finally {
       setExporting(null);
     }
@@ -423,7 +432,14 @@ export function AnnotationsSidebar({
                       <button
                         key={c.id}
                         type="button"
-                        onClick={() => void onUpdateAnnotation(ann.id, { color: c.id })}
+                        onClick={() => {
+                          setSaveError(null);
+                          void Promise.resolve()
+                            .then(() => onUpdateAnnotation(ann.id, { color: c.id }))
+                            .catch((err: unknown) => {
+                              setSaveError(err instanceof Error ? err.message : 'Unable to update highlight color.');
+                            });
+                        }}
                         title={`Change color to ${c.label}`}
                         aria-label={`Change color to ${c.label}`}
                         className={`size-2.5 rounded-full border ${c.swatchClass} transition-transform ${
@@ -435,7 +451,14 @@ export function AnnotationsSidebar({
                     ))}
                     <button
                       type="button"
-                      onClick={() => void onDeleteAnnotation(ann.id)}
+                      onClick={() => {
+                        setSaveError(null);
+                        void Promise.resolve()
+                          .then(() => onDeleteAnnotation(ann.id))
+                          .catch((err: unknown) => {
+                            setSaveError(err instanceof Error ? err.message : 'Unable to delete highlight.');
+                          });
+                      }}
                       title="Delete highlight"
                       aria-label="Delete highlight"
                       className="ml-1 p-0.5 rounded text-ink-faint hover:text-signal-error transition-colors"

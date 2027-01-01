@@ -539,7 +539,17 @@ export const LeftNavigationRail = memo(function LeftNavigationRail(props: LeftNa
   useEffect(() => {
     if (!pendingDelete) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
         e.preventDefault();
         undoPendingDelete();
       }

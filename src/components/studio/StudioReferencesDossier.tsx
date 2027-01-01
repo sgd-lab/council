@@ -109,7 +109,7 @@ export const StudioReferencesDossier = memo(function StudioReferencesDossier({
 
   const liveBib = useMemo(
     () => buildLiveBibliography(draftMarkdown, allEvidence ?? citedEvidence, cslStyle),
-    [draftMarkdown, allEvidence, citedEvidence, cslStyle],
+    [draftMarkdown, allEvidence, citedEvidence, cslStyle, cslStylesVersion],
   );
 
   const handleCopyBibliography = async () => {

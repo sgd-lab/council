@@ -741,6 +741,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                       value={editDraft}
                       onChange={(e) => onChangeEditDraft(e.target.value)}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                           e.preventDefault();
                           void onSaveEdit(msg.id);

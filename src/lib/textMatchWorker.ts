@@ -719,12 +719,20 @@ export function scanRegexMatches(
   maxMatches = 500,
   contextChars = 48,
 ): RegexScanResult {
-  if (!pattern) {
+  if (!pattern || pattern.length > 256) {
+    return { matches: [], truncated: false, scannedLength: text.length };
+  }
+  if (/\([^)]*[+*][^)]*\)[+*]/.test(pattern)) {
     return { matches: [], truncated: false, scannedLength: text.length };
   }
   const safeFlagsSet = new Set(flags.replace(/[^dgimsuvy]/g, '').split(''));
   safeFlagsSet.add('g');
-  const compiled = new RegExp(pattern, Array.from(safeFlagsSet).join(''));
+  let compiled: RegExp;
+  try {
+    compiled = new RegExp(pattern, Array.from(safeFlagsSet).join(''));
+  } catch {
+    return { matches: [], truncated: false, scannedLength: text.length };
+  }
   const cap = Math.max(1, Math.min(5000, Math.floor(maxMatches) || 500));
   const ctx = Math.max(0, Math.min(200, Number.isFinite(contextChars) ? Math.floor(contextChars) : 48));
 

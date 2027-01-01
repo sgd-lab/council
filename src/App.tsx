@@ -1302,7 +1302,18 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.altKey && e.shiftKey && e.key.toLowerCase() === 'n') {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.isContentEditable ||
+            target.closest('[role="dialog"]'))
+        ) {
+          return;
+        }
         e.preventDefault();
         void actions.handleCreateBlankDocument();
       }

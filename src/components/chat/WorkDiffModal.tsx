@@ -4,7 +4,7 @@
  * into the active Council Report Manuscript.
  */
 
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Check,
@@ -80,6 +80,16 @@ export const WorkDiffModal = memo(function WorkDiffModal({
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'unified' : 'split',
   );
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!entry) return;
@@ -137,7 +147,11 @@ export const WorkDiffModal = memo(function WorkDiffModal({
     try {
       await navigator.clipboard.writeText(entry.diff || entry.afterSnippet || entry.snippet || '');
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1600);
     } catch {
       // ignore clipboard errors
     }

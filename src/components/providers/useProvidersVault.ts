@@ -78,6 +78,15 @@ export function useProvidersVault({
     });
   }, []);
 
+  const isValidHttpUrl = (raw: string): boolean => {
+    try {
+      const parsed = new URL(raw);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  };
+
   const handleSaveKey = useCallback(
     async (providerId: ApiKeyProviderId, entry?: ProviderKeySummary) => {
       const draft = (keyDrafts[providerId] ?? '').trim();
@@ -85,6 +94,10 @@ export function useProvidersVault({
       const needsKey = entry?.requiresKey !== false;
       if (!draft && needsKey && !baseUrl) {
         setVaultBanner({ kind: 'err', text: 'Paste an API key before saving.' });
+        return;
+      }
+      if (entry?.supportsCustomBaseUrl && baseUrl && !isValidHttpUrl(baseUrl)) {
+        setVaultBanner({ kind: 'err', text: 'Custom base URL must start with http:// or https://.' });
         return;
       }
       setVaultBanner(null);
@@ -182,6 +195,18 @@ export function useProvidersVault({
           ''
         ).trim();
         if (providerId === 'custom' && baseUrl) {
+          if (!isValidHttpUrl(baseUrl)) {
+            setKeyTestResults((prev) => ({
+              ...prev,
+              [providerId]: {
+                ok: false,
+                providerId,
+                latencyMs: 0,
+                message: 'Base URL must be a valid http:// or https:// URL.',
+              },
+            }));
+            return;
+          }
           const res = await councilClient.testCustomProvider({
             baseUrl,
             apiKey: draft || undefined,

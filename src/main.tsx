@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import { MotionConfig } from 'motion/react';
 import App from './App.tsx';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
 import {
   CouncilToastViewport,
   ToastProvider,
@@ -28,7 +29,9 @@ createRoot(document.getElementById('root')!).render(
   <MotionConfig reducedMotion="user">
     <TooltipProvider delay={320} closeDelay={80}>
       <ToastProvider>
-        <App />
+        <AppErrorBoundary>
+          <App />
+        </AppErrorBoundary>
         <CouncilToastViewport />
       </ToastProvider>
     </TooltipProvider>

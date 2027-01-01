@@ -470,17 +470,22 @@ export const ResearchAlertsPanel = memo(function ResearchAlertsPanel({
                       <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums text-[10.5px] text-ink-muted">
                         <span>{hit.year ?? 'n.d.'}</span>
                         {hit.venue && <span>· {hit.venue}</span>}
-                        {hit.doi && (
-                          <a
-                            href={`https://doi.org/${hit.doi}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-accent hover:underline"
-                          >
-                            DOI:{hit.doi}
-                            <ExternalLink className="w-2.5 h-2.5" />
-                          </a>
-                        )}
+                        {(() => {
+                          const rawDoi = hit.doi?.trim().replace(/^(https?:\/\/(dx\.)?doi\.org\/|doi:\s*)/i, '');
+                          if (!rawDoi || !/^10\.\d{4,9}\/\S+$/i.test(rawDoi)) return null;
+                          const safeDoiHref = `https://doi.org/${rawDoi.split('/').map(encodeURIComponent).join('/')}`;
+                          return (
+                            <a
+                              href={safeDoiHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-accent hover:underline"
+                            >
+                              DOI:{rawDoi}
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          );
+                        })()}
                       </div>
                       {hit.summary && (
                         <p className="text-[11.5px] text-ink-secondary line-clamp-2">{hit.summary}</p>

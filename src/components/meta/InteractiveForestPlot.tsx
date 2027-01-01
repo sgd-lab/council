@@ -224,7 +224,9 @@ export const InteractiveForestPlot = forwardRef<
           const idx = Array.isArray(params) ? params[0]?.dataIndex : params.dataIndex;
           const row = typeof idx === 'number' ? rowsRef.current[idx] : undefined;
           if (!row) return '';
-          const effStr = `${row.displayEffect.toFixed(2)} [${row.displayCiLow.toFixed(2)}, ${row.displayCiHigh.toFixed(2)}]`;
+          const fmtNum = (v: unknown, d = 2) =>
+            typeof v === 'number' && Number.isFinite(v) ? v.toFixed(d) : '—';
+          const effStr = `${fmtNum(row.displayEffect)} [${fmtNum(row.displayCiLow)}, ${fmtNum(row.displayCiHigh)}]`;
           if (row.kind === 'pooled') {
             const piLine =
               typeof row.piLow === 'number' &&
@@ -240,7 +242,7 @@ export const InteractiveForestPlot = forwardRef<
             : row.study?.docId
               ? `<br/><span style="opacity:0.8">Click to open source document</span>`
               : '';
-          return `<strong>${escapeTooltipHtml(row.label)}</strong><br/>Effect: ${escapeTooltipHtml(effStr)}<br/>Weight: ${row.weightPct.toFixed(1)}%${pageNote}`;
+          return `<strong>${escapeTooltipHtml(row.label)}</strong><br/>Effect: ${escapeTooltipHtml(effStr)}<br/>Weight: ${fmtNum(row.weightPct, 1)}%${pageNote}`;
         },
       },
       xAxis: {
@@ -270,7 +272,8 @@ export const InteractiveForestPlot = forwardRef<
           color: tokens.ink,
           formatter: (label: string, idx: number) => {
             const row = rowsRef.current[idx];
-            return row?.kind === 'pooled' ? `{pooled|${label}}` : label;
+            const safeLabel = String(label ?? '').replace(/[{}|]/g, '');
+            return row?.kind === 'pooled' ? `{pooled|${safeLabel}}` : safeLabel;
           },
           rich: {
             pooled: {
@@ -318,6 +321,9 @@ export const InteractiveForestPlot = forwardRef<
             const piHigh = Number(api.value(7));
             const isSelected = Number(api.value(8)) === 1;
 
+            if (!Number.isFinite(eff) || !Number.isFinite(lo) || !Number.isFinite(hi)) {
+              return null as never;
+            }
             const centerPt = api.coord([eff, rowIdx]);
             const lowPt = api.coord([lo, rowIdx]);
             const highPt = api.coord([hi, rowIdx]);

@@ -154,6 +154,7 @@ export const useSpeechStore = create<SpeechStoreState>((set, get) => ({
   setupReadyCallback: null,
 
   applyStatusSnapshot: (status, downloadsMap) => {
+    const prevSelected = get().selectedProvider;
     set((prev) => {
       const mergedDownloads = extractDownloadsFromStatus(status, prev.downloads);
       if (downloadsMap) {
@@ -173,9 +174,6 @@ export const useSpeechStore = create<SpeechStoreState>((set, get) => ({
         prev.selectedProvider,
         status.defaultProviderId,
       );
-      if (nextSelected !== prev.selectedProvider && status.anyConfigured) {
-        persistProviderId(nextSelected);
-      }
       return {
         status,
         providers: status.providers,
@@ -189,6 +187,9 @@ export const useSpeechStore = create<SpeechStoreState>((set, get) => ({
         error: null,
       };
     });
+    if (status.anyConfigured && get().selectedProvider !== prevSelected) {
+      persistProviderId(get().selectedProvider);
+    }
   },
 
   applyDownloadProgress: (downloadState) => {

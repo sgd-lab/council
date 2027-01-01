@@ -3234,24 +3234,39 @@ export class CouncilClient {
       }
     };
 
+    let finishedNormally = false;
     try {
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+        if (done) {
+          finishedNormally = true;
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
         let boundaryIdx = buffer.indexOf('\n\n');
         while (boundaryIdx !== -1) {
           const frame = buffer.slice(0, boundaryIdx);
           buffer = buffer.slice(boundaryIdx + 2);
           processFrame(frame);
+          if (streamError) break;
           boundaryIdx = buffer.indexOf('\n\n');
         }
+        if (streamError) break;
       }
-      const trailing = buffer + decoder.decode();
-      if (trailing.trim()) {
-        processFrame(trailing);
+      if (!streamError) {
+        const trailing = (buffer + decoder.decode()).replace(/\r\n/g, '\n');
+        if (trailing.trim()) {
+          processFrame(trailing);
+        }
       }
     } finally {
+      if (!finishedNormally) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Stream already closed
+        }
+      }
       try {
         reader.releaseLock();
       } catch {
@@ -3374,24 +3389,39 @@ export class CouncilClient {
       }
     };
 
+    let finishedNormally = false;
     try {
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+        if (done) {
+          finishedNormally = true;
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
         let boundaryIdx = buffer.indexOf('\n\n');
         while (boundaryIdx !== -1) {
           const frame = buffer.slice(0, boundaryIdx);
           buffer = buffer.slice(boundaryIdx + 2);
           processFrame(frame);
+          if (streamError) break;
           boundaryIdx = buffer.indexOf('\n\n');
         }
+        if (streamError) break;
       }
-      const trailing = buffer + decoder.decode();
-      if (trailing.trim()) {
-        processFrame(trailing);
+      if (!streamError) {
+        const trailing = (buffer + decoder.decode()).replace(/\r\n/g, '\n');
+        if (trailing.trim()) {
+          processFrame(trailing);
+        }
       }
     } finally {
+      if (!finishedNormally) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Stream already closed
+        }
+      }
       try {
         reader.releaseLock();
       } catch {
@@ -4044,7 +4074,10 @@ export class CouncilClient {
       const rawData = dataLines.join('\n');
       try {
         const parsed = JSON.parse(rawData) as CoherenceProgressEvent | CoherenceErrorEvent;
-        if (eventName === 'error' || 'error' in parsed) {
+        if (
+          eventName === 'error' ||
+          (parsed && typeof parsed === 'object' && 'error' in parsed && Boolean((parsed as CoherenceErrorEvent).error))
+        ) {
           const errPayload = parsed as CoherenceErrorEvent;
           const err = new Error(errPayload.error || 'Coherence analysis failed.');
           streamError = err;
@@ -4064,24 +4097,44 @@ export class CouncilClient {
       }
     };
 
+    let finishedNormally = false;
     try {
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+        if (done) {
+          finishedNormally = true;
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
         let sepIdx = buffer.indexOf('\n\n');
         while (sepIdx !== -1) {
           const block = buffer.slice(0, sepIdx);
           buffer = buffer.slice(sepIdx + 2);
           dispatchBlock(block);
+          if (streamError) break;
           sepIdx = buffer.indexOf('\n\n');
         }
+        if (streamError) break;
       }
-      if (buffer.trim()) {
-        dispatchBlock(buffer);
+      if (!streamError) {
+        const trailing = (buffer + decoder.decode()).replace(/\r\n/g, '\n');
+        if (trailing.trim()) {
+          dispatchBlock(trailing);
+        }
       }
     } finally {
-      reader.releaseLock();
+      if (!finishedNormally) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Stream already closed
+        }
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Already released
+      }
     }
 
     if (streamError) throw streamError;

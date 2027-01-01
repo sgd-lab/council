@@ -299,7 +299,7 @@ export const Prisma2020Panel = memo(function Prisma2020Panel({
       : [];
 
   const kappaDisplay =
-    conflictReport && conflictReport.cohensKappa !== null
+    typeof conflictReport?.cohensKappa === 'number' && Number.isFinite(conflictReport.cohensKappa)
       ? conflictReport.cohensKappa.toFixed(2)
       : '—';
 

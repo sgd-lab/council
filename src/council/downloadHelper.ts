@@ -17,19 +17,26 @@ export function sanitizeDownloadSlug(raw: string, fallback = 'visual'): string {
   return cleaned || fallback;
 }
 
+function sanitizeHeaderFilename(raw: string): string | null {
+  const cleaned = (raw.split(/[\\/]/).pop() ?? '')
+    .replace(/[\u0000-\u001f\u007f]+/g, '')
+    .trim();
+  return cleaned && cleaned !== '.' && cleaned !== '..' ? cleaned : null;
+}
+
 function parseContentDispositionFilename(header: string | null): string | null {
   if (!header) return null;
   const starMatch = header.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\n]+)/i);
   if (starMatch?.[1]) {
     try {
-      return decodeURIComponent(starMatch[1].trim().replace(/^["']|["']$/g, ''));
+      return sanitizeHeaderFilename(decodeURIComponent(starMatch[1].trim().replace(/^["']|["']$/g, '')));
     } catch {
-      return starMatch[1].trim().replace(/^["']|["']$/g, '');
+      return sanitizeHeaderFilename(starMatch[1].trim().replace(/^["']|["']$/g, ''));
     }
   }
   const plainMatch = header.match(/filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\n]+)/i);
   const candidate = (plainMatch?.[1] ?? plainMatch?.[2] ?? '').trim();
-  return candidate || null;
+  return candidate ? sanitizeHeaderFilename(candidate) : null;
 }
 
 export function triggerBlobDownload(blob: Blob, filename: string): void {
