@@ -10,6 +10,21 @@ export function resolveSafeChildPath(baseDir: string, ...segments: string[]): st
   if (resolvedTarget !== resolvedBase && !resolvedTarget.startsWith(resolvedBase + path.sep)) {
     throw new Error(`Path traversal rejected: ${segments.join('/')}`);
   }
+  if (fs.existsSync(resolvedBase)) {
+    const realBase = fs.realpathSync(resolvedBase);
+    let probe = resolvedTarget;
+    while (!fs.existsSync(probe)) {
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+    }
+    if (fs.existsSync(probe)) {
+      const realProbe = fs.realpathSync(probe);
+      if (realProbe !== realBase && !realProbe.startsWith(realBase + path.sep)) {
+        throw new Error(`Symlink escape rejected: ${segments.join('/')}`);
+      }
+    }
+  }
   return resolvedTarget;
 }
 

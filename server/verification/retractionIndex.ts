@@ -313,7 +313,7 @@ export function parsePubMedRetractionXml(xml: string, pmid: string): PubMedRetra
     if (value) pubTypes.add(value);
   }
 
-  for (const match of xml.matchAll(/<Item\b[^>]*Name="PubType"[^>]*>([\s\S]*?)<\/Item>/gi)) {
+  for (const match of xml.matchAll(/<Item\b[^>]*\bName\s*=\s*(?:"PubType"|'PubType')[^>]*>([\s\S]*?)<\/Item>/gi)) {
     const value = decodeXmlEntities(match[1].trim());
     if (value) pubTypes.add(value);
   }
