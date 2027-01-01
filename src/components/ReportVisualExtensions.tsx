@@ -42,8 +42,8 @@ function CouncilFigureNodeView({ node }: NodeViewProps) {
   const imageUrl = parsed.spec?.imageUrl ?? null;
 
   useEffect(() => {
+    setMediaBlobUrl(null);
     if (!imageUrl) {
-      setMediaBlobUrl(null);
       return;
     }
     setFailed(false);

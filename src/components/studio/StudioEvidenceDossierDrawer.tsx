@@ -55,8 +55,8 @@ export function StudioEvidenceDossierDrawer({
   const [mediaBlobUrl, setMediaBlobUrl] = useState<string | null>(null);
 
   useEffect(() => {
+    setMediaBlobUrl(null);
     if (!safeImageUrl) {
-      setMediaBlobUrl(null);
       return;
     }
     const controller = new AbortController();
@@ -67,7 +67,11 @@ export function StudioEvidenceDossierDrawer({
     )
       .then((res) => (res.ok ? res.blob() : null))
       .then((blob) => {
-        if (!blob || controller.signal.aborted) return;
+        if (controller.signal.aborted) return;
+        if (!blob) {
+          setMediaBlobUrl(null);
+          return;
+        }
         objectUrl = URL.createObjectURL(blob);
         setMediaBlobUrl(objectUrl);
       })
