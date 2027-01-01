@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -18,6 +19,7 @@ import {
   getEpistemicTierDisplay,
 } from '../../council/citationStatus';
 import { isSafeExternalUrl } from '../../council/protocol';
+import { withAuthFetchInit } from '../../council/apiAuth';
 import { extractCitationOrdinal, extractSourceLabel } from '../../council/markdownBridge';
 import type { LibraryPassageFocus } from '../KnowledgeVaultView';
 import { SiteLogo } from '../SiteLogo';
@@ -46,6 +48,37 @@ export function StudioEvidenceDossierDrawer({
   onOpenLibraryPassage,
   onInspectClaimProvenance,
 }: StudioEvidenceDossierDrawerProps) {
+  const safeImageUrl =
+    inspectedEvidence?.imageUrl && isSafeExternalUrl(inspectedEvidence.imageUrl)
+      ? inspectedEvidence.imageUrl
+      : null;
+  const [mediaBlobUrl, setMediaBlobUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!safeImageUrl) {
+      setMediaBlobUrl(null);
+      return;
+    }
+    const controller = new AbortController();
+    let objectUrl: string | null = null;
+    void fetch(
+      `/api/media?url=${encodeURIComponent(safeImageUrl)}`,
+      withAuthFetchInit({ credentials: 'same-origin', signal: controller.signal }),
+    )
+      .then((res) => (res.ok ? res.blob() : null))
+      .then((blob) => {
+        if (!blob || controller.signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        setMediaBlobUrl(objectUrl);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setMediaBlobUrl(null);
+      });
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [safeImageUrl]);
   return (
     <ResponsiveDrawer
       open={Boolean(inspectedEvidence)}
@@ -354,14 +387,14 @@ export function StudioEvidenceDossierDrawer({
                 </div>
               )}
 
-            {inspectedEvidence.imageUrl && isSafeExternalUrl(inspectedEvidence.imageUrl) && (
+            {safeImageUrl && mediaBlobUrl && (
               <div className="space-y-1.5">
                 <div className="text-[11px] font-medium text-ink-muted">
                   Extracted Source Visual
                 </div>
                 <figure className="rounded-xl border border-hairline bg-recessed overflow-hidden">
                   <img
-                    src={`/api/media?url=${encodeURIComponent(inspectedEvidence.imageUrl)}`}
+                    src={mediaBlobUrl}
                     alt={inspectedEvidence.imageCaption || inspectedEvidence.title}
                     loading="lazy"
                     className="w-full max-h-44 object-contain bg-paper"

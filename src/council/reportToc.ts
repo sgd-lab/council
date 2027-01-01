@@ -29,6 +29,7 @@ export function stripInlineMarkdownForHeading(raw: string): string {
     .replace(/\s+#+\s*$/, '')
     .replace(/\[\^[A-Za-z0-9_-]{1,40}\]/g, '')
     .replace(/\[@(?:fig|tbl):[A-Za-z0-9_-]{1,48}\]/gi, '')
+    .replace(/\[ev-\d+(?:\s*,\s*ev-\d+)*\]/gi, '')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
@@ -331,4 +332,3 @@ export function moveOutlineSectionInMarkdown(
     moved: true,
   };
 }
-
