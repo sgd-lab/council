@@ -626,6 +626,7 @@ export function useSessionSubscription({
           setLoadError(null);
         })
         .catch((err) => {
+          if (cancelled || activeCouncilIdRef.current !== trimmedId) return;
           const msg = err instanceof Error ? err.message : 'Unable to resync session from server.';
           if (!streamStateRef.current.session) {
             setLoadError(msg);
