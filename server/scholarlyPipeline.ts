@@ -803,7 +803,7 @@ export async function reextractMatrixSliceWithLLM(params: {
   callModel: StructuredModelCaller;
   concurrency?: number;
 }): Promise<EvidenceExtractionMatrix> {
-  const evidenceById = new Map(params.evidence.map((e) => [e.id, e]));
+  const evidenceById = new Map(activeEvidenceOf(params.evidence).map((e) => [e.id, e]));
   const targetCols = params.columnId
     ? params.existingMatrix.columns.filter((c) => c.id === params.columnId)
     : params.existingMatrix.columns;
