@@ -458,12 +458,13 @@ export async function executeChatResearchPipeline(
         session.members.find((m) => m.name === 'coordinator') ||
         session.members[0];
       const cleanedReport = session.report.markdown;
-      const validEvidenceIds = new Set(session.evidence.map((e) => e.id));
+      const activeEvidence = session.evidence.filter((e) => !e.isRetracted && !e.tierBlocked);
+      const validEvidenceIds = new Set(activeEvidence.map((e) => e.id));
       const citedIds = extractCitedEvidenceIds(cleanedReport).filter((id) =>
         validEvidenceIds.has(id),
       );
       const allowedImageUrls = new Set(
-        session.evidence.map((e) => e.imageUrl).filter((u): u is string => Boolean(u)),
+        activeEvidence.map((e) => e.imageUrl).filter((u): u is string => Boolean(u)),
       );
       const resumedSanitized = sanitizeVisualBlocksInMarkdown(
         cleanedReport,

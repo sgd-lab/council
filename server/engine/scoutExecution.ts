@@ -223,7 +223,8 @@ export async function synthesizeScoutTrackBrief(params: {
   thinkingLevel?: ThinkingLevelOption;
   signal: AbortSignal;
 }): Promise<{ brief: ScoutBriefOutput; usedModel: string; durationMs: number; thinkingText?: string } | null> {
-  if (params.evidence.length === 0 || params.signal.aborted) return null;
+  const activeEvidence = params.evidence.filter((ev) => !ev.isRetracted && !ev.tierBlocked);
+  if (activeEvidence.length === 0 || params.signal.aborted) return null;
   const startedAt = Date.now();
   const scoutCtrl = new AbortController();
   const onParentAbort = () => scoutCtrl.abort();
@@ -231,8 +232,7 @@ export async function synthesizeScoutTrackBrief(params: {
   const timeout = setTimeout(() => scoutCtrl.abort(), 44_000);
 
   try {
-    const compactSources = params.evidence
-      .filter((ev) => !ev.isRetracted && !ev.tierBlocked)
+    const compactSources = activeEvidence
       .slice(0, 14)
       .map((ev) => {
         const scholarTag = ev.doi
@@ -260,7 +260,7 @@ export async function synthesizeScoutTrackBrief(params: {
       stage: 'scout_brief',
       systemInstruction:
         'You are a specialist Research Scout sub-agent reporting directly to the Council Coordinator and Specialist Chapter Authors. Act as a high-density evidence compressor: distill ONLY verified facts, mathematical/empirical metrics, primary peer-reviewed paper findings, and source contradictions from your retrieved evidence into a crisp JSON dossier. Cite exact [ev-N] IDs inside every finding and metric. Never invent numbers or equations.',
-      contents: `Track: ${params.branchTitle}\nSub-topics: ${params.subtopics.join(', ')}${questionsLine}\nNorth-Star Thesis: ${params.mainThesis}\n\nRetrieved Sources (${params.evidence.length} total):\n${compactSources}\n\nReturn strict JSON: {"thinkingSummary": "2 sentences", "keyFindings": ["4-7 sharp evidence-backed findings answering the research questions with [ev-N]"], "quantitativeMetrics": ["3-6 concrete metrics/equations/benchmarks with units, years, and [ev-N]"], "contradictionsOrGaps": ["1-3 divergences across papers/sources or methodological caveats with [ev-N]"], "visualSuggestion": "1 concise chart, architecture graph, or mathematical plot idea grounded in these exact numbers"}.`,
+      contents: `Track: ${params.branchTitle}\nSub-topics: ${params.subtopics.join(', ')}${questionsLine}\nNorth-Star Thesis: ${params.mainThesis}\n\nRetrieved Sources (${activeEvidence.length} total):\n${compactSources}\n\nReturn strict JSON: {"thinkingSummary": "2 sentences", "keyFindings": ["4-7 sharp evidence-backed findings answering the research questions with [ev-N]"], "quantitativeMetrics": ["3-6 concrete metrics/equations/benchmarks with units, years, and [ev-N]"], "contradictionsOrGaps": ["1-3 divergences across papers/sources or methodological caveats with [ev-N]"], "visualSuggestion": "1 concise chart, architecture graph, or mathematical plot idea grounded in these exact numbers"}.`,
     });
 
     const parsed = parseJsonObjectSafely<Partial<ScoutBriefOutput>>(res.text);
