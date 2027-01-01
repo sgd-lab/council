@@ -232,6 +232,7 @@ export async function synthesizeScoutTrackBrief(params: {
 
   try {
     const compactSources = params.evidence
+      .filter((ev) => !ev.isRetracted && !ev.tierBlocked)
       .slice(0, 14)
       .map((ev) => {
         const scholarTag = ev.doi
@@ -321,7 +322,7 @@ export async function draftSpecialistChapter(params: {
 
   const evidenceLines: string[] = [];
   let evidenceChars = 0;
-  for (const ev of params.evidence.slice(0, 30)) {
+  for (const ev of params.evidence.filter((e) => !e.isRetracted && !e.tierBlocked).slice(0, 30)) {
     const deepPart = ev.fullTextExcerpt
       ? `\nFull-Page Excerpt: ${ev.fullTextExcerpt.slice(0, 1000)}`
       : '';

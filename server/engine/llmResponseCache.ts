@@ -103,10 +103,10 @@ function matchesDeterministicStage(stage?: string): boolean {
  * Strict cacheability gate:
  * - Never caches when `bypassCache === true`, `cacheEnabled === false`, or `cachePolicy === 'off'`.
  * - Never caches high-temperature calls (`temperature > 0.2`).
- * - Caches when `temperature <= 0.2`, `cachePolicy === 'auto'`, `jsonMode === true`, or `stage` is one of
+ * - Caches when `temperature <= 0.2`, `jsonMode === true`, or `stage` is one of
  *   `['nli_verification', 'matrix_extraction', 'claim_decomposition', 'rerank', 'storm']`.
- * - When `cachePolicy === 'deterministic'`, deterministic/low-temp/json/stage calls are cached
- *   (and untagged calls without explicit temperature remain uncached unless `jsonMode` or deterministic stage).
+ * - In `'auto'` or `'deterministic'` mode, untagged calls without an explicit `temperature <= 0.2`
+ *   remain uncached unless `jsonMode` is true or `stage` matches a deterministic stage.
  */
 export function isLlmCallCacheable(input: LlmCacheEligibilityInput): boolean {
   if (input.bypassCache) return false;
