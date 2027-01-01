@@ -389,6 +389,7 @@ export function createSpeechRouter(options?: SpeechRouterOptions): Router {
         ...(result.fallbackUsed ? { fallbackUsed: true, fallbackFrom: result.fallbackFrom } : {}),
       });
     } catch (err) {
+      if (res.headersSent || res.writableEnded) return;
       if (err instanceof CloudSpeechError) {
         res.status(errorStatusForCode(err.code)).json({
           error: err.message,
@@ -452,6 +453,7 @@ export function createSpeechRouter(options?: SpeechRouterOptions): Router {
           const pcm16 = await decodeAudioFileToPcm16WithFfmpeg(file.path, {
             signal: abortController.signal,
           });
+          if (abortController.signal.aborted || res.writableEnded || res.headersSent) return;
           if (pcm16.byteLength === 0) {
             res.status(400).json({ error: 'Uploaded audio file contains no decodable audio.' });
             return;
@@ -485,6 +487,7 @@ export function createSpeechRouter(options?: SpeechRouterOptions): Router {
           res.off('close', onClose);
         }
       } catch (err) {
+        if (res.headersSent || res.writableEnded) return;
         if (err instanceof CloudSpeechError) {
           res.status(errorStatusForCode(err.code)).json({
             error: err.message,

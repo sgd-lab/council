@@ -351,14 +351,11 @@ export class ProviderCircuitBreaker {
   ): void {
     if (!isHalfOpenProbe) return;
     const entry = this.entries.get(provider);
-    if (!entry) return;
+    if (!entry || entry.state !== 'HALF_OPEN') return;
     if (typeof probeStartedAtMs === 'number') {
       const idx = entry.halfOpenProbeStartedAtMs.indexOf(probeStartedAtMs);
-      if (idx >= 0) {
-        entry.halfOpenProbeStartedAtMs.splice(idx, 1);
-      } else {
-        entry.halfOpenProbeStartedAtMs.shift();
-      }
+      if (idx < 0) return;
+      entry.halfOpenProbeStartedAtMs.splice(idx, 1);
     } else {
       entry.halfOpenProbeStartedAtMs.shift();
     }
