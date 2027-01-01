@@ -337,9 +337,9 @@ export function createSpeechRouter(options?: SpeechRouterOptions): Router {
 
       const abortController = new AbortController();
       const onClose = () => {
-        if (!req.complete && !res.writableEnded) abortController.abort();
+        if (!res.writableEnded) abortController.abort();
       };
-      req.on('close', onClose);
+      res.on('close', onClose);
       let result;
       let finalText: string;
       try {
@@ -375,7 +375,7 @@ export function createSpeechRouter(options?: SpeechRouterOptions): Router {
           finalText = cleaned.text;
         }
       } finally {
-        req.off('close', onClose);
+        res.off('close', onClose);
       }
       if (abortController.signal.aborted || res.writableEnded) return;
 
@@ -444,9 +444,9 @@ export function createSpeechRouter(options?: SpeechRouterOptions): Router {
 
         const abortController = new AbortController();
         const onClose = () => {
-          if (!req.complete && !res.writableEnded) abortController.abort();
+          if (!res.writableEnded) abortController.abort();
         };
-        req.on('close', onClose);
+        res.on('close', onClose);
 
         try {
           const pcm16 = await decodeAudioFileToPcm16WithFfmpeg(file.path, {
@@ -482,7 +482,7 @@ export function createSpeechRouter(options?: SpeechRouterOptions): Router {
             ...(result.fallbackUsed ? { fallbackUsed: true, fallbackFrom: result.fallbackFrom } : {}),
           });
         } finally {
-          req.off('close', onClose);
+          res.off('close', onClose);
         }
       } catch (err) {
         if (err instanceof CloudSpeechError) {
