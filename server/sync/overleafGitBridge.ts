@@ -937,6 +937,7 @@ export function syncOverleafGitFolder(options: OverleafGitSyncOptions): Overleaf
     bibEntriesCount = builtBib.entriesCount;
     const prevBib = readBibOnce();
     if (prevBib !== builtBib.bibtex) {
+      fs.mkdirSync(path.dirname(bibPath), { recursive: true });
       fs.writeFileSync(bibPath, builtBib.bibtex, 'utf8');
     }
 
@@ -969,6 +970,7 @@ export function syncOverleafGitFolder(options: OverleafGitSyncOptions): Overleaf
         existingTex,
       });
       if (existingTex !== renderedTex) {
+        fs.mkdirSync(path.dirname(texPath), { recursive: true });
         fs.writeFileSync(texPath, renderedTex, 'utf8');
         texWritten = true;
       }
@@ -1084,7 +1086,11 @@ export async function syncOverleafGitFolderAsync(
 
     const writeOps: Array<Promise<void>> = [];
     if (existingBib !== builtBib.bibtex) {
-      writeOps.push(fs.promises.writeFile(bibPath, builtBib.bibtex, 'utf8'));
+      writeOps.push(
+        fs.promises
+          .mkdir(path.dirname(bibPath), { recursive: true })
+          .then(() => fs.promises.writeFile(bibPath, builtBib.bibtex, 'utf8')),
+      );
     }
 
     if (options.figures && options.figures.length > 0) {
@@ -1115,7 +1121,11 @@ export async function syncOverleafGitFolderAsync(
         existingTex,
       });
       if (existingTex !== renderedTex) {
-        writeOps.push(fs.promises.writeFile(texPath, renderedTex, 'utf8'));
+        writeOps.push(
+          fs.promises
+            .mkdir(path.dirname(texPath), { recursive: true })
+            .then(() => fs.promises.writeFile(texPath, renderedTex, 'utf8')),
+        );
         texWritten = true;
       }
     }
